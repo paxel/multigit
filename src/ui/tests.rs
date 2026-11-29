@@ -21,6 +21,9 @@ fn harness_stepping(app: App, step: f32) -> Harness<'static, App> {
     let h = Harness::builder()
         .with_size(egui::vec2(1200.0, 800.0))
         .with_step_dt(step)
+        // egui 0.37 repaints once more for every widget it styles the first time, and the
+        // Windows runner needs up to 7 frames to settle a new popup.
+        .with_max_steps(8)
         // egui_kittest 0.37 fails on unnamed widgets; the app has some (spin buttons, text inputs).
         .with_accessibility_check(false)
         .build_ui_state(|ui, app: &mut App| app.show(ui), app);

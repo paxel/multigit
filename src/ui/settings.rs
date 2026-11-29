@@ -33,7 +33,7 @@ pub fn show(app: &mut App, ctx: &Context) {
         SettingsPage::Licenses => "Open-source licenses",
     };
     egui::Window::new(title)
-        .id(egui::Id::new("settings-window"))
+        .id(egui::Id::unique("settings-window"))
         .open(&mut open)
         .default_width(520.0)
         .show(ctx, |ui| match app.settings_page {

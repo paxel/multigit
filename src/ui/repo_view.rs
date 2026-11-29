@@ -66,7 +66,7 @@ impl App {
         };
         let mut act = None;
         let screen = ui.ctx().content_rect();
-        egui::Modal::new(egui::Id::new("repo-view")).show(ui.ctx(), |ui| {
+        egui::Modal::new(egui::Id::unique("repo-view")).show(ui.ctx(), |ui| {
             ui.set_width((screen.width() - 80.0).max(400.0));
             ui.set_height((screen.height() - 80.0).max(300.0));
             let detached = self.view_detached();
@@ -107,7 +107,7 @@ impl App {
                         }
                         RepoTab::Graph => (ui.available_width() * GRAPH_SHARE).max(LIST_WIDTH),
                     };
-                    egui::Panel::left(egui::Id::new(("repo-view-lists", view.tab)))
+                    egui::Panel::left(egui::Id::unique(("repo-view-lists", view.tab)))
                         .resizable(true)
                         .default_size(width)
                         .show(ui, |ui| {

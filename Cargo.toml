@@ -1,6 +1,6 @@
 [package]
 name = "multigit"
-version = "0.7.0"
+version = "0.8.0"
 default-run = "multigit"
 edition = "2024"
 description = "Desktop dashboard for many git repositories"
@@ -9,27 +9,29 @@ repository = "https://github.com/paxel/multigit"
 publish = false
 
 [dependencies]
-eframe = "0.35"
-egui = "0.35"
+eframe = "0.37"
+# egui 0.37 bundles its emoji fonts only behind this feature; the app draws
+# emojis (favorites, critters) with them.
+egui = { version = "0.37", features = ["monochrome_emoji_fonts"] }
 # The terminal front end (--tui), with crossterm as its backend.
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
-rfd = "0.17"
+rfd = "0.18"
 serde = { version = "1", features = ["derive"] }
 # Reads the JSON that gh and glab print for the chips of a card.
 serde_json = "1"
 shell-words = "1"
 # Decodes the sound files a user picks; pure Rust, no system library.
-symphonia = { version = "0.5", default-features = false, features = ["flac", "mp3", "ogg", "pcm", "vorbis", "wav"] }
+symphonia = { version = "0.6", default-features = false, features = ["flac", "id3v2", "mp3", "ogg", "pcm", "vorbis", "wav"] }
 thiserror = "2"
-toml = "0.9"
+toml = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
-egui_kittest = "0.35"
+egui_kittest = "0.37"
 # The fonts egui draws with and a reader for them: a test looks up the
 # glyphs the app relies on.
-epaint_default_fonts = "0.35"
+epaint_default_fonts = { version = "0.37", features = ["monochrome_emoji_fonts"] }
 tempfile = "3"
 ttf-parser = "0.25"
 

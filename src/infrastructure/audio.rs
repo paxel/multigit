@@ -4,13 +4,12 @@
 
 use std::fs::File;
 use std::path::Path;
-use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::DecoderOptions;
+use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::errors::Error;
-use symphonia::core::formats::FormatOptions;
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
-use symphonia::core::probe::Hint;
 
 /// A notification sound is short: longer files are cut here.
 pub const MAX_SECONDS: usize = 10;
@@ -32,44 +31,47 @@ pub fn decode(path: &Path) -> Result<Decoded, String> {
         hint.with_extension(extension);
     }
     let unsupported = |e: Error| format!("not a sound file multigit can read: {e}");
-    let probed = symphonia::default::get_probe()
-        .format(
+    let mut format = symphonia::default::get_probe()
+        .probe(
             &hint,
             stream,
-            &FormatOptions::default(),
-            &MetadataOptions::default(),
+            FormatOptions::default(),
+            MetadataOptions::default(),
         )
         .map_err(unsupported)?;
-    let mut format = probed.format;
     let track = format
-        .default_track()
+        .default_track(TrackType::Audio)
         .ok_or_else(|| "no audio in the file".to_owned())?;
     let track_id = track.id;
-    let rate = track
+    let params = track
         .codec_params
+        .as_ref()
+        .and_then(|params| params.audio())
+        .ok_or_else(|| "no audio in the file".to_owned())?;
+    let rate = params
         .sample_rate
         .ok_or_else(|| "the file does not say its sample rate".to_owned())?;
     let mut decoder = symphonia::default::get_codecs()
-        .make(&track.codec_params, &DecoderOptions::default())
+        .make_audio_decoder(params, &AudioDecoderOptions::default())
         .map_err(unsupported)?;
 
     let limit = rate as usize * MAX_SECONDS;
     let mut samples = Vec::new();
-    // The end of the file ends the loop: as an error of its own kind.
+    let mut buffer: Vec<f32> = Vec::new();
+    // The end of the file ends the loop, and so does a file that cannot be
+    // read on.
     while samples.len() < limit {
-        let Ok(packet) = format.next_packet() else {
+        let Ok(Some(packet)) = format.next_packet() else {
             break;
         };
-        if packet.track_id() != track_id {
+        if packet.track_id != track_id {
             continue;
         }
         match decoder.decode(&packet) {
             Ok(decoded) => {
-                let spec = *decoded.spec();
-                let channels = spec.channels.count().max(1);
-                let mut buffer = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
-                buffer.copy_interleaved_ref(decoded);
-                for frame in buffer.samples().chunks(channels) {
+                let channels = decoded.spec().channels().count().max(1);
+                decoded.copy_to_vec_interleaved(&mut buffer);
+                for frame in buffer.chunks(channels) {
                     samples.push(frame.iter().sum::<f32>() / channels as f32);
                 }
             }

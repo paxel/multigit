@@ -113,7 +113,7 @@ fn kawaii_fonts() -> FontDefinitions {
 
 /// Make `ctx` use the theme from the settings; cheap when it already does.
 pub fn apply_theme(ctx: &Context, theme: Theme) {
-    let applied_id = egui::Id::new("applied-theme");
+    let applied_id = egui::Id::unique("applied-theme");
     let applied: Option<Theme> = ctx.data(|d| d.get_temp(applied_id));
     if applied == Some(theme) {
         return;

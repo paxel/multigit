@@ -15,7 +15,7 @@ const MAX_POPUP_ROWS: usize = 200;
 
 /// Id of the input field (also used by tests).
 pub fn input_id() -> Id {
-    Id::new("multigit-cli-input")
+    Id::unique("multigit-cli-input")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

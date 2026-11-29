@@ -41,7 +41,7 @@ const VIEW_CONTROLS_WIDTH: f32 = 380.0;
 
 /// Id of the name field in the favorite dialog.
 pub fn favorite_name_id() -> egui::Id {
-    egui::Id::new("favorite-name")
+    egui::Id::unique("favorite-name")
 }
 
 /// Black or white, whichever reads on the palette color `rgb`. The text
@@ -114,7 +114,7 @@ fn favorite_button(ui: &mut Ui, favorite: &Favorite, active: bool) -> egui::Resp
 
 /// Id of the filter field.
 pub fn filter_id() -> egui::Id {
-    egui::Id::new("board-filter")
+    egui::Id::unique("board-filter")
 }
 
 /// Something the user clicked that changes the board; applied after drawing.
@@ -309,7 +309,7 @@ impl App {
                 .desired_width(FILTER_WIDTH)
                 // As tall as the buttons beside it.
                 .min_size(egui::vec2(0.0, ui.spacing().interact_size.y))
-                .vertical_align(egui::Align::Center),
+                .align(egui::Align2::LEFT_CENTER),
         );
         let button = format!("Sort: {}", self.sort.label());
         ui.menu_button(button, |ui| {
@@ -385,7 +385,7 @@ impl App {
             return;
         };
         let mut decision = None;
-        egui::Modal::new(egui::Id::new("favorite-dialog")).show(ui.ctx(), |ui| {
+        egui::Modal::new(egui::Id::unique("favorite-dialog")).show(ui.ctx(), |ui| {
             ui.set_width(380.0);
             ui.heading(if dialog.editing.is_some() {
                 "Edit favorite"
@@ -730,7 +730,7 @@ impl App {
         };
         let painter = ui.ctx().layer_painter(egui::LayerId::new(
             egui::Order::Tooltip,
-            egui::Id::new("copy-flash"),
+            egui::Id::unique("copy-flash"),
         ));
         let color = ui.visuals().strong_text_color().gamma_multiply(1.0 - t);
         if self.is_kawaii() {
@@ -761,7 +761,7 @@ impl App {
         if self.toasts.is_empty() {
             return;
         }
-        egui::Area::new(egui::Id::new("toasts"))
+        egui::Area::new(egui::Id::unique("toasts"))
             .order(egui::Order::Tooltip)
             .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-12.0, 48.0))
             .show(ui.ctx(), |ui| {
@@ -823,7 +823,7 @@ impl App {
             ),
         };
         let mut decision = None;
-        egui::Modal::new(egui::Id::new("confirm-destructive")).show(ui.ctx(), |ui| {
+        egui::Modal::new(egui::Id::unique("confirm-destructive")).show(ui.ctx(), |ui| {
             ui.heading(heading);
             ui.label(question);
             ui.label(names.join(", "));
@@ -977,9 +977,13 @@ fn critters(
             feet - egui::vec2(critter::HALF_WIDTH, critter::HEIGHT),
             feet + egui::vec2(critter::HALF_WIDTH, 0.0),
         );
-        let touch = ui.interact(body, ui.id().with(("critter", index)), egui::Sense::click());
+        let touch = ui.interact(
+            body,
+            ui.scope_id().with(("critter", index)),
+            egui::Sense::click(),
+        );
         let name = one.species.label();
-        touch.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
+        touch.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
         if touch.clicked() {
             actions.push(BoardAction::Pet(index));
         }
@@ -1499,7 +1503,7 @@ fn menu_anchor(
 /// on the line switches this one repository to a tag.
 fn tag_line(ui: &mut Ui, path: &Path, snap: &Snapshot, actions: &mut Vec<BoardAction>) {
     let menu = SwitchMenu {
-        id: egui::Id::new(("tag-menu", path)),
+        id: egui::Id::unique(("tag-menu", path)),
         choices: &|| tag_choices(&snap.dated),
         none: "no tags",
         new_branch: false,
@@ -1677,7 +1681,7 @@ fn status_lines(ui: &mut Ui, card: &Card, actions: &mut Vec<BoardAction>) {
         };
         // A right click on the branch switches this one repository.
         let menu = SwitchMenu {
-            id: egui::Id::new(("branch-menu", &card.path)),
+            id: egui::Id::unique(("branch-menu", &card.path)),
             choices: &|| branch_choices(&snap.dated, &snap.refs.remotes),
             none: "no other branch",
             new_branch: true,

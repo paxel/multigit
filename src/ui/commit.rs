@@ -40,7 +40,7 @@ impl App {
             return;
         };
         let (mut send, mut cancel) = (false, false);
-        egui::Modal::new(egui::Id::new("commit-dialog")).show(ui.ctx(), |ui| {
+        egui::Modal::new(egui::Id::unique("commit-dialog")).show(ui.ctx(), |ui| {
             ui.set_width(600.0);
             ui.heading("Commit");
             // Taken before the box sees the Enter, which would be a line.
@@ -52,7 +52,7 @@ impl App {
                 ui.fonts_mut(|f| f.layout_job(job))
             };
             let output = egui::TextEdit::multiline(&mut dialog.text)
-                .id(egui::Id::new("commit-text"))
+                .id(egui::Id::unique("commit-text"))
                 .desired_rows(10)
                 .desired_width(f32::INFINITY)
                 .layouter(&mut layouter)
@@ -60,7 +60,7 @@ impl App {
             if dialog.running.is_none() && !output.response.has_focus() && !send {
                 output.response.request_focus();
                 // The cursor after what was written in, the ticket key.
-                let id = egui::Id::new("commit-text");
+                let id = egui::Id::unique("commit-text");
                 if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id) {
                     let end = egui::text::CCursor::new(dialog.text.chars().count());
                     let range = egui::text::CCursorRange::one(end);
@@ -119,7 +119,7 @@ impl App {
             return;
         };
         let (mut send, mut cancel) = (false, false);
-        egui::Modal::new(egui::Id::new("stash-prompt")).show(ui.ctx(), |ui| {
+        egui::Modal::new(egui::Id::unique("stash-prompt")).show(ui.ctx(), |ui| {
             ui.set_width(420.0);
             ui.heading("Stash");
             ui.label(format!(

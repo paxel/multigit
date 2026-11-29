@@ -142,7 +142,7 @@ pub fn show(ctx: &egui::Context, menu: &mut TextMenu) {
         .plugin::<egui::text_selection::LabelSelectionState>()
         .lock()
         .has_selection();
-    let area = egui::Area::new(egui::Id::new("text-menu"))
+    let area = egui::Area::new(egui::Id::unique("text-menu"))
         .order(egui::Order::Tooltip)
         .fixed_pos(menu.at)
         .constrain(true)

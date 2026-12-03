@@ -2738,6 +2738,127 @@ fn a_stopped_rebase_has_its_buttons_on_the_head_line_and_a_conflicted_file_its_s
     assert!(h.query_by_label("Take the branch's version").is_none());
 }
 
+#[test]
+fn reset_to_here_in_the_menu_of_a_commit_resets_three_ways_and_hard_asks_first() {
+    use crate::domain::details::{
+        ChangeKind, Details, FileChange, RepoTab, parse_log, parse_reflog,
+    };
+    use crate::domain::graph::{GraphCommit, GraphData, GraphRef, RefKind};
+    use crate::domain::status::RepoState;
+    let backend = Arc::new(FakeBackend::default());
+    let file = |path: &str| FileChange {
+        path: path.into(),
+        kind: ChangeKind::Modified,
+    };
+    *backend.details.lock().unwrap() = Some(Details {
+        files: vec![file("one.rs"), file("two.rs")],
+        commits: parse_log(
+            "aaaabbbb\taaaabbb\tAda Lovelace\t1700000000\t2023-11-14 22:13\t\tFix the thing\n",
+        ),
+        reflog: parse_reflog("ccccdddd\tccccddd\tHEAD@{0}\tcommit (amend): Fix the thing\n"),
+        ..Details::default()
+    });
+    *backend.graph.lock().unwrap() = Some(GraphData {
+        commits: vec![GraphCommit {
+            hash: "aa01".into(),
+            parents: vec!["0000".into()],
+            author: "Ada Lovelace".into(),
+            subject: "Tip of main".into(),
+        }],
+        refs: vec![GraphRef {
+            name: "main".into(),
+            kind: RefKind::Local,
+            hash: "aa01".into(),
+            time: 0,
+        }],
+        hidden: 0,
+        cut: false,
+    });
+    let mut h = harness(marked_app(backend.clone(), &[]));
+    h.run();
+    view_open(&mut h);
+    h.state_mut().switch_repo_tab(RepoTab::Commits);
+    h.run();
+    // The window fetches in the background too: that is not what was
+    // clicked.
+    let clicked = || -> Vec<String> {
+        let runs = backend.runs.lock().unwrap();
+        runs.iter()
+            .map(|run| run.1.join(" "))
+            .filter(|line| !line.starts_with("fetch"))
+            .collect()
+    };
+    let wait = |h: &mut Harness<'static, App>, count: usize| {
+        settle(h, |_| clicked().len() >= count);
+        h.run();
+    };
+    let (soft, mixed, hard) = (
+        "Soft: keep the changes since, staged",
+        "Mixed: keep the changes since, unstaged",
+        "Hard: throw the changes since away",
+    );
+
+    // A commit of the Commits tab: soft runs without a question.
+    h.get_by_label("AL aaaabbb Fix the thing").click_secondary();
+    h.run();
+    h.get_by_label("Reset to here");
+    h.get_by_label(mixed);
+    h.get_by_label(hard);
+    h.get_by_label(soft).click();
+    h.run();
+    assert!(h.state().confirm.is_none());
+    wait(&mut h, 1);
+    assert_eq!(clicked()[0], "reset --soft aaaabbbb");
+
+    // A step of the Reflog: mixed does not ask either.
+    h.state_mut().switch_repo_tab(RepoTab::Reflog);
+    h.run();
+    h.get_by_label("ccccddd commit (amend) Fix the thing")
+        .click_secondary();
+    h.run();
+    h.get_by_label(mixed).click();
+    h.run();
+    assert!(h.state().confirm.is_none());
+    wait(&mut h, 2);
+    assert_eq!(clicked()[1], "reset --mixed ccccdddd");
+
+    // A commit of the Graph: hard asks first, over the view, and names the
+    // files that lose their changes.
+    h.state_mut().switch_repo_tab(RepoTab::Graph);
+    h.run();
+    settle(&mut h, |a| a.repo_view.as_ref().unwrap().graph.is_some());
+    h.run();
+    h.get_by_label("Tip of main").click_secondary();
+    h.run();
+    h.get_by_label(hard).click();
+    h.run();
+    assert!(h.state().confirm.is_some());
+    h.get_by_label("Reset hard to aa01? 2 files with uncommitted changes are thrown away.");
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(h.state().confirm.is_none());
+    assert!(h.state().repo_view.is_some());
+    assert_eq!(clicked().len(), 2);
+    // The card is read again after the command: by then a rebase is going on.
+    let mut rebasing = snapshot(Counts::default(), Upstream::None, &["main"]);
+    rebasing.state = RepoState::Rebasing;
+    *backend.snapshot.lock().unwrap() = Some(rebasing.clone());
+    h.state_mut()
+        .reset_to(crate::domain::rewrite::ResetMode::Hard, "aa01");
+    h.state_mut().confirm_run();
+    wait(&mut h, 3);
+    assert_eq!(clicked()[2], "reset --hard aa01");
+
+    // In a rebase the menu of a commit does not offer it.
+    h.state_mut().cards[0].probe = Some(Ok(rebasing));
+    h.run();
+    h.get_by_label("Tip of main").click_secondary();
+    h.run();
+    h.get_by_label("Apply to repositories\u{2026}");
+    assert!(h.query_by_label("Reset to here").is_none());
+    assert!(h.query_by_label(hard).is_none());
+}
+
 /// A harness whose board shows these repositories, all read, as compact rows.
 fn rows_harness(paths: &[&str], change: impl Fn(&mut App)) -> Harness<'static, App> {
     let backend = Arc::new(FakeBackend::default());

@@ -3271,6 +3271,7 @@ fn a_right_click_on_a_commit_or_a_reflog_step_offers_what_its_keys_do() {
         if tab == '2' {
             offered.push("Amend\u{2026}");
         }
+        offered.push("Reset to here\u{2026}");
         assert_eq!(labels, offered);
         assert_eq!(
             app.repo_view.as_ref().unwrap().selected,
@@ -3320,13 +3321,140 @@ fn the_menu_of_a_graph_row_applies_its_commit_too() {
     let super::state::Mode::Menu(menu) = &app.gui.mode else {
         panic!("the right click opens the checkout menu");
     };
+    let labels: Vec<String> = menu.shown().iter().map(|i| i.label.clone()).collect();
     assert_eq!(
-        menu.shown().last().unwrap().label,
-        "Apply to repositories\u{2026}"
+        labels[labels.len() - 2..],
+        ["Apply to repositories\u{2026}", "Reset to here\u{2026}"]
     );
     pick(&mut app, "Apply to repositories\u{2026}");
     assert!(app.repo_view.is_none());
     assert_eq!(app.apply.as_ref().unwrap().hash, "aa01");
+}
+
+#[test]
+fn shift_r_resets_the_branch_to_the_commit_of_the_row_and_hard_asks_first() {
+    use super::state::Mode;
+    use crate::domain::details::{StashEntry, parse_reflog};
+    use crate::domain::status::RepoState;
+    let (mut app, backend) = graph_app();
+    if let Some(details) = backend.details.lock().unwrap().as_mut() {
+        details.reflog =
+            parse_reflog("ccccdddd\tccccddd\tHEAD@{0}\tcommit (amend): Fix the thing\n");
+        details.stashes.push(StashEntry {
+            hash: "cafe".into(),
+            name: "stash@{0}".into(),
+            subject: "On main: src/".into(),
+        });
+    }
+    // The card is read again after every command, and what was read before
+    // may still be on its way: the state is set anew before each step.
+    let in_state = |app: &mut App, state: RepoState| {
+        let mut snap = snapshot(Counts::default(), Upstream::None, &["main"]);
+        snap.state = state;
+        *backend.snapshot.lock().unwrap() = Some(snap.clone());
+        app.cards[0].probe = Some(Ok(snap));
+    };
+    let ran = |at: usize| backend.runs.lock().unwrap()[at].1.join(" ");
+    let menu_of = |app: &App| -> (String, Vec<String>) {
+        let Mode::Menu(menu) = &app.gui.mode else {
+            panic!("no menu is open");
+        };
+        let labels = menu.shown().iter().map(|i| i.label.clone()).collect();
+        (menu.title.clone(), labels)
+    };
+    let ways = [
+        "Soft: keep the changes since, staged",
+        "Mixed: keep the changes since, unstaged",
+        "Hard: throw the changes since away",
+    ];
+
+    // In a rebase the branch is not reset: no key, no entry.
+    in_state(&mut app, RepoState::Rebasing);
+    open_view(&mut app);
+    press(&mut app, KeyCode::Char('2'));
+    press(&mut app, KeyCode::Char('R'));
+    assert_eq!(app.gui.mode, Mode::Board);
+    screen(&mut app, 120, 30);
+    let list = app.gui.list_area;
+    right_click(&mut app, list.x + 1, list.y);
+    let (_, labels) = menu_of(&app);
+    assert!(!labels.contains(&"Reset to here\u{2026}".to_owned()));
+    press(&mut app, KeyCode::Esc);
+
+    // The key offers the three ways; soft runs without a question.
+    in_state(&mut app, RepoState::Normal);
+    press(&mut app, KeyCode::Char('R'));
+    let (title, labels) = menu_of(&app);
+    assert_eq!(title, "reset to aaaabbbb");
+    assert_eq!(labels, ways);
+    pick(&mut app, ways[0]);
+    assert!(app.confirm.is_none());
+    settle_runs(&mut app, &backend, 1);
+    assert_eq!(ran(0), "reset --soft aaaabbbb");
+
+    // The menu of the row offers the same; mixed does not ask either.
+    in_state(&mut app, RepoState::Normal);
+    screen(&mut app, 120, 30);
+    let list = app.gui.list_area;
+    right_click(&mut app, list.x + 1, list.y);
+    pick(&mut app, "Reset to here\u{2026}");
+    assert_eq!(menu_of(&app).0, "reset to aaaabbbb");
+    pick(&mut app, ways[1]);
+    assert!(app.confirm.is_none());
+    settle_runs(&mut app, &backend, 2);
+    assert_eq!(ran(1), "reset --mixed aaaabbbb");
+
+    // Hard asks first and names the files that lose their changes.
+    in_state(&mut app, RepoState::Normal);
+    press(&mut app, KeyCode::Char('R'));
+    pick(&mut app, ways[2]);
+    let (heading, question) = app.confirm.clone().expect("hard asks").ask.unwrap();
+    assert_eq!(heading, "Reset hard");
+    assert_eq!(
+        question,
+        "Reset hard to aaaabbb? 3 files with uncommitted changes are thrown away."
+    );
+    let lines = screen(&mut app, 120, 30);
+    assert!(shown(&lines, " Reset hard "), "{lines:#?}");
+    assert!(shown(&lines, "Reset hard to aaaabbb?"), "{lines:#?}");
+    press(&mut app, KeyCode::Esc);
+    assert!(app.confirm.is_none());
+    assert!(app.repo_view.is_some());
+    assert_eq!(backend.runs.lock().unwrap().len(), 2);
+    in_state(&mut app, RepoState::Normal);
+    press(&mut app, KeyCode::Char('R'));
+    pick(&mut app, ways[2]);
+    assert!(app.confirm.is_some());
+    press(&mut app, KeyCode::Enter);
+    settle_runs(&mut app, &backend, 3);
+    assert_eq!(ran(2), "reset --hard aaaabbbb");
+
+    // A step of the Reflog and a commit of the Graph take the key too; the
+    // menu of a Graph row has the entry after its checkouts.
+    in_state(&mut app, RepoState::Normal);
+    press(&mut app, KeyCode::Char('5'));
+    put_cursor(&mut app, "commit (amend)");
+    press(&mut app, KeyCode::Char('R'));
+    assert_eq!(menu_of(&app).0, "reset to ccccdddd");
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Char('3'));
+    crate::app::tests::settle(&mut app, |app| {
+        app.repo_view.as_ref().is_some_and(|v| v.graph.is_some())
+    });
+    in_state(&mut app, RepoState::Normal);
+    put_cursor(&mut app, "Work on the side");
+    press(&mut app, KeyCode::Char('R'));
+    assert_eq!(
+        menu_of(&app),
+        ("reset to 51de".to_owned(), ways.map(String::from).to_vec())
+    );
+    press(&mut app, KeyCode::Esc);
+
+    // A stash is no place for the branch.
+    press(&mut app, KeyCode::Char('4'));
+    put_cursor(&mut app, "stash@{0}");
+    press(&mut app, KeyCode::Char('R'));
+    assert_eq!(app.gui.mode, Mode::Board);
 }
 
 #[test]

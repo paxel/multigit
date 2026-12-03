@@ -1,5 +1,6 @@
 //! Rewriting commits of the checked-out branch: what is offered, what git
 //! is asked for, and whether a commit is already on the upstream branch.
+//! Resetting the branch to a commit is here too.
 
 use crate::domain::status::{Head, RepoState, Upstream};
 
@@ -39,6 +40,53 @@ pub fn commit_args(file: &str, amend: bool) -> Vec<String> {
     }
     args.extend(["--file".to_owned(), file.to_owned()]);
     args
+}
+
+/// A way to reset the branch to a commit: what becomes of the changes
+/// since that commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResetMode {
+    Soft,
+    Mixed,
+    Hard,
+}
+
+impl ResetMode {
+    pub const ALL: [Self; 3] = [Self::Soft, Self::Mixed, Self::Hard];
+
+    /// As the menus name it, with what it does.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Soft => "Soft: keep the changes since, staged",
+            Self::Mixed => "Mixed: keep the changes since, unstaged",
+            Self::Hard => "Hard: throw the changes since away",
+        }
+    }
+
+    /// The git command that resets the branch to the commit `hash`.
+    pub fn args(self, hash: &str) -> Vec<String> {
+        let flag = match self {
+            Self::Soft => "--soft",
+            Self::Mixed => "--mixed",
+            Self::Hard => "--hard",
+        };
+        vec!["reset".to_owned(), flag.to_owned(), hash.to_owned()]
+    }
+}
+
+/// The heading and the question before a hard reset to the commit `hash`;
+/// `files` is how many files have uncommitted changes.
+pub fn hard_reset_question(hash: &str, files: usize) -> (String, String) {
+    let short: String = hash.chars().take(7).collect();
+    let lost = match files {
+        0 => "No file has uncommitted changes.".to_owned(),
+        1 => "1 file with uncommitted changes is thrown away.".to_owned(),
+        n => format!("{n} files with uncommitted changes are thrown away."),
+    };
+    (
+        "Reset hard".to_owned(),
+        format!("Reset hard to {short}? {lost}"),
+    )
 }
 
 #[cfg(test)]
@@ -93,6 +141,42 @@ mod tests {
         assert_eq!(
             commit_args("/tmp/m.txt", true),
             ["commit", "--amend", "--file", "/tmp/m.txt"]
+        );
+    }
+
+    #[test]
+    fn each_way_to_reset_says_what_it_does_and_is_gits_own_flag() {
+        assert_eq!(
+            ResetMode::ALL.map(ResetMode::label),
+            [
+                "Soft: keep the changes since, staged",
+                "Mixed: keep the changes since, unstaged",
+                "Hard: throw the changes since away",
+            ]
+        );
+        assert_eq!(
+            ResetMode::Soft.args("abc1234def"),
+            ["reset", "--soft", "abc1234def"]
+        );
+        assert_eq!(ResetMode::Mixed.args("abc"), ["reset", "--mixed", "abc"]);
+        assert_eq!(ResetMode::Hard.args("abc"), ["reset", "--hard", "abc"]);
+    }
+
+    #[test]
+    fn a_hard_reset_asks_with_the_short_hash_and_the_files_that_are_lost() {
+        let (heading, question) = hard_reset_question("abc1234def5678", 3);
+        assert_eq!(heading, "Reset hard");
+        assert_eq!(
+            question,
+            "Reset hard to abc1234? 3 files with uncommitted changes are thrown away."
+        );
+        assert_eq!(
+            hard_reset_question("abc1234def5678", 1).1,
+            "Reset hard to abc1234? 1 file with uncommitted changes is thrown away."
+        );
+        assert_eq!(
+            hard_reset_question("abc", 0).1,
+            "Reset hard to abc? No file has uncommitted changes."
         );
     }
 }

@@ -26,7 +26,9 @@ use crate::domain::naming::{board_order, title};
 use crate::domain::output::{OutputLog, ProcessOutput, SectionState};
 use crate::domain::remote::host_and_path;
 use crate::domain::repo::{FetchError, ProbeError, Snapshot};
-use crate::domain::rewrite::{can_rewrite, commit_args, on_upstream, upstream_warning};
+use crate::domain::rewrite::{
+    ResetMode, can_rewrite, commit_args, hard_reset_question, on_upstream, upstream_warning,
+};
 use crate::domain::services::{ChipQuery, ServiceChip};
 use crate::domain::songs::{STYLES, styles_on};
 use crate::domain::staging::{
@@ -2065,6 +2067,48 @@ impl<G: Default> App<G> {
                 job: Job::Steps(vec![step]),
                 repos: vec![view.repo.clone()],
                 ask: Some(("Drop stash".to_owned(), question)),
+                commit_after: false,
+            });
+            return;
+        }
+        self.run_in_view(vec![step]);
+    }
+
+    /// Whether the branch of the open view's repository can be reset to a
+    /// commit: a branch is checked out and no rebase or merge is in
+    /// progress.
+    pub fn can_reset(&self) -> bool {
+        self.view_snapshot()
+            .is_some_and(|s| can_rewrite(&s.status.head, s.state))
+    }
+
+    /// "Reset to here": move the branch to the commit `hash`. A hard reset
+    /// asks first and says how many files lose their changes; files git
+    /// does not track stay, so they are not counted.
+    pub fn reset_to(&mut self, mode: ResetMode, hash: &str) {
+        if !self.can_reset() {
+            return;
+        }
+        let Some(view) = &self.repo_view else {
+            return;
+        };
+        let step = mode.args(hash);
+        if mode == ResetMode::Hard {
+            let files = match &view.details {
+                Some(Ok(details)) => {
+                    let all: Vec<&FileChange> = details.files.iter().collect();
+                    states_of(&all, &details.states)
+                        .values()
+                        .filter(|state| !state.untracked())
+                        .count()
+                }
+                _ => 0,
+            };
+            self.confirm = Some(PendingRun {
+                command: steps_line(std::slice::from_ref(&step)),
+                job: Job::Steps(vec![step]),
+                repos: vec![view.repo.clone()],
+                ask: Some(hard_reset_question(hash, files)),
                 commit_after: false,
             });
             return;
@@ -4135,6 +4179,108 @@ pub(crate) mod tests {
                 .any(|t| t.text == "fine.rs is not in conflict")
         );
         assert_eq!(runs().len(), 6);
+    }
+
+    #[test]
+    fn the_branch_is_reset_to_a_commit_and_a_hard_reset_asks_with_the_files_lost() {
+        use crate::domain::details::ChangeKind;
+        use crate::domain::rewrite::ResetMode;
+        use crate::domain::staging::FileState;
+        let backend = Arc::new(FakeBackend::default());
+        let file = |path: &str, kind| FileChange {
+            path: path.into(),
+            kind,
+        };
+        let state = |index, worktree| FileState { index, worktree };
+        *backend.details.lock().unwrap() = Some(Details {
+            files: vec![
+                file("staged.rs", ChangeKind::Modified),
+                file("changed.rs", ChangeKind::Modified),
+                file("new.txt", ChangeKind::Added),
+            ],
+            states: [
+                ("staged.rs".to_string(), state('M', '.')),
+                ("changed.rs".to_string(), state('.', 'M')),
+                ("new.txt".to_string(), state('?', '?')),
+            ]
+            .into_iter()
+            .collect(),
+            ..Details::default()
+        });
+        let mut app = app_with(backend.clone(), None);
+        app.cards = vec![Card::new(PathBuf::from("/x/a"))];
+        let runs = || -> Vec<String> {
+            let runs = backend.runs.lock().unwrap();
+            runs.iter().map(|r| r.1.join(" ")).collect()
+        };
+        // The card is read again after every command, and what was read
+        // before may still be on its way: set anew before each act.
+        let read_as = |app: &mut App, snap: Snapshot| {
+            *backend.snapshot.lock().unwrap() = Some(snap.clone());
+            app.cards[0].probe = Some(Ok(snap));
+        };
+        let on_main = || snapshot(Counts::default(), Upstream::None, &["main"]);
+
+        // Without an open view there is nothing to reset.
+        read_as(&mut app, on_main());
+        assert!(!app.can_reset());
+        app.reset_to(ResetMode::Soft, "aaaa1111bbbb");
+        assert!(runs().is_empty());
+
+        app.open_repo_view(Path::new("/x/a"));
+        settle(&mut app, |a| {
+            a.repo_view.as_ref().unwrap().details.is_some()
+        });
+
+        // Not in a rebase, and not without a branch.
+        let mut rebasing = on_main();
+        rebasing.state = RepoState::Rebasing;
+        read_as(&mut app, rebasing);
+        assert!(!app.can_reset());
+        app.reset_to(ResetMode::Hard, "aaaa1111bbbb");
+        let mut detached = on_main();
+        detached.status.head = Head::Detached("aaaa111".into());
+        read_as(&mut app, detached);
+        assert!(!app.can_reset());
+        app.reset_to(ResetMode::Mixed, "aaaa1111bbbb");
+        assert!(app.confirm.is_none());
+        assert!(runs().is_empty());
+
+        // Soft and mixed run at once, and the view is read again.
+        read_as(&mut app, on_main());
+        assert!(app.can_reset());
+        let read = *backend.details_read.lock().unwrap();
+        app.reset_to(ResetMode::Soft, "aaaa1111bbbb");
+        assert!(app.confirm.is_none());
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 1);
+        assert_eq!(runs()[0], "reset --soft aaaa1111bbbb");
+        settle(&mut app, |_| *backend.details_read.lock().unwrap() > read);
+        read_as(&mut app, on_main());
+        app.reset_to(ResetMode::Mixed, "aaaa1111bbbb");
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 2);
+        assert_eq!(runs()[1], "reset --mixed aaaa1111bbbb");
+
+        // Hard asks first; the file git does not track is not lost.
+        read_as(&mut app, on_main());
+        app.reset_to(ResetMode::Hard, "aaaa1111bbbb");
+        let pending = app.confirm.clone().expect("a hard reset asks");
+        assert_eq!(pending.repos, [PathBuf::from("/x/a")]);
+        let (heading, question) = pending.ask.unwrap();
+        assert_eq!(heading, "Reset hard");
+        assert_eq!(
+            question,
+            "Reset hard to aaaa111? 2 files with uncommitted changes are thrown away."
+        );
+        assert_eq!(runs().len(), 2, "nothing ran yet");
+        app.cancel_run();
+        assert_eq!(runs().len(), 2);
+        read_as(&mut app, on_main());
+        app.reset_to(ResetMode::Hard, "aaaa1111bbbb");
+        let read = *backend.details_read.lock().unwrap();
+        app.confirm_run();
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 3);
+        assert_eq!(runs()[2], "reset --hard aaaa1111bbbb");
+        settle(&mut app, |_| *backend.details_read.lock().unwrap() > read);
     }
 
     #[test]

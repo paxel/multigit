@@ -70,6 +70,8 @@ pub enum Action {
     Stash(crate::domain::staging::StashAct, String),
     /// Apply this commit of the repository view to other repositories.
     Apply(String),
+    /// Reset the branch of the repository view to this commit.
+    Reset(crate::domain::rewrite::ResetMode, String),
     /// What this key does in the repository view.
     Key(ratatui::crossterm::event::KeyCode),
     /// Give the keys to the repository view's right pane and pick this row
@@ -220,6 +222,7 @@ pub fn perform(app: &mut App, action: Action) {
             app.gui.view_cursor.clear();
             app.gui.pane_focus = false;
         }
+        Action::Reset(mode, hash) => app.reset_to(mode, &hash),
         Action::Key(code) => super::repo::key(app, super::widgets::plain(code)),
         Action::PaneRow(index) => super::repo::pick_pane_row(app, index),
     }

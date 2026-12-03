@@ -10,6 +10,7 @@ use crate::domain::details::{
 };
 use crate::domain::graph::{GraphData, GraphRow, LabelKind, RowKind, graph_rows, labels};
 use crate::domain::naming::title;
+use crate::domain::rewrite::ResetMode;
 use crate::domain::staging::{FileAct, FileState, Staged, StashAct, files_of, staged};
 use crate::domain::status::RepoState;
 use crate::domain::stopped::{Side, StopAct, stop_acts, stopped_text};
@@ -45,6 +46,8 @@ enum Act {
     Checkout(Checkout),
     /// Take this commit to the board, to apply it to other repositories.
     Apply(String),
+    /// Reset the branch to this commit.
+    Reset(ResetMode, String),
     /// Apply, pop or drop the stash git names so.
     Stash(StashAct, String),
     /// Stage the file or folder at this path, or unstage it when it is
@@ -79,6 +82,7 @@ impl App {
             ui.set_height((screen.height() - 80.0).max(300.0));
             let detached = self.view_detached();
             let amendable = self.amendable();
+            let reset = self.can_reset();
             let state = self.view_state();
             ui.horizontal(|ui| {
                 ui.heading(title(&view.repo));
@@ -141,11 +145,13 @@ impl App {
                             match view.tab {
                                 RepoTab::Files => file_list(ui, details, view, state, &mut act),
                                 RepoTab::Commits => {
-                                    commit_list(ui, details, view, amendable, &mut act);
+                                    commit_list(ui, details, view, amendable, reset, &mut act);
                                 }
-                                RepoTab::Graph => graph_list(ui, details, view, &mut act),
+                                RepoTab::Graph => graph_list(ui, details, view, reset, &mut act),
                                 RepoTab::Stash => stash_list(ui, details, view, &mut act),
-                                RepoTab::Reflog => reflog_list(ui, details, view, &mut act),
+                                RepoTab::Reflog => {
+                                    reflog_list(ui, details, view, reset, &mut act);
+                                }
                             }
                         });
                     egui::CentralPanel::default().show(ui, |ui| diff_pane(ui, view, &mut act));
@@ -175,6 +181,7 @@ impl App {
             Some(Act::Edit(path)) => self.edit_file(&path),
             Some(Act::Checkout(way)) => self.check_out(way),
             Some(Act::Apply(hash)) => self.start_apply(&hash),
+            Some(Act::Reset(mode, hash)) => self.reset_to(mode, &hash),
             Some(Act::Stash(stash_act, name)) => self.stash_act(stash_act, &name),
             Some(Act::Stage(path)) => self.toggle_staged(&path),
             Some(Act::File(file_act, path)) => self.file_act(file_act, &path),
@@ -475,8 +482,15 @@ fn edit_entry(ui: &mut Ui, repo: &std::path::Path, path: &str, act: &mut Option<
 }
 
 /// The Reflog tab: where HEAD has been, newest first. A click picks the
-/// commit of a step for the right pane.
-fn reflog_list(ui: &mut Ui, details: &Details, view: &RepoView, act: &mut Option<Act>) {
+/// commit of a step for the right pane. With `reset` its menu offers to
+/// reset the branch to it.
+fn reflog_list(
+    ui: &mut Ui,
+    details: &Details,
+    view: &RepoView,
+    reset: bool,
+    act: &mut Option<Act>,
+) {
     list(ui, "Where HEAD has been", RepoTab::Reflog, |ui| {
         if details.reflog.is_empty() {
             ui.weak("no steps yet");
@@ -504,7 +518,12 @@ fn reflog_list(ui: &mut Ui, details: &Details, view: &RepoView, act: &mut Option
             let hover = format!("{}: {}: {}", step.name, step.action, step.message);
             let target = DiffTarget::Commit(step.hash.clone());
             let shown = row(ui, view, target, text, &hover, act);
-            shown.context_menu(|ui| apply_entry(ui, &step.hash, act));
+            shown.context_menu(|ui| {
+                apply_entry(ui, &step.hash, act);
+                if reset {
+                    reset_entries(ui, &step.hash, act);
+                }
+            });
         }
     });
 }
@@ -558,13 +577,15 @@ fn now() -> i64 {
 
 /// A row of the commit list: the author's initials in the author's color,
 /// the short hash and the title, and the age at the right edge. With
-/// `amend` its menu offers to amend it.
+/// `amend` its menu offers to amend it, with `reset` to reset the branch
+/// to it.
 fn commit_row(
     ui: &mut Ui,
     view: &RepoView,
     commit: &LogEntry,
     now: i64,
     amend: bool,
+    reset: bool,
     act: &mut Option<Act>,
 ) {
     // A row of its own height: a centered layout left to itself takes all
@@ -608,6 +629,9 @@ fn commit_row(
                         *act = Some(Act::Amend);
                     }
                 }
+                if reset {
+                    reset_entries(ui, &commit.hash, act);
+                }
             });
         });
     });
@@ -624,14 +648,28 @@ fn apply_entry(ui: &mut Ui, hash: &str, act: &mut Option<Act>) {
     }
 }
 
+/// "Reset to here": the three ways to move the branch to this commit,
+/// under their heading.
+fn reset_entries(ui: &mut Ui, hash: &str, act: &mut Option<Act>) {
+    ui.separator();
+    ui.weak("Reset to here");
+    for mode in ResetMode::ALL {
+        if ui.button(mode.label()).clicked() {
+            *act = Some(Act::Reset(mode, hash.to_owned()));
+        }
+    }
+}
+
 /// The Commits tab: the history of the checked-out branch. The next page
 /// is read when the end of the list comes into view. `amendable` is the
-/// commit that can be amended, when there is one.
+/// commit that can be amended, when there is one; with `reset` the branch
+/// can be reset to any of them.
 fn commit_list(
     ui: &mut Ui,
     details: &Details,
     view: &RepoView,
     amendable: Option<&str>,
+    reset: bool,
     act: &mut Option<Act>,
 ) {
     list(ui, "Commits", RepoTab::Commits, |ui| {
@@ -642,7 +680,7 @@ fn commit_list(
         let now = now();
         for commit in &details.commits {
             let amend = amendable == Some(commit.hash.as_str());
-            commit_row(ui, view, commit, now, amend, act);
+            commit_row(ui, view, commit, now, amend, reset, act);
         }
         if view.more_commits {
             let end = ui.weak("more commits are read\u{2026}");
@@ -706,8 +744,9 @@ fn graph_lines(ui: &Ui, gutter: egui::Rect, entry: &GraphRow) {
 }
 
 /// The Graph tab: all branches as a condensed graph. A click on a commit
-/// picks it for the right pane; a click on a folded run unfolds it.
-fn graph_list(ui: &mut Ui, details: &Details, view: &RepoView, act: &mut Option<Act>) {
+/// picks it for the right pane; a click on a folded run unfolds it. With
+/// `reset` the menu of a commit offers to reset the branch to it.
+fn graph_list(ui: &mut Ui, details: &Details, view: &RepoView, reset: bool, act: &mut Option<Act>) {
     let graph = match &view.graph {
         None => {
             ui.weak("loading");
@@ -746,7 +785,7 @@ fn graph_list(ui: &mut Ui, details: &Details, view: &RepoView, act: &mut Option<
                         let size = egui::vec2(lanes as f32 * LANE, pitch);
                         let (gutter, _) = ui.allocate_exact_size(size, egui::Sense::hover());
                         graph_lines(ui, gutter, entry);
-                        graph_row_text(ui, view, entry, &ways, act);
+                        graph_row_text(ui, view, entry, &ways, reset, act);
                     });
                 }
             });
@@ -780,6 +819,7 @@ fn graph_row_text(
     view: &RepoView,
     entry: &GraphRow,
     ways: &dyn Fn(&str) -> Vec<Checkout>,
+    reset: bool,
     act: &mut Option<Act>,
 ) {
     match &entry.kind {
@@ -832,6 +872,9 @@ fn graph_row_text(
                 }
                 ui.separator();
                 apply_entry(ui, hash, act);
+                if reset {
+                    reset_entries(ui, hash, act);
+                }
             });
         }
     }

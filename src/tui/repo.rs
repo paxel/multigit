@@ -11,6 +11,7 @@ use super::widgets::{Item, Menu, plain};
 use crate::app::{RepoView, TextOf};
 use crate::domain::details::{ChangeKind, DiffTarget, LineKind, RepoTab, file_lines, file_rows};
 use crate::domain::naming::title;
+use crate::domain::rewrite::ResetMode;
 use crate::domain::staging::{FileAct, FileState, StashAct};
 use crate::domain::status::RepoState;
 use crate::domain::stopped::{Side, StopAct, stop_acts, stopped_text};
@@ -233,9 +234,35 @@ fn listed_commit(app: &App, row: &ViewRow) -> Option<String> {
         .map(|_| hash.clone())
 }
 
+/// The commit of a Commits, Graph or Reflog row, when the branch can be
+/// reset to it. A stash is a commit too, and no place for a branch.
+fn reset_commit(app: &App, row: &ViewRow) -> Option<String> {
+    let Pick::Select(DiffTarget::Commit(hash)) = &row.pick else {
+        return None;
+    };
+    let tab = app.repo_view.as_ref()?.tab;
+    let listed = matches!(tab, RepoTab::Commits | RepoTab::Graph | RepoTab::Reflog);
+    (listed && app.can_reset()).then(|| hash.clone())
+}
+
+/// "Reset to here…" in the menu of a commit: what `R` does.
+fn reset_item() -> Item {
+    Item::new("Reset to here\u{2026}", Action::Key(KeyCode::Char('R')))
+}
+
+/// The three ways to reset the branch to this commit.
+fn reset_menu(hash: &str) -> Menu {
+    let short: String = hash.chars().take(10).collect();
+    let items = ResetMode::ALL
+        .into_iter()
+        .map(|mode| Item::new(mode.label(), Action::Reset(mode, hash.to_owned())))
+        .collect();
+    Menu::new(format!("reset to {short}"), items)
+}
+
 /// The menu of a Commits or Reflog row: what `a`, `c` and `p` do there,
-/// and with `amend` what `A` does.
-fn commit_menu(hash: &str, amend: bool) -> Menu {
+/// with `amend` what `A` does and with `reset` what `R` does.
+fn commit_menu(hash: &str, amend: bool, reset: bool) -> Menu {
     let short: String = hash.chars().take(10).collect();
     let mut items = vec![
         apply_item(hash),
@@ -244,6 +271,9 @@ fn commit_menu(hash: &str, amend: bool) -> Menu {
     ];
     if amend {
         items.push(Item::new("Amend\u{2026}", Action::Key(KeyCode::Char('A'))));
+    }
+    if reset {
+        items.push(reset_item());
     }
     Menu::new(short, items)
 }
@@ -559,6 +589,11 @@ fn list_key(app: &mut App, key: KeyEvent) {
             if all.get(at).is_some_and(|row| amendable_row(app, row)) {
                 app.gui.commit_cursor = usize::MAX;
                 app.start_amend();
+            }
+        }
+        KeyCode::Char('R') => {
+            if let Some(hash) = all.get(at).and_then(|row| reset_commit(app, row)) {
+                app.gui.mode = Mode::Menu(reset_menu(&hash));
             }
         }
         // Nothing happens while no operation is stopped.
@@ -889,6 +924,9 @@ pub fn mouse(app: &mut App, column: u16, row: u16, kind: MouseAt) {
                 set_cursor(app, index);
                 let mut items = checkout_menu(app, &hash).items;
                 items.push(apply_item(&hash));
+                if reset_commit(app, entry).is_some() {
+                    items.push(reset_item());
+                }
                 app.gui.mode = Mode::Menu(Menu::new("check out", items));
                 return;
             }
@@ -901,7 +939,8 @@ pub fn mouse(app: &mut App, column: u16, row: u16, kind: MouseAt) {
                     pick(app, entry);
                 }
                 let amend = amendable_row(app, entry);
-                app.gui.mode = Mode::Menu(commit_menu(&hash, amend));
+                let reset = reset_commit(app, entry).is_some();
+                app.gui.mode = Mode::Menu(commit_menu(&hash, amend, reset));
                 return;
             }
             if files_tab(app)

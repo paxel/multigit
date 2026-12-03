@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - In the terminal, Settings and About take the mouse: a click selects a row or does what it offers, and the wheel moves the cursor ([mgit-1045](https://github.com/paxel/multigit/issues/125)).
 - **Amend…** in the menu of the newest commit (terminal: `A`) adds what is staged to it, changes its message, or both ([mgit-1046](https://github.com/paxel/multigit/issues/126)).
 - A stopped rebase, merge, revert, cherry-pick or `am` is continued, skipped or aborted from the repository view, and a conflicted file solved one way ([mgit-1049](https://github.com/paxel/multigit/issues/129)).
+- **Reset to here** in a commit's menu (terminal: `R`) resets the branch to it, soft, mixed or hard; hard asks first ([mgit-1048](https://github.com/paxel/multigit/issues/128)).
 
 ### Changed
 - In the terminal, the command line, the filter or the output panel stays bright while it has the keys; everything else is dimmed ([mgit-1056](https://github.com/paxel/multigit/issues/136)).

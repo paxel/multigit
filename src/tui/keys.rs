@@ -291,6 +291,13 @@ pub fn on_mouse(app: &mut App, mouse: MouseEvent) {
         output_mouse(app, mouse);
         return;
     }
+    if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+        && app.gui.filter_clear_at == Some((mouse.column, mouse.row))
+    {
+        // As Ctrl+U in the filter field.
+        app.filter.clear();
+        return;
+    }
     if let MouseEventKind::Down(button) = mouse.kind
         && mouse.row == app.gui.favorites_at.0
         && let Some(&(_, _, index)) = app

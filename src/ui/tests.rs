@@ -636,6 +636,35 @@ fn filter_field_hides_cards_and_counts_the_shown_ones() {
 }
 
 #[test]
+fn the_x_in_the_filter_field_empties_it() {
+    let mut app = app_with(Arc::default(), None);
+    app.cards = vec![card("/r/etl-load"), card("/r/web")];
+    let mut h = harness(app);
+    h.run();
+    assert!(
+        h.query_by_label("Clear the filter").is_none(),
+        "no x in an empty field"
+    );
+    h.state_mut().filter = "etl".to_owned();
+    h.run();
+    assert!(h.query_by_label("web").is_none());
+    let field = h
+        .get_all_by_role(egui::accesskit::Role::TextInput)
+        .map(|n| n.rect())
+        .min_by(|a, b| a.top().total_cmp(&b.top()))
+        .unwrap();
+    let x = h.get_by_label("Clear the filter").rect();
+    assert!(field.contains_rect(x), "{x:?} in {field:?}");
+    assert!((field.right() - x.right()).abs() < 1.0, "{x:?} {field:?}");
+    // A click of the pointer: the x is hit, not the field below it.
+    h.get_by_label("Clear the filter").click();
+    h.run();
+    assert_eq!(h.state().filter, "");
+    h.get_by_label("web");
+    assert!(h.query_by_label("Clear the filter").is_none());
+}
+
+#[test]
 fn sort_button_lists_the_keys_and_a_pick_reorders_the_cards() {
     let backend = Arc::new(FakeBackend::default());
     let mut app = app_with(backend, None);

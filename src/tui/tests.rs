@@ -1390,6 +1390,48 @@ fn the_mouse_scrolls_and_folds_the_output_panel() {
 }
 
 #[test]
+fn a_click_on_the_x_beside_the_filter_text_clears_it() {
+    let mut app = board_app();
+    screen(&mut app, 100, 24);
+    assert_eq!(app.gui.filter_clear_at, None, "no x without filter text");
+    press(&mut app, KeyCode::Char('/'));
+    type_line(&mut app, "al");
+    let lines = screen(&mut app, 100, 24);
+    assert!(lines[0].contains("/al x"), "{}", lines[0]);
+    let (x, y) = app.gui.filter_clear_at.unwrap();
+    assert_eq!(y, 0);
+    assert_eq!(lines[0].chars().nth(usize::from(x)), Some('x'));
+    // Only the left button, and only on the x.
+    keys::on_mouse(
+        &mut app,
+        mouse_event(MouseEventKind::Down(MouseButton::Right), x, y),
+    );
+    assert_eq!(app.filter, "al");
+    keys::on_mouse(
+        &mut app,
+        mouse_event(MouseEventKind::Down(MouseButton::Left), x, y),
+    );
+    assert!(app.filter.is_empty());
+    assert!(
+        matches!(app.gui.mode, super::state::Mode::Filter),
+        "still typing into the field"
+    );
+    let lines = screen(&mut app, 100, 24);
+    assert!(!lines[0].contains(" x"), "{}", lines[0]);
+    assert_eq!(app.gui.filter_clear_at, None);
+    // Outside the field the x is there too.
+    type_line(&mut app, "be");
+    press(&mut app, KeyCode::Enter);
+    screen(&mut app, 100, 24);
+    let (x, y) = app.gui.filter_clear_at.unwrap();
+    keys::on_mouse(
+        &mut app,
+        mouse_event(MouseEventKind::Down(MouseButton::Left), x, y),
+    );
+    assert!(app.filter.is_empty());
+}
+
+#[test]
 fn a_click_on_a_favorite_shows_its_rows_and_a_right_click_its_menu() {
     let mut app = board_app();
     app.config

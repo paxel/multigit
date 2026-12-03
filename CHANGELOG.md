@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [0.8.0]
 
+### Added
+- An `x` in the board's filter field clears the filter text with one click, in the window and in the terminal ([mgit-1041](https://github.com/paxel/multigit/issues/121)).
+
 ### Fixed
 - The window's Graph tab draws its lines unbroken from commit to commit, without gaps between the rows ([mgit-1055](https://github.com/paxel/multigit/issues/135)).
 

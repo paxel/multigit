@@ -52,7 +52,8 @@ unpulled count stays current. A repository with a running command is skipped by
 both until the command is done, and is refreshed right after it.
 
 The filter field at the right end of the toolbar shows only the cards whose
-folder name contains the typed text (case ignored), and how many those are. A
+folder name contains the typed text (case ignored), and how many those are.
+While it holds text, an `x` at its right end empties it with a click. A
 card the filter hides keeps its mark, but nothing touches it: commands, the
 toolbar's mark buttons and the right-click menu act on the shown cards only.
 
@@ -335,6 +336,7 @@ Plain keys act on the board; `?` shows them all:
 | Alt+a, d, b, p    | Mark the other rows (Alt+a: none)                      |
 | A, D, B, P        | Filter: all, dirty, behind, ahead rows                 |
 | /                 | Type into the filter field; Enter or Esc leaves it     |
+| Ctrl+U, click x   | Clear the filter text (Ctrl+U: in the filter field)    |
 | s                 | Sort                                                   |
 | :                 | Go to the command line; Esc goes back to the board     |
 | x, right click    | The row's menu                                         |

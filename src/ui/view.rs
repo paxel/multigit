@@ -112,6 +112,32 @@ fn favorite_button(ui: &mut Ui, favorite: &Favorite, active: bool) -> egui::Resp
     )
 }
 
+/// The x at the right end of the filter field `field`. Painted over the
+/// field and not laid out, so the toolbar keeps its place.
+fn clear_filter_x(ui: &Ui, field: egui::Rect) -> egui::Response {
+    let side = field.height();
+    let rect = egui::Rect::from_min_max(egui::pos2(field.right() - side, field.top()), field.max);
+    let response = ui
+        .interact(rect, filter_id().with("clear"), egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Clear the filter");
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Clear the filter"));
+    let color = if response.hovered() {
+        ui.visuals().strong_text_color()
+    } else {
+        ui.visuals().weak_text_color()
+    };
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        "x",
+        egui::TextStyle::Button.resolve(ui.style()),
+        color,
+    );
+    response
+}
+
 /// Id of the filter field.
 pub fn filter_id() -> egui::Id {
     egui::Id::unique("board-filter")
@@ -302,7 +328,7 @@ impl App {
             let shown = self.shown_cards().len();
             ui.weak(format!("{shown} of {}", self.cards.len()));
         }
-        ui.add(
+        let field = ui.add(
             egui::TextEdit::singleline(&mut self.filter)
                 .id(filter_id())
                 .hint_text("Filter by name")
@@ -311,6 +337,9 @@ impl App {
                 .min_size(egui::vec2(0.0, ui.spacing().interact_size.y))
                 .align(egui::Align2::LEFT_CENTER),
         );
+        if !self.filter.is_empty() && clear_filter_x(ui, field.rect).clicked() {
+            self.filter.clear();
+        }
         let button = format!("Sort: {}", self.sort.label());
         ui.menu_button(button, |ui| {
             for key in SortKey::ALL {

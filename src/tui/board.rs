@@ -148,13 +148,21 @@ fn draw_board(frame: &mut Frame, app: &mut App) {
         Constraint::Length(1),
     ])
     .areas(frame.area());
-    frame.render_widget(Paragraph::new(toolbar_lines(app)), top);
+    let (lines, filter_end) = toolbar_lines(app);
+    frame.render_widget(Paragraph::new(lines), top);
+    let filter_end = top
+        .x
+        .saturating_add(u16::try_from(filter_end).unwrap_or(u16::MAX));
     if app.gui.mode == Mode::Filter {
-        // The filter text ends the first line; the cursor stands after it.
-        let before = toolbar_lines(app).first().map_or(0, Line::width);
-        let x = u16::try_from(before).unwrap_or(u16::MAX);
-        frame.set_cursor_position((top.x.saturating_add(x), top.y));
+        // The cursor stands after the filter text.
+        frame.set_cursor_position((filter_end, top.y));
     }
+    // The x stands one column after the filter text.
+    app.gui.filter_clear_at = if app.filter.is_empty() {
+        None
+    } else {
+        Some((filter_end.saturating_add(1), top.y))
+    };
     if let Some(apply) = &app.apply {
         let bar = Line::from(vec![
             Span::styled("Apply ", Style::new().add_modifier(Modifier::BOLD)),
@@ -182,7 +190,9 @@ fn draw_board(frame: &mut Frame, app: &mut App) {
     draw_cli(frame, app, command);
 }
 
-fn toolbar_lines(app: &App) -> Vec<Line<'static>> {
+/// The two toolbar lines, and the width of the first up to the end of the
+/// filter text.
+fn toolbar_lines(app: &App) -> (Vec<Line<'static>>, usize) {
     let shown = app.shown_cards().len();
     let all = app.cards.len();
     let count = if shown == all {
@@ -211,7 +221,12 @@ fn toolbar_lines(app: &App) -> Vec<Line<'static>> {
         };
         first.push(Span::raw("  /"));
         first.push(Span::styled(app.filter.clone(), style));
-    } else {
+    }
+    let filter_end = Line::from(first.clone()).width();
+    if !app.filter.is_empty() {
+        // A click on it clears the filter.
+        first.push(Span::styled(" x", dim()));
+    } else if !filtering {
         first.push(Span::styled("   ? keys  q quit", dim()));
     }
     let mut second = vec![Span::styled("mark a d b p  filter ", dim())];
@@ -224,7 +239,7 @@ fn toolbar_lines(app: &App) -> Vec<Line<'static>> {
         second.push(filter_button(app, key, by));
         second.push(Span::raw(" "));
     }
-    vec![Line::from(first), Line::from(second)]
+    (vec![Line::from(first), Line::from(second)], filter_end)
 }
 
 /// A filter button: its key, name and the number of cards it shows,

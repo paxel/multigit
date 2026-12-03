@@ -50,6 +50,9 @@ pub struct Tui {
     /// Where the favorites line was drawn: its screen line, and each
     /// favorite's first and past-last column.
     pub favorites_at: (u16, Vec<(u16, u16, usize)>),
+    /// Where the x that clears the filter was drawn: its column and screen
+    /// line; `None` without filter text.
+    pub filter_clear_at: Option<(u16, u16)>,
     /// The repository view's cursor row in each tab.
     pub view_cursor: HashMap<RepoTab, usize>,
     /// How far the repository view's right pane is scrolled.
@@ -112,6 +115,7 @@ impl Default for Tui {
             output_top: 0,
             copies: Vec::new(),
             favorites_at: (0, Vec::new()),
+            filter_clear_at: None,
             view_cursor: HashMap::new(),
             pane_scroll: 0,
             list_area: Rect::default(),

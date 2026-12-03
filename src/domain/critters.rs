@@ -356,6 +356,83 @@ pub fn pose(critter: &Critter, clock: f64, asleep: bool) -> Pose {
     }
 }
 
+/// What a column of a compact row is to a critter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ground {
+    /// Its value is never covered: name, branch, state and sync.
+    Kept,
+    /// A critter may sit on its value when the row has no free room.
+    Cover,
+    Plain,
+}
+
+/// A column in one line of a compact row.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Cell {
+    pub ground: Ground,
+    pub left: f32,
+    /// Width of the column.
+    pub width: f32,
+    /// How much of it the value of this row takes, from the left.
+    pub used: f32,
+}
+
+/// A place for a critter in a compact row.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spot {
+    /// The line of the row it stands in, the first being 0.
+    pub line: usize,
+    /// Its middle.
+    pub x: f32,
+}
+
+/// Where critters `width` wide may stand in a compact row of these `lines`
+/// (two when the row is wrapped), the best first: in the room a column
+/// leaves after its value, and only when there is none on the value of a
+/// [`Ground::Cover`] column. A critter is taller than a line and covers the
+/// line above too, so no spot is over the value of a [`Ground::Kept`]
+/// column there; `above` is the last line of the row above.
+pub fn spots(lines: &[&[Cell]], above: &[Cell], width: f32) -> Vec<Spot> {
+    if width <= 0.0 {
+        return Vec::new();
+    }
+    let mut free = Vec::new();
+    let mut covering = Vec::new();
+    let mut over = above;
+    for (line, cells) in lines.iter().enumerate() {
+        // The value of a kept column above reaches into this place.
+        let hidden = |left: f32| {
+            over.iter().any(|cell| {
+                cell.ground == Ground::Kept
+                    && cell.used > 0.0
+                    && left < cell.left + cell.used
+                    && cell.left < left + width
+            })
+        };
+        // The places next to each other from the column's right end down
+        // to `from`.
+        let places = |cell: &Cell, from: f32| {
+            let right = cell.left + cell.width;
+            let fit = ((right - from) / width).floor().max(0.0) as usize;
+            (1..=fit)
+                .map(move |nth| right - nth as f32 * width)
+                .filter(|left| !hidden(*left))
+                .map(move |left| Spot {
+                    line,
+                    x: left + width / 2.0,
+                })
+        };
+        for cell in *cells {
+            free.extend(places(cell, cell.left + cell.used.max(0.0)));
+            if cell.ground == Ground::Cover {
+                covering.extend(places(cell, cell.left));
+            }
+        }
+        over = cells;
+    }
+    if free.is_empty() { covering } else { free }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -567,5 +644,134 @@ mod tests {
                 .iter()
                 .all(|(r, g, b)| u32::from(*r) + u32::from(*g) + u32::from(*b) > 540)
         );
+    }
+
+    /// A line of columns one after the other: ground, width, used.
+    fn line(cells: &[(Ground, f32, f32)]) -> Vec<Cell> {
+        let mut left = 0.0;
+        cells
+            .iter()
+            .map(|(ground, width, used)| {
+                let cell = Cell {
+                    ground: *ground,
+                    left,
+                    width: *width,
+                    used: *used,
+                };
+                left += width;
+                cell
+            })
+            .collect()
+    }
+
+    fn middles(spots: &[Spot]) -> Vec<(usize, f32)> {
+        spots.iter().map(|spot| (spot.line, spot.x)).collect()
+    }
+
+    #[test]
+    fn a_critter_stands_in_the_room_a_column_leaves_after_its_value() {
+        use Ground::{Cover, Kept, Plain};
+        // Name 100 wide with 40 used, a full path, a commit with 30 left.
+        let row = line(&[
+            (Kept, 100.0, 40.0),
+            (Plain, 50.0, 50.0),
+            (Cover, 200.0, 170.0),
+        ]);
+        let found = spots(&[&row], &[], 26.0);
+        // Two fit after the name, from the column's right end; one after
+        // the commit. Nobody sits on the commit while there is free room.
+        assert_eq!(middles(&found), [(0, 87.0), (0, 61.0), (0, 337.0)]);
+        // Room narrower than a critter is none.
+        let tight = line(&[(Kept, 100.0, 75.0), (Plain, 50.0, 30.0)]);
+        assert!(spots(&[&tight], &[], 26.0).is_empty());
+        // A column without any value in the row is all free.
+        let empty = line(&[(Kept, 60.0, 60.0), (Plain, 52.0, 0.0)]);
+        assert_eq!(
+            middles(&spots(&[&empty], &[], 26.0)),
+            [(0, 99.0), (0, 73.0)]
+        );
+        // Columns nobody has a value for take no room and hold nobody.
+        let none = line(&[(Kept, 60.0, 60.0), (Plain, 0.0, 0.0), (Cover, 0.0, 0.0)]);
+        assert!(spots(&[&none], &[], 26.0).is_empty());
+        assert!(spots(&[&row], &[], 0.0).is_empty());
+        assert!(spots(&[], &[], 26.0).is_empty());
+    }
+
+    #[test]
+    fn without_free_room_a_critter_sits_on_the_commit_or_the_remote_only() {
+        use Ground::{Cover, Kept, Plain};
+        let row = line(&[
+            (Kept, 60.0, 60.0),
+            (Plain, 50.0, 50.0),
+            (Kept, 40.0, 40.0),
+            (Cover, 60.0, 60.0),
+            (Cover, 30.0, 30.0),
+            (Plain, 80.0, 80.0),
+        ]);
+        let found = spots(&[&row], &[], 26.0);
+        // Two on the commit from its right end, one on the remote.
+        assert_eq!(middles(&found), [(0, 197.0), (0, 171.0), (0, 227.0)]);
+        // A row without commit and remote wide enough holds nobody.
+        let bare = line(&[(Kept, 60.0, 60.0), (Plain, 50.0, 50.0), (Cover, 20.0, 20.0)]);
+        assert!(spots(&[&bare], &[], 26.0).is_empty());
+    }
+
+    #[test]
+    fn a_critter_never_covers_a_kept_value_of_the_line_above() {
+        use Ground::{Cover, Kept, Plain};
+        // Below: a short name with room after it, and a commit.
+        let row = line(&[(Kept, 100.0, 40.0), (Cover, 100.0, 100.0)]);
+        // Above the name is long: the room after the short one is under it.
+        let long = line(&[(Kept, 100.0, 100.0), (Cover, 100.0, 100.0)]);
+        let found = spots(&[&row], &long, 26.0);
+        assert_eq!(middles(&found), [(0, 187.0), (0, 161.0), (0, 135.0)]);
+        // The name above ends at 70: only the place right of it is left.
+        let middle = line(&[(Kept, 100.0, 70.0), (Cover, 100.0, 100.0)]);
+        assert_eq!(middles(&spots(&[&row], &middle, 26.0)), [(0, 87.0)]);
+        // Empty room of a kept column above and other values there may be
+        // covered.
+        let short = line(&[(Kept, 100.0, 40.0), (Plain, 100.0, 100.0)]);
+        assert_eq!(
+            middles(&spots(&[&row], &short, 26.0)),
+            [(0, 87.0), (0, 61.0)]
+        );
+        // Not on the commit either when a kept value is above it.
+        let full = line(&[(Kept, 100.0, 100.0), (Kept, 100.0, 70.0)]);
+        let under = line(&[(Kept, 100.0, 100.0), (Cover, 100.0, 100.0)]);
+        assert_eq!(middles(&spots(&[&under], &full, 26.0)), [(0, 187.0)]);
+    }
+
+    #[test]
+    fn the_second_line_of_a_wrapped_row_is_under_its_own_first_line() {
+        use Ground::{Cover, Kept, Plain};
+        // Name, path, branch and sync above; the commit starts under the
+        // branch, as wide as branch and sync together and a bit more.
+        let first = line(&[
+            (Kept, 50.0, 50.0),
+            (Plain, 50.0, 50.0),
+            (Kept, 60.0, 60.0),
+            (Kept, 60.0, 30.0),
+        ]);
+        let second = [Cell {
+            ground: Cover,
+            left: 100.0,
+            width: 160.0,
+            used: 160.0,
+        }];
+        // The row above ends with a line of its own that hides nothing.
+        let above = line(&[(Plain, 300.0, 300.0)]);
+        let found = spots(&[&first, &second], &above, 26.0);
+        // Free room after the sync wins over the commit.
+        assert_eq!(middles(&found), [(0, 207.0)]);
+        // Without it: on the commit, but not under the branch and the
+        // sync, which reach to 200.
+        let first = line(&[
+            (Kept, 50.0, 50.0),
+            (Plain, 50.0, 50.0),
+            (Kept, 60.0, 60.0),
+            (Kept, 60.0, 40.0),
+        ]);
+        let found = spots(&[&first, &second], &above, 26.0);
+        assert_eq!(middles(&found), [(1, 247.0), (1, 221.0)]);
     }
 }

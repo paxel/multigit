@@ -2791,23 +2791,80 @@ fn right_click_on_a_compact_row_opens_the_menu_of_its_card() {
 }
 
 #[test]
-fn compact_rows_of_the_kawaii_theme_stand_still_and_carry_no_critters() {
-    let paths: Vec<String> = (0..6).map(|i| format!("/r/repo{i}")).collect();
+fn compact_rows_of_the_kawaii_theme_stand_still_and_carry_critters_in_free_room() {
+    use crate::domain::critters::Mood;
+    // The long name is the last row: the names above it leave room in
+    // their column.
+    let mut paths: Vec<String> = (0..5).map(|i| format!("/r/repo{i}")).collect();
+    paths.push("/r/zz-a-repository-with-a-long-name".to_owned());
     let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
     let mut h = rows_harness(&paths, |_| {});
+    assert!(h.query_by_label("bunny").is_none());
     h.state_mut().config.theme = crate::domain::config::Theme::Kawaii;
     for _ in 0..4 {
         h.step();
     }
-    assert!(h.query_by_label("bunny").is_none());
-    assert!(h.query_by_label("cat").is_none());
     let rows = h.state().gui.rows.clone();
     assert_eq!(rows.len(), 6);
+    for row in &rows {
+        assert_eq!(row.used.len(), row.cells.len());
+        for (cell, used) in row.cells.iter().zip(&row.used) {
+            assert!(*used <= cell.width() + 0.01, "{used} in {cell:?}");
+        }
+    }
     for pair in rows.windows(2) {
         assert!((pair[0].rect.left() - pair[1].rect.left()).abs() < 0.01);
         assert!(pair[0].rect.bottom() <= pair[1].rect.top());
     }
+
+    // The bunny stands inside its row, and on no name, branch, state or
+    // sync of any row.
+    let bunny = h.get_by_label("bunny").rect();
+    h.get_by_label("cat");
+    let home = h.state().critters.critters[0].home.clone();
+    let row = rows.iter().find(|row| row.path == home).unwrap();
+    assert!(
+        bunny.bottom() > row.rect.top() && bunny.bottom() <= row.rect.bottom() + 0.5,
+        "{bunny:?} in {:?}",
+        row.rect
+    );
+    assert!(
+        row.rect.left() <= bunny.left() && bunny.right() <= row.rect.right(),
+        "{bunny:?} in {:?}",
+        row.rect
+    );
+    let body = bunny.shrink(0.5);
+    let mut kept = vec!["main", "clean", "no upstream"];
+    let names: Vec<String> = paths
+        .iter()
+        .map(|path| path.trim_start_matches("/r/").to_owned())
+        .collect();
+    kept.extend(names.iter().map(String::as_str));
+    for label in kept {
+        for text in h.query_all_by_label(label) {
+            let text = text.rect();
+            assert!(!body.intersects(text), "{label}: {bunny:?} on {text:?}");
+        }
+    }
+
+    // A click on the bunny pets it; the row under it keeps its mark off.
+    let at = bunny.center();
+    h.event(egui::Event::PointerMoved(at));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    h.step();
+    h.step();
+    assert_eq!(h.state().critters.critters[0].mood, Mood::Pet);
+    assert!(h.state().marked.is_empty(), "{:?}", h.state().marked);
+
     // A frame later every row is where it was.
+    let rows = h.state().gui.rows.clone();
     h.step();
     for (before, after) in rows.iter().zip(&h.state().gui.rows) {
         assert!((before.rect.min - after.rect.min).length() < 0.01);

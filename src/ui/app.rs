@@ -37,6 +37,8 @@ pub struct RowPlace {
     pub rect: egui::Rect,
     /// Its columns from left to right, each as wide as the column is.
     pub cells: Vec<egui::Rect>,
+    /// How wide the value of each column is in this row.
+    pub used: Vec<f32>,
 }
 
 /// The "Copied" animation after a click on a card text.

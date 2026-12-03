@@ -472,7 +472,10 @@ Bunnies and cats sit on the cards: they hop about, sleep while nothing
 happens, look up at a new remote commit, dance for a local one, let their
 ears hang over a failed fetch and jump with a heart when clicked. A command
 that ends well throws hearts and stars out of its card. Compact rows do not
-bob or swing, and no bunnies or cats sit on them. It
+bob or swing. There a bunny or cat sits inside its row, in the room a column
+leaves after a short value; a row without such room has it on the commit or
+the remote, never on name, branch, working tree or the unpushed and unpulled
+commits, also not on those of the row above. It
 moves while the window has focus. Without focus the picture stands still and
 the app draws no more often than in the other themes, except for five seconds
 after something changed on a card.

@@ -620,13 +620,20 @@ impl App {
                     ui.add_space(gap);
                 }
                 if kawaii {
+                    // On a card: along the top edge, each critter at a place
+                    // of its own so two on one card do not hide each other.
+                    let stand = |index: usize, card: &Path| {
+                        let rect = places.iter().find(|(path, _)| path == card)?.1;
+                        let along = 26.0 + (index % 4) as f32 * 34.0;
+                        Some(egui::pos2(rect.left() + along, rect.top() + 2.0))
+                    };
                     let asleep = self.critters.asleep(self.kawaii_clock);
                     critters(
                         ui,
                         &self.critters,
                         self.kawaii_clock,
                         asleep,
-                        &places,
+                        &stand,
                         actions,
                     );
                     confetti(ui, &self.bursts, self.kawaii_clock, &places);
@@ -662,9 +669,22 @@ impl App {
                         path: card.path.clone(),
                         rect: row.rect,
                         cells: row.cells,
+                        used: row.natural,
                     });
                 }
                 if kawaii {
+                    let troupe = &self.critters;
+                    let stands = row_stands(&rows, columns.wrap);
+                    // In a row every critter of it has a place of its own.
+                    let stand = |index: usize, row: &Path| {
+                        let home = &troupe.critters.get(index)?.home;
+                        let earlier = troupe.critters.iter().take(index);
+                        let nth = earlier.filter(|other| other.home == *home).count();
+                        let spots = &stands.iter().find(|(path, _)| path == row)?.1;
+                        spots.get(nth % spots.len().max(1)).copied()
+                    };
+                    let asleep = troupe.asleep(self.kawaii_clock);
+                    critters(ui, troupe, self.kawaii_clock, asleep, &stand, actions);
                     let places: Vec<(PathBuf, egui::Rect)> =
                         rows.iter().map(|r| (r.path.clone(), r.rect)).collect();
                     confetti(ui, &self.bursts, self.kawaii_clock, &places);
@@ -1059,31 +1079,77 @@ fn confetti(ui: &Ui, bursts: &[(PathBuf, f64)], clock: f64, places: &[(PathBuf, 
     }
 }
 
-/// The critters, each on the top edge of its card or in the air between
-/// two. One under the pointer looks at it; a click on one pets it and does
-/// not reach the card.
+/// What a column of a compact row is to a critter.
+fn ground(column: usize) -> critters::Ground {
+    match column {
+        // Name, branch, state and sync.
+        0 | BRANCH_COLUMN | 4 | 5 => critters::Ground::Kept,
+        // Commit and remote.
+        6 | 7 => critters::Ground::Cover,
+        _ => critters::Ground::Plain,
+    }
+}
+
+/// Where critters may stand in each of the compact `rows`, the best place
+/// first: the feet, on the bottom of the row's line. `wrap` when the columns
+/// from the commit on are on a second line.
+fn row_stands(rows: &[RowPlace], wrap: bool) -> Vec<(PathBuf, Vec<egui::Pos2>)> {
+    let mut above: Vec<critters::Cell> = Vec::new();
+    let mut stands = Vec::new();
+    for row in rows {
+        let cells: Vec<critters::Cell> = row
+            .cells
+            .iter()
+            .zip(&row.used)
+            .enumerate()
+            .map(|(column, (rect, used))| critters::Cell {
+                ground: ground(column),
+                left: rect.left(),
+                width: rect.width(),
+                used: *used,
+            })
+            .collect();
+        let first = if wrap {
+            WRAP_COLUMN.min(cells.len())
+        } else {
+            cells.len()
+        };
+        let (upper, lower) = cells.split_at(first);
+        let lines: Vec<&[critters::Cell]> = [upper, lower]
+            .into_iter()
+            .filter(|line| !line.is_empty())
+            .collect();
+        let feet = critters::spots(&lines, &above, 2.0 * critter::HALF_WIDTH)
+            .iter()
+            .filter_map(|spot| {
+                let column = if spot.line == 0 { 0 } else { first };
+                Some(egui::pos2(spot.x, row.cells.get(column)?.bottom()))
+            })
+            .collect();
+        stands.push((row.path.clone(), feet));
+        above = lines.last().map(|line| line.to_vec()).unwrap_or_default();
+    }
+    stands
+}
+
+/// The critters, each where `stand` puts it (its position in the troupe,
+/// the card it is on) or in the air between two such places. One under the
+/// pointer looks at it; a click on one pets it and does not reach the card.
 fn critters(
     ui: &mut Ui,
     troupe: &Troupe,
     clock: f64,
     asleep: bool,
-    places: &[(PathBuf, egui::Rect)],
+    stand: &dyn Fn(usize, &Path) -> Option<egui::Pos2>,
     actions: &mut Vec<BoardAction>,
 ) {
     let pointer = ui.input(|i| i.pointer.hover_pos());
     for (index, one) in troupe.critters.iter().enumerate() {
-        // Where it stands on a card: along the top edge, each critter at a
-        // place of its own so two on one card do not hide each other.
-        let stand = |card: &Path| {
-            let rect = places.iter().find(|(path, _)| path == card)?.1;
-            let along = 26.0 + (index % 4) as f32 * 34.0;
-            Some(egui::pos2(rect.left() + along, rect.top() + 2.0))
-        };
-        let Some(home) = stand(&one.home) else {
+        let Some(home) = stand(index, &one.home) else {
             continue;
         };
         let pose = critters::pose(one, clock, asleep);
-        let from = stand(&one.from).unwrap_or(home);
+        let from = stand(index, &one.from).unwrap_or(home);
         let feet = from.lerp(home, pose.along) - egui::vec2(0.0, pose.lift * critter::HOP_HEIGHT);
         let body = egui::Rect::from_min_max(
             feet - egui::vec2(critter::HALF_WIDTH, critter::HEIGHT),

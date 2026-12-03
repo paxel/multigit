@@ -2686,9 +2686,18 @@ fn a_stopped_rebase_has_its_buttons_on_the_head_line_and_a_conflicted_file_its_s
     view_open(&mut h);
     h.state_mut().switch_repo_tab(RepoTab::Files);
     h.run();
-    let ran = |at: usize| backend.runs.lock().unwrap()[at].1.join(" ");
+    // The window fetches in the background too: that is not what was
+    // clicked.
+    let clicked = || -> Vec<String> {
+        let runs = backend.runs.lock().unwrap();
+        runs.iter()
+            .map(|run| run.1.join(" "))
+            .filter(|line| !line.starts_with("fetch"))
+            .collect()
+    };
+    let ran = |at: usize| clicked()[at].clone();
     let wait = |h: &mut Harness<'static, App>, count: usize| {
-        settle(h, |_| backend.runs.lock().unwrap().len() >= count);
+        settle(h, |_| clicked().len() >= count);
         h.run();
     };
 
@@ -2711,7 +2720,7 @@ fn a_stopped_rebase_has_its_buttons_on_the_head_line_and_a_conflicted_file_its_s
     h.run();
     assert!(h.state().confirm.is_none());
     assert!(h.state().repo_view.is_some());
-    assert_eq!(backend.runs.lock().unwrap().len(), 2);
+    assert_eq!(clicked().len(), 2);
 
     // The menu of the conflicted file names the two versions by what is
     // kept; the other file has no such entries.

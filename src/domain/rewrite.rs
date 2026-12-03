@@ -1,6 +1,6 @@
 //! Rewriting commits of the checked-out branch: what is offered, what git
 //! is asked for, and whether a commit is already on the upstream branch.
-//! Resetting the branch to a commit is here too.
+//! Resetting the branch to a commit and reverting one are here too.
 
 use crate::domain::status::{Head, RepoState, Upstream};
 
@@ -89,6 +89,12 @@ pub fn hard_reset_question(hash: &str, files: usize) -> (String, String) {
     )
 }
 
+/// The git command that reverts the commit `hash`: a new commit with
+/// git's own message, without an editor.
+pub fn revert_args(hash: &str) -> Vec<String> {
+    vec!["revert".to_owned(), "--no-edit".to_owned(), hash.to_owned()]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,6 +166,14 @@ mod tests {
         );
         assert_eq!(ResetMode::Mixed.args("abc"), ["reset", "--mixed", "abc"]);
         assert_eq!(ResetMode::Hard.args("abc"), ["reset", "--hard", "abc"]);
+    }
+
+    #[test]
+    fn a_revert_commits_at_once_with_gits_message() {
+        assert_eq!(
+            revert_args("abc1234def"),
+            ["revert", "--no-edit", "abc1234def"]
+        );
     }
 
     #[test]

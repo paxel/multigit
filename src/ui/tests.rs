@@ -2859,6 +2859,50 @@ fn reset_to_here_in_the_menu_of_a_commit_resets_three_ways_and_hard_asks_first()
     assert!(h.query_by_label(hard).is_none());
 }
 
+#[test]
+fn revert_in_the_menu_of_a_commit_runs_at_once_and_a_merge_does_not_offer_it() {
+    use crate::domain::details::{Details, RepoTab, parse_log};
+    let backend = Arc::new(FakeBackend::default());
+    *backend.details.lock().unwrap() = Some(Details {
+        commits: parse_log(
+            "aaaabbbb\taaaabbb\tAda Lovelace\t1700000000\t2023-11-14 22:13\t\tFix the thing\tccccdddd\n\
+             ccccdddd\tccccddd\tAda Lovelace\t1600000000\t2020-09-13 12:26\t\tMerge side\teeee0000 ffff1111\n",
+        ),
+        ..Details::default()
+    });
+    let mut h = harness(marked_app(backend.clone(), &[]));
+    h.run();
+    view_open(&mut h);
+    h.state_mut().switch_repo_tab(RepoTab::Commits);
+    h.run();
+    // The window fetches in the background too: that is not what was
+    // clicked.
+    let clicked = || -> Vec<String> {
+        let runs = backend.runs.lock().unwrap();
+        runs.iter()
+            .map(|run| run.1.join(" "))
+            .filter(|line| !line.starts_with("fetch"))
+            .collect()
+    };
+
+    // It does not ask: it only adds a commit.
+    h.get_by_label("AL aaaabbb Fix the thing").click_secondary();
+    h.run();
+    h.get_by_label("Revert").click();
+    h.run();
+    assert!(h.state().confirm.is_none());
+    settle(&mut h, |_| !clicked().is_empty());
+    h.run();
+    assert_eq!(clicked(), ["revert --no-edit aaaabbbb"]);
+
+    // A merge has the rest of the menu, and no Revert.
+    h.get_by_label("AL ccccddd Merge side").click_secondary();
+    h.run();
+    h.get_by_label("Apply to repositories\u{2026}");
+    h.get_by_label("Reset to here");
+    assert!(h.query_by_label("Revert").is_none());
+}
+
 /// A harness whose board shows these repositories, all read, as compact rows.
 fn rows_harness(paths: &[&str], change: impl Fn(&mut App)) -> Harness<'static, App> {
     let backend = Arc::new(FakeBackend::default());

@@ -260,9 +260,18 @@ fn reset_menu(hash: &str) -> Menu {
     Menu::new(format!("reset to {short}"), items)
 }
 
+/// The commit of a Commits row, when it can be reverted.
+fn revert_commit(app: &App, row: &ViewRow) -> Option<String> {
+    let Pick::Select(DiffTarget::Commit(hash)) = &row.pick else {
+        return None;
+    };
+    app.can_revert(hash).then(|| hash.clone())
+}
+
 /// The menu of a Commits or Reflog row: what `a`, `c` and `p` do there,
-/// with `amend` what `A` does and with `reset` what `R` does.
-fn commit_menu(hash: &str, amend: bool, reset: bool) -> Menu {
+/// with `amend` what `A` does, with `revert` what `V` does and with
+/// `reset` what `R` does.
+fn commit_menu(hash: &str, amend: bool, revert: bool, reset: bool) -> Menu {
     let short: String = hash.chars().take(10).collect();
     let mut items = vec![
         apply_item(hash),
@@ -271,6 +280,9 @@ fn commit_menu(hash: &str, amend: bool, reset: bool) -> Menu {
     ];
     if amend {
         items.push(Item::new("Amend\u{2026}", Action::Key(KeyCode::Char('A'))));
+    }
+    if revert {
+        items.push(Item::new("Revert", Action::Key(KeyCode::Char('V'))));
     }
     if reset {
         items.push(reset_item());
@@ -594,6 +606,11 @@ fn list_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('R') => {
             if let Some(hash) = all.get(at).and_then(|row| reset_commit(app, row)) {
                 app.gui.mode = Mode::Menu(reset_menu(&hash));
+            }
+        }
+        KeyCode::Char('V') => {
+            if let Some(hash) = all.get(at).and_then(|row| revert_commit(app, row)) {
+                app.revert(&hash);
             }
         }
         // Nothing happens while no operation is stopped.
@@ -939,8 +956,9 @@ pub fn mouse(app: &mut App, column: u16, row: u16, kind: MouseAt) {
                     pick(app, entry);
                 }
                 let amend = amendable_row(app, entry);
+                let revert = revert_commit(app, entry).is_some();
                 let reset = reset_commit(app, entry).is_some();
-                app.gui.mode = Mode::Menu(commit_menu(&hash, amend, reset));
+                app.gui.mode = Mode::Menu(commit_menu(&hash, amend, revert, reset));
                 return;
             }
             if files_tab(app)

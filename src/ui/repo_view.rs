@@ -48,6 +48,8 @@ enum Act {
     Apply(String),
     /// Reset the branch to this commit.
     Reset(ResetMode, String),
+    /// Revert this commit: a new commit that undoes it.
+    Revert(String),
     /// Apply, pop or drop the stash git names so.
     Stash(StashAct, String),
     /// Stage the file or folder at this path, or unstage it when it is
@@ -182,6 +184,7 @@ impl App {
             Some(Act::Checkout(way)) => self.check_out(way),
             Some(Act::Apply(hash)) => self.start_apply(&hash),
             Some(Act::Reset(mode, hash)) => self.reset_to(mode, &hash),
+            Some(Act::Revert(hash)) => self.revert(&hash),
             Some(Act::Stash(stash_act, name)) => self.stash_act(stash_act, &name),
             Some(Act::Stage(path)) => self.toggle_staged(&path),
             Some(Act::File(file_act, path)) => self.file_act(file_act, &path),
@@ -578,7 +581,8 @@ fn now() -> i64 {
 /// A row of the commit list: the author's initials in the author's color,
 /// the short hash and the title, and the age at the right edge. With
 /// `amend` its menu offers to amend it, with `reset` to reset the branch
-/// to it.
+/// to it and, unless it is a merge, to revert it: both are offered while
+/// the branch can be rewritten.
 fn commit_row(
     ui: &mut Ui,
     view: &RepoView,
@@ -627,6 +631,14 @@ fn commit_row(
                         .on_hover_text("Add what is staged to it, change its message, or both");
                     if entry.clicked() {
                         *act = Some(Act::Amend);
+                    }
+                }
+                if reset && !commit.merge {
+                    let entry = ui
+                        .button("Revert")
+                        .on_hover_text("A new commit that undoes this one");
+                    if entry.clicked() {
+                        *act = Some(Act::Revert(commit.hash.clone()));
                     }
                 }
                 if reset {

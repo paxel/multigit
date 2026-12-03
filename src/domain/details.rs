@@ -155,6 +155,8 @@ pub struct LogEntry {
     /// The tags on it.
     pub tags: Vec<String>,
     pub subject: String,
+    /// It has more than one parent.
+    pub merge: bool,
 }
 
 /// How long ago `time` was at `now`, in a few characters: "now", "12m",
@@ -547,7 +549,7 @@ impl Details {
 pub const LOG_PAGE: usize = 100;
 /// The `--format` of the commit list: hash, short hash, author, time, date,
 /// the names on the commit and its subject, tab separated.
-pub const LOG_FORMAT: &str = "--format=%H%x09%h%x09%an%x09%at%x09%ad%x09%D%x09%s";
+pub const LOG_FORMAT: &str = "--format=%H%x09%h%x09%an%x09%at%x09%ad%x09%D%x09%s%x09%P";
 /// Of the names on a commit the list reads the tags only.
 pub const LOG_NAMES: &str = "--decorate-refs=refs/tags/";
 /// What git writes before the name of a tag among the names on a commit.
@@ -629,7 +631,7 @@ pub fn parse_log(output: &str) -> Vec<LogEntry> {
         .lines()
         .filter_map(|line| {
             let mut fields = line.splitn(7, '\t');
-            Some(LogEntry {
+            let mut entry = LogEntry {
                 hash: fields.next().filter(|h| !h.is_empty())?.to_owned(),
                 short: fields.next()?.to_owned(),
                 author: fields.next()?.to_owned(),
@@ -641,8 +643,16 @@ pub fn parse_log(output: &str) -> Vec<LogEntry> {
                     .filter_map(|name| name.strip_prefix(TAG_MARK))
                     .map(str::to_owned)
                     .collect(),
-                subject: fields.next().unwrap_or_default().to_owned(),
-            })
+                subject: String::new(),
+                merge: false,
+            };
+            // The subject may have tabs of its own: the parents are what
+            // follows the last one.
+            let rest = fields.next().unwrap_or_default();
+            let (subject, parents) = rest.rsplit_once('\t').unwrap_or((rest, ""));
+            subject.clone_into(&mut entry.subject);
+            entry.merge = parents.split_whitespace().count() > 1;
+            Some(entry)
         })
         .collect()
 }
@@ -909,8 +919,8 @@ mod tests {
 
     #[test]
     fn commits_and_branches_are_read_from_git_output() {
-        let log = "aaaa\taa\tAda\t1700000000\t2023-11-14 22:13\t\tFix a\tb\n\
-                   bbbb\tbb\tBob\t1600000000\t2020-09-13 12:26\tHEAD -> main, tag: v1, tag: v0.9, origin/main\t\n\nbroken\n\
+        let log = "aaaa\taa\tAda\t1700000000\t2023-11-14 22:13\t\tFix a\tb\t0000\n\
+                   bbbb\tbb\tBob\t1600000000\t2020-09-13 12:26\tHEAD -> main, tag: v1, tag: v0.9, origin/main\t\taaaa cccc\n\nbroken\n\
                    cccc\tcc\tCy\tnot a time\tdate\t\tsubject\n";
         let commits = parse_log(log);
         assert_eq!(commits.len(), 2);
@@ -921,6 +931,10 @@ mod tests {
             ("Bob", "2020-09-13 12:26")
         );
         assert_eq!(commits[1].subject, "");
+        // Two parents make a merge; a line without parents is none.
+        assert!(!commits[0].merge && commits[1].merge);
+        assert!(!parse_log("aaaa\taa\tAda\t1\tthen\t\tone\n")[0].merge);
+        assert!(!parse_log("aaaa\taa\tAda\t1\tthen\t\tfirst\t\n")[0].merge);
         // Of the names on a commit only the tags are kept.
         assert!(commits[0].tags.is_empty());
         assert_eq!(commits[1].tags, ["v1", "v0.9"]);

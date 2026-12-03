@@ -3270,6 +3270,7 @@ fn a_right_click_on_a_commit_or_a_reflog_step_offers_what_its_keys_do() {
         // The newest commit of the branch can be amended, a step cannot.
         if tab == '2' {
             offered.push("Amend\u{2026}");
+            offered.push("Revert");
         }
         offered.push("Reset to here\u{2026}");
         assert_eq!(labels, offered);
@@ -3455,6 +3456,94 @@ fn shift_r_resets_the_branch_to_the_commit_of_the_row_and_hard_asks_first() {
     put_cursor(&mut app, "stash@{0}");
     press(&mut app, KeyCode::Char('R'));
     assert_eq!(app.gui.mode, Mode::Board);
+}
+
+#[test]
+fn shift_v_reverts_the_commit_of_the_row_at_once_and_a_merge_is_not_offered() {
+    use super::state::Mode;
+    use crate::domain::details::{parse_log, parse_reflog};
+    use crate::domain::status::RepoState;
+    let (mut app, backend) = repo_app();
+    if let Some(details) = backend.details.lock().unwrap().as_mut() {
+        details.commits = parse_log(
+            "aaaabbbb\taaaabbb\tAda Lovelace\t1700000000\t2023-11-14 22:13\t\tFix the thing\tccccdddd\n\
+             ccccdddd\tccccddd\tAda Lovelace\t1600000000\t2020-09-13 12:26\t\tMerge side\teeee0000 ffff1111\n",
+        );
+        details.reflog = parse_reflog("aaaabbbb\taaaabbb\tHEAD@{0}\tcommit: Fix the thing\n");
+    }
+    // The card is read again after every command, and what was read before
+    // may still be on its way: the state is set anew before each step.
+    let in_state = |app: &mut App, state: RepoState| {
+        let mut snap = snapshot(Counts::default(), Upstream::None, &["main"]);
+        snap.state = state;
+        *backend.snapshot.lock().unwrap() = Some(snap.clone());
+        app.cards[0].probe = Some(Ok(snap));
+    };
+    let ran = |at: usize| backend.runs.lock().unwrap()[at].1.join(" ");
+    let labels = |app: &App| -> Vec<String> {
+        let Mode::Menu(menu) = &app.gui.mode else {
+            panic!("no menu is open");
+        };
+        menu.shown().iter().map(|i| i.label.clone()).collect()
+    };
+    let revert = "Revert".to_owned();
+
+    // In a rebase nothing is reverted: no key, no entry.
+    in_state(&mut app, RepoState::Rebasing);
+    open_view(&mut app);
+    press(&mut app, KeyCode::Char('2'));
+    press(&mut app, KeyCode::Char('V'));
+    screen(&mut app, 120, 30);
+    let list = app.gui.list_area;
+    right_click(&mut app, list.x + 1, list.y);
+    assert!(!labels(&app).contains(&revert));
+    press(&mut app, KeyCode::Esc);
+
+    // The key reverts at once: no menu, no question.
+    in_state(&mut app, RepoState::Normal);
+    press(&mut app, KeyCode::Char('V'));
+    assert_eq!(app.gui.mode, Mode::Board);
+    assert!(app.confirm.is_none());
+    settle_runs(&mut app, &backend, 1);
+    assert_eq!(ran(0), "revert --no-edit aaaabbbb");
+
+    // The menu of the row does the same, after Amend and before the reset.
+    in_state(&mut app, RepoState::Normal);
+    screen(&mut app, 120, 30);
+    let list = app.gui.list_area;
+    right_click(&mut app, list.x + 1, list.y);
+    let offered = labels(&app);
+    assert_eq!(
+        offered[offered.len() - 3..],
+        ["Amend\u{2026}", "Revert", "Reset to here\u{2026}"]
+    );
+    pick(&mut app, "Revert");
+    assert!(app.confirm.is_none());
+    settle_runs(&mut app, &backend, 2);
+    assert_eq!(ran(1), "revert --no-edit aaaabbbb");
+
+    // A merge is not reverted: no key, no entry.
+    in_state(&mut app, RepoState::Normal);
+    put_cursor(&mut app, "Merge side");
+    press(&mut app, KeyCode::Char('V'));
+    screen(&mut app, 120, 30);
+    let list = app.gui.list_area;
+    let row = u16::try_from(row_of(&app, "Merge side")).unwrap();
+    right_click(&mut app, list.x + 1, list.y + row);
+    let offered = labels(&app);
+    assert!(offered.contains(&"Reset to here\u{2026}".to_owned()));
+    assert!(!offered.contains(&revert));
+    press(&mut app, KeyCode::Esc);
+
+    // Nor is a step of the Reflog, though its commit is one of the branch.
+    press(&mut app, KeyCode::Char('5'));
+    press(&mut app, KeyCode::Char('V'));
+    screen(&mut app, 120, 30);
+    let list = app.gui.list_area;
+    right_click(&mut app, list.x + 1, list.y);
+    assert!(!labels(&app).contains(&revert));
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(backend.runs.lock().unwrap().len(), 2);
 }
 
 #[test]

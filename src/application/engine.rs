@@ -545,6 +545,7 @@ mod tests {
                 date: String::new(),
                 tags: Vec::new(),
                 subject: String::new(),
+                merge: false,
             };
             // A history of 150 commits.
             Ok((skip..150.min(skip + LOG_PAGE)).map(entry).collect())

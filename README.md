@@ -149,6 +149,13 @@ the branch back to where it was before a rewrite. It is offered while a
 branch is checked out and no rebase or merge is in progress; git's output is
 in the output panel.
 
+**Revert** in the right-click menu of a commit in the Commits tab adds a
+commit that undoes it, at once and with git's own message (`Revert "…"`).
+When the revert stops on a conflict it stays stopped, to be continued or
+aborted as below. A merge commit does not offer it. It is offered while a
+branch is checked out and no rebase or merge is in progress; git's output is
+in the output panel.
+
 While the repository is in a rebase, merge, revert, cherry-pick or `git am`
 that stopped on a conflict, whoever started it, the heading of the view says
 so (`rebase stopped`) and offers **Continue**, **Skip** (not for a merge)
@@ -430,6 +437,8 @@ marked ones and Esc cancels. `A` on the newest commit of the Commits tab
 amends it: the commit box opens with its message, as in the window.
 `R` on a commit of the Commits, Graph or Reflog tab resets the branch to it:
 a menu offers Soft, Mixed and Hard, as in the window, and Hard asks first.
+`V` on a commit of the Commits tab reverts it, as in the window; not on a
+merge commit.
 While a rebase, merge, revert, cherry-pick or `git am` is stopped, the line
 on top says so and `C` continues it, `S` skips the commit (not in a merge)
 and `X` aborts it after asking; `d` and the right click on a file in
@@ -456,7 +465,8 @@ commit (one on `(p goes there)` lists the parents), and a click on the hash, the
 branch or tag name copies it. A right click on a row of Commits or Reflog
 offers **Apply to repositories…**, **Copy…** and **Go to parent…**, as `a`,
 `c` and `p` do, and on the newest commit of Commits **Amend…**, as `A`
-does; the menu of a Graph row has **Apply to repositories…** too, and all
+does, and on a commit of Commits that is no merge **Revert**, as `V` does;
+the menu of a Graph row has **Apply to repositories…** too, and all
 three have **Reset to here…**, as `R` does.
 The wheel scrolls the list or the right side, whichever lies under the
 pointer, and at the end of the Commits list the history reads on. A click in

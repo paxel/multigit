@@ -27,7 +27,8 @@ use crate::domain::output::{OutputLog, ProcessOutput, SectionState};
 use crate::domain::remote::host_and_path;
 use crate::domain::repo::{FetchError, ProbeError, Snapshot};
 use crate::domain::rewrite::{
-    ResetMode, can_rewrite, commit_args, hard_reset_question, on_upstream, upstream_warning,
+    ResetMode, can_rewrite, commit_args, hard_reset_question, on_upstream, revert_args,
+    upstream_warning,
 };
 use crate::domain::services::{ChipQuery, ServiceChip};
 use crate::domain::songs::{STYLES, styles_on};
@@ -2116,6 +2117,30 @@ impl<G: Default> App<G> {
         self.run_in_view(vec![step]);
     }
 
+    /// Whether the commit `hash` of the Commits tab can be reverted: the
+    /// branch can be rewritten and the commit is no merge, which git only
+    /// reverts when told against which parent.
+    pub fn can_revert(&self, hash: &str) -> bool {
+        let Some(view) = &self.repo_view else {
+            return false;
+        };
+        let Some(Ok(details)) = &view.details else {
+            return false;
+        };
+        view.tab == RepoTab::Commits
+            && self.can_reset()
+            && details.commits.iter().any(|c| c.hash == hash && !c.merge)
+    }
+
+    /// "Revert": a new commit that undoes the commit `hash`, with git's
+    /// message. It only adds a commit, so it does not ask. When it stops
+    /// on a conflict it stays stopped, to be continued or aborted.
+    pub fn revert(&mut self, hash: &str) {
+        if self.can_revert(hash) {
+            self.run_in_view(vec![revert_args(hash)]);
+        }
+    }
+
     /// What the repository of the open view is in the middle of: a rebase,
     /// a merge or the like; `Normal` when nothing is, or nothing was read.
     pub fn view_state(&self) -> RepoState {
@@ -2607,6 +2632,7 @@ pub(crate) mod tests {
                 Vec::new()
             },
             subject: format!("Commit number {i}"),
+            merge: false,
         }
     }
 
@@ -4280,6 +4306,79 @@ pub(crate) mod tests {
         app.confirm_run();
         settle(&mut app, |_| backend.runs.lock().unwrap().len() == 3);
         assert_eq!(runs()[2], "reset --hard aaaa1111bbbb");
+        settle(&mut app, |_| *backend.details_read.lock().unwrap() > read);
+    }
+
+    #[test]
+    fn a_commit_of_the_branch_is_reverted_at_once_and_a_merge_is_not() {
+        use crate::domain::details::{RepoTab, parse_log};
+        let backend = Arc::new(FakeBackend::default());
+        *backend.details.lock().unwrap() = Some(Details {
+            commits: parse_log(
+                "aaaa1111\taaaa111\tAda\t2\tthen\t\tFix the thing\tbbbb2222\n\
+                 bbbb2222\tbbbb222\tAda\t1\tthen\t\tMerge side\tcccc3333 dddd4444\n",
+            ),
+            ..Details::default()
+        });
+        let mut app = app_with(backend.clone(), None);
+        app.cards = vec![Card::new(PathBuf::from("/x/a"))];
+        let runs = || -> Vec<String> {
+            let runs = backend.runs.lock().unwrap();
+            runs.iter().map(|r| r.1.join(" ")).collect()
+        };
+        // The card is read again after every command, and what was read
+        // before may still be on its way: set anew before each act.
+        let read_as = |app: &mut App, snap: Snapshot| {
+            *backend.snapshot.lock().unwrap() = Some(snap.clone());
+            app.cards[0].probe = Some(Ok(snap));
+        };
+        let on_main = || snapshot(Counts::default(), Upstream::None, &["main"]);
+
+        // Without an open view there is nothing to revert.
+        read_as(&mut app, on_main());
+        assert!(!app.can_revert("aaaa1111"));
+        app.revert("aaaa1111");
+
+        app.open_repo_view(Path::new("/x/a"));
+        settle(&mut app, |a| {
+            a.repo_view.as_ref().unwrap().details.is_some()
+        });
+
+        // Only in the Commits tab, where a clean repository opens.
+        read_as(&mut app, on_main());
+        app.switch_repo_tab(RepoTab::Reflog);
+        assert!(!app.can_revert("aaaa1111"));
+        app.revert("aaaa1111");
+        app.switch_repo_tab(RepoTab::Commits);
+
+        // Not in a rebase, and not without a branch.
+        let mut rebasing = on_main();
+        rebasing.state = RepoState::Rebasing;
+        read_as(&mut app, rebasing);
+        assert!(!app.can_revert("aaaa1111"));
+        app.revert("aaaa1111");
+        let mut detached = on_main();
+        detached.status.head = Head::Detached("aaaa111".into());
+        read_as(&mut app, detached);
+        assert!(!app.can_revert("aaaa1111"));
+        app.revert("aaaa1111");
+
+        // A merge is not reverted, nor a commit that is not listed.
+        read_as(&mut app, on_main());
+        assert!(!app.can_revert("bbbb2222"));
+        app.revert("bbbb2222");
+        assert!(!app.can_revert("eeee5555"));
+        app.revert("eeee5555");
+        assert!(app.confirm.is_none());
+        assert!(runs().is_empty());
+
+        // It runs at once, without a question, and the view is read again.
+        assert!(app.can_revert("aaaa1111"));
+        let read = *backend.details_read.lock().unwrap();
+        app.revert("aaaa1111");
+        assert!(app.confirm.is_none());
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 1);
+        assert_eq!(runs()[0], "revert --no-edit aaaa1111");
         settle(&mut app, |_| *backend.details_read.lock().unwrap() > read);
     }
 

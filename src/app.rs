@@ -26,6 +26,7 @@ use crate::domain::naming::{board_order, title};
 use crate::domain::output::{OutputLog, ProcessOutput, SectionState};
 use crate::domain::remote::host_and_path;
 use crate::domain::repo::{FetchError, ProbeError, Snapshot};
+use crate::domain::rewrite::{can_rewrite, commit_args, on_upstream, upstream_warning};
 use crate::domain::services::{ChipQuery, ServiceChip};
 use crate::domain::songs::{STYLES, styles_on};
 use crate::domain::staging::{
@@ -138,6 +139,11 @@ enum AfterRun {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CommitDialog {
     pub text: String,
+    /// The commit replaces the last one instead of following it.
+    pub amend: bool,
+    /// What is said over the box: the last commit is already on the
+    /// upstream branch.
+    pub warning: Option<String>,
     /// git's error from the last try; the message stays.
     pub error: Option<String>,
     /// The commit runs as this run of the output panel.
@@ -218,6 +224,9 @@ pub struct RepoView {
     pub loading_commits: bool,
     /// The diff of `selected`; `None` while it is read.
     pub diff: Option<Result<String, String>>,
+    /// The newest commit is to be amended once it is read: the commit box
+    /// opens with its whole message.
+    pub amend_wanted: bool,
 }
 
 impl RepoView {
@@ -237,6 +246,7 @@ impl RepoView {
     fn drop_what_is_gone(&mut self) {
         if self.selected.as_ref().is_some_and(|t| !self.holds(t)) {
             self.selected = None;
+            self.amend_wanted = false;
             self.diff = None;
             self.unfolded.clear();
             self.commit_closed.clear();
@@ -921,6 +931,7 @@ impl<G: Default> App<G> {
             more_commits: true,
             loading_commits: false,
             diff: None,
+            amend_wanted: false,
         });
         self.engine.load_details(repo.to_path_buf(), 0);
     }
@@ -1036,6 +1047,7 @@ impl<G: Default> App<G> {
             self.engine.load_graph(view.repo.clone(), view.with_old);
         }
         view.selected = held.clone();
+        view.amend_wanted = false;
         view.diff = None;
         view.unfolded.clear();
         view.commit_closed.clear();
@@ -1050,6 +1062,7 @@ impl<G: Default> App<G> {
             let place = (view.tab, Some(target.clone()));
             view.trail.visit(place);
             view.selected = Some(target.clone());
+            view.amend_wanted = false;
             view.diff = None;
             view.unfolded.clear();
             view.commit_closed.clear();
@@ -1785,6 +1798,74 @@ impl<G: Default> App<G> {
         });
     }
 
+    /// The newest commit of the Commits tab, when it can be amended: a
+    /// branch is checked out and no rebase or merge is in progress.
+    pub fn amendable(&self) -> Option<&str> {
+        let view = self.repo_view.as_ref()?;
+        if view.tab != RepoTab::Commits {
+            return None;
+        }
+        let Some(Ok(details)) = &view.details else {
+            return None;
+        };
+        let snapshot = self.view_snapshot()?;
+        if !can_rewrite(&snapshot.status.head, snapshot.state) {
+            return None;
+        }
+        details.commits.first().map(|c| c.hash.as_str())
+    }
+
+    /// What the card of the open view's repository last read.
+    fn view_snapshot(&self) -> Option<&Snapshot> {
+        let repo = &self.repo_view.as_ref()?.repo;
+        self.cards.iter().find(|c| &c.path == repo)?.snapshot()
+    }
+
+    /// "Amend…" on the newest commit: the commit box with its message.
+    /// The whole message is that of the picked commit, so the commit is
+    /// picked first and the box opens when it was read.
+    pub fn start_amend(&mut self) {
+        let Some(hash) = self.amendable() else {
+            return;
+        };
+        let target = DiffTarget::Commit(hash.to_owned());
+        if self.repo_view.as_ref().and_then(|v| v.selected.as_ref()) != Some(&target) {
+            self.select_in_repo_view(target);
+        }
+        if let Some(view) = &mut self.repo_view {
+            view.amend_wanted = true;
+        }
+        self.amend_when_read();
+    }
+
+    /// The picked commit was read: open the commit box on it when an amend
+    /// waits for that.
+    fn amend_when_read(&mut self) {
+        let Some(view) = self.repo_view.as_mut().filter(|v| v.amend_wanted) else {
+            return;
+        };
+        let message = match &view.diff {
+            None => return,
+            Some(Ok(raw)) => parse_commit(raw).map(|c| c.message),
+            Some(Err(_)) => None,
+        };
+        view.amend_wanted = false;
+        let Some(text) = message else {
+            self.toast("Cannot amend: the last commit cannot be read");
+            return;
+        };
+        let warning = self
+            .view_snapshot()
+            .filter(|s| on_upstream(s.status.upstream, 0))
+            .map(|s| upstream_warning(s.status.tracking.as_deref(), "amending"));
+        self.commit_dialog = Some(CommitDialog {
+            text,
+            amend: true,
+            warning,
+            ..CommitDialog::default()
+        });
+    }
+
     /// Send the message of the commit dialog: `git commit` with it, in the
     /// output panel. The dialog closes when the commit is made and shows
     /// git's error when it is not.
@@ -1795,6 +1876,7 @@ impl<G: Default> App<G> {
         if dialog.running.is_some() {
             return;
         }
+        let amend = dialog.amend;
         let message = finish(&dialog.text);
         if message.is_empty() {
             self.set_commit_error("Write a message first.");
@@ -1807,11 +1889,7 @@ impl<G: Default> App<G> {
                 return;
             }
         };
-        let args = vec![
-            "commit".to_owned(),
-            "--file".to_owned(),
-            file.to_string_lossy().into_owned(),
-        ];
+        let args = commit_args(&file.to_string_lossy(), amend);
         let run = self.run_in_view(vec![args]);
         if let Some(run) = run {
             self.view_runs.insert(run, AfterRun::Commit);
@@ -2231,6 +2309,7 @@ impl<G: Default> App<G> {
                 };
                 if view.selected.as_ref() == Some(&target) {
                     view.diff = Some(result);
+                    self.amend_when_read();
                 } else if let DiffTarget::CommitFile { hash, path } = target
                     && view.selected == Some(DiffTarget::Commit(hash))
                     && let Some(slot) = view.unfolded.get_mut(&path)
@@ -3634,6 +3713,89 @@ pub(crate) mod tests {
         app.start_commit();
         app.cancel_commit();
         assert!(app.commit_dialog.is_none(), "Esc closes it");
+    }
+
+    #[test]
+    fn the_newest_commit_is_amended_with_its_whole_message_and_a_pushed_one_warns() {
+        use crate::domain::details::parse_log;
+        let backend = Arc::new(FakeBackend::default());
+        *backend.details.lock().unwrap() = Some(Details {
+            commits: parse_log(
+                "aaaa\taa\tAda\t2\tthen\t\tFix the thing\nbbbb\tbb\tAda\t1\tthen\t\tolder\n",
+            ),
+            ..Details::default()
+        });
+        let tracking = |ahead| {
+            let mut snap = snapshot(
+                Counts::default(),
+                Upstream::Tracking { ahead, behind: 0 },
+                &["main"],
+            );
+            snap.status.tracking = Some("origin/main".into());
+            snap
+        };
+        // A probe after the commit reads what the card has by then.
+        *backend.snapshot.lock().unwrap() = Some(tracking(1));
+        let mut app = app_with(backend.clone(), None);
+        let mut card = Card::new("/x/a".into());
+        card.probe = Some(Ok(tracking(0)));
+        app.cards = vec![card];
+        app.open_repo_view(Path::new("/x/a"));
+        settle(&mut app, |a| {
+            a.repo_view.as_ref().unwrap().details.is_some()
+        });
+
+        // Only the Commits tab has a commit to amend: the newest.
+        app.switch_repo_tab(RepoTab::Reflog);
+        assert_eq!(app.amendable(), None);
+        app.switch_repo_tab(RepoTab::Commits);
+        assert_eq!(app.amendable(), Some("aaaa"));
+
+        // The commit is picked and read; then the box has its whole
+        // message, and says that the commit is on the upstream.
+        app.start_amend();
+        assert!(app.commit_dialog.is_none(), "the message is not read yet");
+        settle(&mut app, |a| a.commit_dialog.is_some());
+        let dialog = app.commit_dialog.clone().unwrap();
+        assert_eq!(dialog.text, "Fix the thing\n\nBecause it was broken.");
+        assert!(dialog.amend);
+        assert_eq!(
+            dialog.warning.as_deref(),
+            Some("This commit is already on origin/main; amending it needs a force push.")
+        );
+        assert_eq!(
+            app.repo_view.as_ref().unwrap().selected,
+            Some(DiffTarget::Commit("aaaa".into()))
+        );
+        app.cancel_commit();
+
+        // Not in a rebase, and not without a branch.
+        let mut rebasing = tracking(1);
+        rebasing.state = RepoState::Rebasing;
+        app.cards[0].probe = Some(Ok(rebasing));
+        assert_eq!(app.amendable(), None);
+        app.start_amend();
+        assert!(app.commit_dialog.is_none());
+        let mut detached = tracking(1);
+        detached.status.head = Head::Detached("aaaa".into());
+        app.cards[0].probe = Some(Ok(detached));
+        assert_eq!(app.amendable(), None);
+
+        // An unpushed commit is amended without a warning, with nothing
+        // staged too: the picked commit is read, so the box opens at once.
+        app.cards[0].probe = Some(Ok(tracking(1)));
+        app.start_amend();
+        let dialog = app.commit_dialog.as_mut().expect("opens at once");
+        assert_eq!(dialog.warning, None);
+        dialog.text = "Fix the thing better".into();
+        app.send_commit();
+        settle(&mut app, |a| a.commit_dialog.is_none());
+        let args = backend.runs.lock().unwrap().last().unwrap().1.clone();
+        assert_eq!(args[..3], ["commit", "--amend", "--file"]);
+        assert_eq!(
+            std::fs::read_to_string(&args[3]).unwrap(),
+            "Fix the thing better"
+        );
     }
 
     #[test]

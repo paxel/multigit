@@ -131,6 +131,14 @@ ticket key of the branch, or of the last commit when the branch has none
 the last commit wrote its key: `[ABC-9] Fix` gives `[ABC-12] `, `ABC-9: Fix`
 gives `ABC-12: `.
 
+**Amend…** in the right-click menu of the newest commit in the Commits tab
+opens the commit box, headed **Amend the last commit**, with that commit's
+whole message. Committing replaces the commit with one that also holds what is
+staged; with nothing staged only the message changes. When the commit is
+already on the upstream branch, the box says that amending it needs a force
+push, and still commits. It is offered while a branch is checked out and no
+rebase or merge is in progress.
+
 **Apply to repositories…** in the right-click menu of a commit (Commits,
 Graph and Reflog) takes that commit to other repositories: the view closes,
 a bar over the board names the commit, you mark and filter the cards it
@@ -395,7 +403,8 @@ Graph tab draws the lanes with line characters; Enter on a folded run
 unfolds it, and on the line of hidden old remote branches shows them; `o`
 or a right click on a commit offers its checkouts. `a` on a commit starts
 applying it to other repositories; on the board Ctrl+S applies it to the
-marked ones and Esc cancels.
+marked ones and Esc cancels. `A` on the newest commit of the Commits tab
+amends it: the commit box opens with its message, as in the window.
 `` ` `` switches the file lists between tree and flat. In the Files tab
 Space stages or unstages the file or folder, `d` offers the two discards,
 and a right click opens the same menu as in the window; `c` opens the
@@ -416,7 +425,8 @@ that side the keys (a folder folds), a click on a parent goes to that
 commit (one on `(p goes there)` lists the parents), and a click on the hash, the author, the mail address, the date or a
 branch or tag name copies it. A right click on a row of Commits or Reflog
 offers **Apply to repositories…**, **Copy…** and **Go to parent…**, as `a`,
-`c` and `p` do; the menu of a Graph row has **Apply to repositories…** too.
+`c` and `p` do, and on the newest commit of Commits **Amend…**, as `A`
+does; the menu of a Graph row has **Apply to repositories…** too.
 The wheel scrolls the list or the right side, whichever lies under the
 pointer, and at the end of the Commits list the history reads on. A click in
 the list gives the keys back to it.

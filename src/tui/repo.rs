@@ -206,17 +206,27 @@ fn listed_commit(app: &App, row: &ViewRow) -> Option<String> {
         .map(|_| hash.clone())
 }
 
-/// The menu of a Commits or Reflog row: what `a`, `c` and `p` do there.
-fn commit_menu(hash: &str) -> Menu {
+/// The menu of a Commits or Reflog row: what `a`, `c` and `p` do there,
+/// and with `amend` what `A` does.
+fn commit_menu(hash: &str, amend: bool) -> Menu {
     let short: String = hash.chars().take(10).collect();
-    Menu::new(
-        short,
-        vec![
-            apply_item(hash),
-            Item::new("Copy\u{2026}", Action::Key(KeyCode::Char('c'))),
-            Item::new("Go to parent\u{2026}", Action::Key(KeyCode::Char('p'))),
-        ],
-    )
+    let mut items = vec![
+        apply_item(hash),
+        Item::new("Copy\u{2026}", Action::Key(KeyCode::Char('c'))),
+        Item::new("Go to parent\u{2026}", Action::Key(KeyCode::Char('p'))),
+    ];
+    if amend {
+        items.push(Item::new("Amend\u{2026}", Action::Key(KeyCode::Char('A'))));
+    }
+    Menu::new(short, items)
+}
+
+/// The row is the newest commit of the Commits tab and can be amended.
+fn amendable_row(app: &App, row: &ViewRow) -> bool {
+    let Pick::Select(DiffTarget::Commit(hash)) = &row.pick else {
+        return false;
+    };
+    app.amendable() == Some(hash.as_str())
 }
 
 /// The menu of a stash: apply, pop, drop.
@@ -516,6 +526,12 @@ fn list_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('p') => {
             if let Some(commit) = super::commits::picked(app) {
                 app.gui.mode = Mode::Menu(super::commits::parents_menu(&commit));
+            }
+        }
+        KeyCode::Char('A') => {
+            if all.get(at).is_some_and(|row| amendable_row(app, row)) {
+                app.gui.commit_cursor = usize::MAX;
+                app.start_amend();
             }
         }
         KeyCode::Char('j') | KeyCode::Down => {
@@ -837,7 +853,8 @@ pub fn mouse(app: &mut App, column: u16, row: u16, kind: MouseAt) {
                 if !picked {
                     pick(app, entry);
                 }
-                app.gui.mode = Mode::Menu(commit_menu(&hash));
+                let amend = amendable_row(app, entry);
+                app.gui.mode = Mode::Menu(commit_menu(&hash, amend));
                 return;
             }
             if files_tab(app)

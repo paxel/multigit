@@ -3046,6 +3046,80 @@ fn the_wheel_scrolls_what_lies_under_it_and_reads_the_history_on() {
 }
 
 #[test]
+fn shift_a_amends_the_newest_commit_and_its_menu_offers_it() {
+    use crate::domain::status::RepoState;
+    let (mut app, backend) = repo_app();
+    let mut snap = snapshot(
+        Counts::default(),
+        Upstream::Tracking {
+            ahead: 0,
+            behind: 0,
+        },
+        &["main"],
+    );
+    snap.status.tracking = Some("origin/main".into());
+    let labels = |app: &App| -> Vec<String> {
+        let super::state::Mode::Menu(menu) = &app.gui.mode else {
+            panic!("the right click opens the menu of the commit");
+        };
+        menu.shown().iter().map(|i| i.label.clone()).collect()
+    };
+
+    // In a rebase nothing is amended: no key, no entry.
+    let mut rebasing = snap.clone();
+    rebasing.state = RepoState::Rebasing;
+    *backend.snapshot.lock().unwrap() = Some(rebasing.clone());
+    app.cards[0].probe = Some(Ok(rebasing));
+    open_view(&mut app);
+    press(&mut app, KeyCode::Char('2'));
+    press(&mut app, KeyCode::Char('A'));
+    assert!(app.commit_dialog.is_none());
+    assert!(!app.repo_view.as_ref().unwrap().amend_wanted);
+    screen(&mut app, 120, 30);
+    let list = app.gui.list_area;
+    right_click(&mut app, list.x + 1, list.y);
+    assert!(!labels(&app).contains(&"Amend\u{2026}".to_owned()));
+    press(&mut app, KeyCode::Esc);
+
+    // The box opens with the whole message and says the commit is pushed.
+    *backend.snapshot.lock().unwrap() = Some(snap.clone());
+    app.cards[0].probe = Some(Ok(snap));
+    press(&mut app, KeyCode::Char('A'));
+    crate::app::tests::settle(&mut app, |a| a.commit_dialog.is_some());
+    let lines = screen(&mut app, 120, 30);
+    assert!(shown(&lines, " Amend the last commit "));
+    assert!(shown(&lines, "Fix the thing"));
+    assert!(shown(&lines, "Because it was broken."));
+    assert!(shown(
+        &lines,
+        "This commit is already on origin/main; amending it needs a force push."
+    ));
+    type_line(&mut app, " Really.");
+    ctrl(&mut app, 's');
+    crate::app::tests::settle(&mut app, |a| a.commit_dialog.is_none());
+    {
+        let runs = backend.runs.lock().unwrap();
+        let args = &runs.last().unwrap().1;
+        assert_eq!(args[..3], ["commit", "--amend", "--file"]);
+        assert_eq!(
+            std::fs::read_to_string(&args[3]).unwrap(),
+            "Fix the thing\n\nBecause it was broken. Really."
+        );
+    }
+
+    // The menu of the row offers the same.
+    screen(&mut app, 120, 30);
+    let list = app.gui.list_area;
+    right_click(&mut app, list.x + 1, list.y);
+    assert!(labels(&app).contains(&"Amend\u{2026}".to_owned()));
+    pick(&mut app, "Amend\u{2026}");
+    crate::app::tests::settle(&mut app, |a| a.commit_dialog.is_some());
+    assert!(app.commit_dialog.as_ref().unwrap().amend);
+    press(&mut app, KeyCode::Esc);
+    assert!(app.commit_dialog.is_none());
+}
+
+#[test]
 fn a_right_click_on_a_commit_or_a_reflog_step_offers_what_its_keys_do() {
     use crate::domain::details::{DiffTarget, parse_reflog};
     let (mut app, backend) = repo_app();
@@ -3066,14 +3140,16 @@ fn a_right_click_on_a_commit_or_a_reflog_step_offers_what_its_keys_do() {
         };
         assert_eq!(menu.title, "aaaabbbb");
         let labels: Vec<String> = menu.shown().iter().map(|i| i.label.clone()).collect();
-        assert_eq!(
-            labels,
-            [
-                "Apply to repositories\u{2026}",
-                "Copy\u{2026}",
-                "Go to parent\u{2026}"
-            ]
-        );
+        let mut offered = vec![
+            "Apply to repositories\u{2026}",
+            "Copy\u{2026}",
+            "Go to parent\u{2026}",
+        ];
+        // The newest commit of the branch can be amended, a step cannot.
+        if tab == '2' {
+            offered.push("Amend\u{2026}");
+        }
+        assert_eq!(labels, offered);
         assert_eq!(
             app.repo_view.as_ref().unwrap().selected,
             Some(DiffTarget::Commit("aaaabbbb".to_owned())),

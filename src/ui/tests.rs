@@ -2554,6 +2554,48 @@ fn the_commit_dialog_commits_with_ctrl_enter_and_says_when_the_message_is_empty(
 }
 
 #[test]
+fn the_newest_commit_is_amended_from_its_menu_and_a_pushed_one_warns() {
+    let mut h = repo_view_app();
+    view_open(&mut h);
+    h.get_by_label("AL aaaabbb Fix the thing").click_secondary();
+    h.run();
+    h.get_by_label("Amend\u{2026}").click();
+    h.run();
+    // The commit is picked and read first: the box holds its whole message.
+    settle(&mut h, |a| a.commit_dialog.is_some());
+    h.run();
+    h.get_by_label("Amend the last commit");
+    let dialog = h.state().commit_dialog.clone().unwrap();
+    assert_eq!(dialog.text, "Fix the thing\n\nBecause it was broken.");
+    assert!(dialog.amend);
+    assert_eq!(dialog.warning, None, "the branch has no upstream");
+    h.state_mut().cancel_commit();
+    h.run();
+
+    // Nothing is unpushed: the commit is on the upstream, and the box says so.
+    let mut snap = snapshot(
+        Counts::default(),
+        Upstream::Tracking {
+            ahead: 0,
+            behind: 0,
+        },
+        &["main"],
+    );
+    snap.status.tracking = Some("origin/main".into());
+    h.state_mut().cards[0].probe = Some(Ok(snap));
+    h.state_mut().start_amend();
+    assert!(
+        h.state().commit_dialog.is_some(),
+        "the picked commit is read already"
+    );
+    h.run();
+    h.get_by_label("This commit is already on origin/main; amending it needs a force push.");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
+    h.run();
+    settle(&mut h, |a| a.commit_dialog.is_none());
+}
+
+#[test]
 fn the_stash_prompt_stashes_with_its_message_or_closes() {
     let mut h = repo_view_app();
     view_open(&mut h);

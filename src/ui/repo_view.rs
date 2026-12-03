@@ -33,6 +33,8 @@ enum Act {
     Tree,
     /// Commit what is staged.
     Commit,
+    /// Amend the newest commit.
+    Amend,
     /// Ask for the message of a stash of the file or folder at this path.
     StartStash(String),
     /// Edit the file at this path in the working tree.
@@ -70,6 +72,7 @@ impl App {
             ui.set_width((screen.width() - 80.0).max(400.0));
             ui.set_height((screen.height() - 80.0).max(300.0));
             let detached = self.view_detached();
+            let amendable = self.amendable();
             ui.horizontal(|ui| {
                 ui.heading(title(&view.repo));
                 ui.weak(view.repo.display().to_string());
@@ -117,7 +120,9 @@ impl App {
                             ui.take_available_width();
                             match view.tab {
                                 RepoTab::Files => file_list(ui, details, view, &mut act),
-                                RepoTab::Commits => commit_list(ui, details, view, &mut act),
+                                RepoTab::Commits => {
+                                    commit_list(ui, details, view, amendable, &mut act);
+                                }
                                 RepoTab::Graph => graph_list(ui, details, view, &mut act),
                                 RepoTab::Stash => stash_list(ui, details, view, &mut act),
                                 RepoTab::Reflog => reflog_list(ui, details, view, &mut act),
@@ -145,6 +150,7 @@ impl App {
             Some(Act::FoldCommit(path)) => self.toggle_commit_folder(&path),
             Some(Act::Tree) => self.toggle_file_tree(),
             Some(Act::Commit) => self.start_commit(),
+            Some(Act::Amend) => self.start_amend(),
             Some(Act::StartStash(path)) => self.start_stash(&path),
             Some(Act::Edit(path)) => self.edit_file(&path),
             Some(Act::Checkout(way)) => self.check_out(way),
@@ -506,8 +512,16 @@ fn now() -> i64 {
 }
 
 /// A row of the commit list: the author's initials in the author's color,
-/// the short hash and the title, and the age at the right edge.
-fn commit_row(ui: &mut Ui, view: &RepoView, commit: &LogEntry, now: i64, act: &mut Option<Act>) {
+/// the short hash and the title, and the age at the right edge. With
+/// `amend` its menu offers to amend it.
+fn commit_row(
+    ui: &mut Ui,
+    view: &RepoView,
+    commit: &LogEntry,
+    now: i64,
+    amend: bool,
+    act: &mut Option<Act>,
+) {
     // A row of its own height: a centered layout left to itself takes all
     // the height there is.
     let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
@@ -539,7 +553,17 @@ fn commit_row(ui: &mut Ui, view: &RepoView, commit: &LogEntry, now: i64, act: &m
             let hover = format!("{}, {}\n{}", commit.author, commit.date, commit.subject);
             let target = DiffTarget::Commit(commit.hash.clone());
             let shown = row(ui, view, target, text, &hover, act);
-            shown.context_menu(|ui| apply_entry(ui, &commit.hash, act));
+            shown.context_menu(|ui| {
+                apply_entry(ui, &commit.hash, act);
+                if amend {
+                    let entry = ui
+                        .button("Amend\u{2026}")
+                        .on_hover_text("Add what is staged to it, change its message, or both");
+                    if entry.clicked() {
+                        *act = Some(Act::Amend);
+                    }
+                }
+            });
         });
     });
 }
@@ -556,8 +580,15 @@ fn apply_entry(ui: &mut Ui, hash: &str, act: &mut Option<Act>) {
 }
 
 /// The Commits tab: the history of the checked-out branch. The next page
-/// is read when the end of the list comes into view.
-fn commit_list(ui: &mut Ui, details: &Details, view: &RepoView, act: &mut Option<Act>) {
+/// is read when the end of the list comes into view. `amendable` is the
+/// commit that can be amended, when there is one.
+fn commit_list(
+    ui: &mut Ui,
+    details: &Details,
+    view: &RepoView,
+    amendable: Option<&str>,
+    act: &mut Option<Act>,
+) {
     list(ui, "Commits", RepoTab::Commits, |ui| {
         if details.commits.is_empty() {
             ui.weak("no commits yet");
@@ -565,7 +596,8 @@ fn commit_list(ui: &mut Ui, details: &Details, view: &RepoView, act: &mut Option
         }
         let now = now();
         for commit in &details.commits {
-            commit_row(ui, view, commit, now, act);
+            let amend = amendable == Some(commit.hash.as_str());
+            commit_row(ui, view, commit, now, amend, act);
         }
         if view.more_commits {
             let end = ui.weak("more commits are read\u{2026}");

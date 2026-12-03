@@ -111,7 +111,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         height,
     };
     frame.render_widget(Clear, area);
-    let block = Block::bordered().title(" Commit ");
+    let block = Block::bordered().title(if dialog.amend {
+        " Amend the last commit "
+    } else {
+        " Commit "
+    });
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let mut lines = Vec::new();
@@ -126,7 +130,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             lines.push(Line::raw(text.to_owned()));
         }
     }
-    let room = usize::from(inner.height.saturating_sub(1));
+    // Under the text a line for what git said, and one for the warning.
+    let under = if dialog.warning.is_some() { 2 } else { 1 };
+    let room = usize::from(inner.height.saturating_sub(under));
     let cursor = app.gui.commit_cursor.min(dialog.text.len());
     let (line, column) = line_and_column(&dialog.text, cursor);
     let top = line.saturating_sub(room.saturating_sub(1));
@@ -142,6 +148,12 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         ),
         (None, None) => Line::default(),
     };
+    if let Some(warning) = &dialog.warning {
+        shown.push(Line::styled(
+            warning.clone(),
+            Style::new().fg(Color::Yellow),
+        ));
+    }
     shown.push(status);
     frame.render_widget(Paragraph::new(shown), inner);
     let x = u16::try_from(column).unwrap_or(u16::MAX);

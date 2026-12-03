@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - In the terminal, everything on the board that names a key can be clicked, and a click on a column heading sorts by it ([mgit-1043](https://github.com/paxel/multigit/issues/123)).
 - In the terminal's repository view, the tabs, the keys named on top, a commit's files, parents and values and every row's menu take clicks ([mgit-1044](https://github.com/paxel/multigit/issues/124)).
 - In the terminal, Settings and About take the mouse: a click selects a row or does what it offers, and the wheel moves the cursor ([mgit-1045](https://github.com/paxel/multigit/issues/125)).
+- **Amend…** in the menu of the newest commit (terminal: `A`) adds what is staged to it, changes its message, or both ([mgit-1046](https://github.com/paxel/multigit/issues/126)).
 
 ### Changed
 - In the terminal, the command line, the filter or the output panel stays bright while it has the keys; everything else is dimmed ([mgit-1056](https://github.com/paxel/multigit/issues/136)).

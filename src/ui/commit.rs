@@ -42,7 +42,14 @@ impl App {
         let (mut send, mut cancel) = (false, false);
         egui::Modal::new(egui::Id::unique("commit-dialog")).show(ui.ctx(), |ui| {
             ui.set_width(600.0);
-            ui.heading("Commit");
+            ui.heading(if dialog.amend {
+                "Amend the last commit"
+            } else {
+                "Commit"
+            });
+            if let Some(warning) = &dialog.warning {
+                ui.colored_label(ui.visuals().warn_fg_color, warning);
+            }
             // Taken before the box sees the Enter, which would be a line.
             if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter)) {
                 send = true;

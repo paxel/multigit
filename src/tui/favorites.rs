@@ -3,9 +3,10 @@
 
 use super::App;
 use super::actions::Action;
-use super::widgets::{Input, Item, Menu};
+use super::widgets::{Input, Item, Menu, Target, plain};
 use crate::domain::favorites::{EMOJIS, Favorite, PALETTE, color_rgb, dark_text_on};
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
@@ -226,9 +227,48 @@ pub fn form_lines(app: &App, form: &Form) -> Vec<Line<'static>> {
             )),
         ]),
         Line::from(vec![Span::raw("       "), chip(&preview, false)]),
-        Line::styled(
-            "Tab: next field  \u{2190}/\u{2192}: change  Enter: save  Esc: cancel",
-            Style::new().fg(Color::DarkGray),
-        ),
     ]
+}
+
+/// The arrows beside the color and the emoji, for clicks: where they are
+/// in the form drawn into `inner`, and the keys that go to their field and
+/// change it.
+pub fn arrow_targets(app: &App, form: &Form, inner: Rect) -> Vec<Target> {
+    let Some(dialog) = &app.favorite_dialog else {
+        return Vec::new();
+    };
+    let mut targets = Vec::new();
+    let fields = [
+        (Field::Color, 1, dialog.draft.color.as_str()),
+        (
+            Field::Emoji,
+            2,
+            dialog.draft.emoji.as_deref().unwrap_or("none"),
+        ),
+    ];
+    for (field, line, value) in fields {
+        let to_field = match (form.field, field) {
+            (from, to) if from == to => None,
+            (Field::Name, Field::Color) | (Field::Color, Field::Emoji) => Some(KeyCode::Tab),
+            _ => Some(KeyCode::BackTab),
+        };
+        let value = u16::try_from(Span::raw(value).width()).unwrap_or(u16::MAX);
+        // Each arrow with the space between it and the value.
+        let left = inner.x.saturating_add(7);
+        let right = left.saturating_add(2).saturating_add(value);
+        for (x, arrow) in [(left, KeyCode::Left), (right, KeyCode::Right)] {
+            let area = Rect {
+                x,
+                y: inner.y.saturating_add(line),
+                width: 2,
+                height: 1,
+            }
+            .intersection(inner);
+            if !area.is_empty() {
+                let keys = to_field.into_iter().chain([arrow]).map(plain).collect();
+                targets.push(Target { area, keys });
+            }
+        }
+    }
+    targets
 }

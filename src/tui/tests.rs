@@ -328,7 +328,7 @@ fn a_shell_line_asks_first_and_esc_cancels() {
     assert!(app.confirm.is_some());
     let lines = screen(&mut app, 100, 24);
     assert!(shown(&lines, "Shell command"));
-    assert!(shown(&lines, "Enter runs, Esc cancels"));
+    assert!(shown(&lines, "Enter runs  Esc cancels"));
     press(&mut app, KeyCode::Esc);
     assert!(app.confirm.is_none());
     assert!(backend.shell_runs.lock().unwrap().is_empty());
@@ -2253,4 +2253,340 @@ fn the_output_panel_dims_everything_else_while_it_has_the_keys() {
     assert!(line_is_dim(&buffer, 0), "the toolbar");
     assert!(line_is_dim(&buffer, line_of(&buffer, "alpha")), "the table");
     assert!(line_is_dim(&buffer, 38), "the command line");
+}
+
+/// Click the left button on this cell.
+fn click(app: &mut App, column: u16, row: u16) {
+    keys::on_mouse(
+        app,
+        mouse_event(MouseEventKind::Down(MouseButton::Left), column, row),
+    );
+}
+
+/// Draw, and click the label where the screen shows it; the label has to
+/// be recorded there as something to click.
+fn click_label(app: &mut App, label: &str) {
+    let lines = screen(app, 100, 30);
+    let width = u16::try_from(label.chars().count()).unwrap();
+    let area = app
+        .gui
+        .targets
+        .iter()
+        .map(|target| target.area)
+        .find(|area| {
+            let drawn: String = lines[usize::from(area.y)]
+                .chars()
+                .skip(usize::from(area.x))
+                .take(usize::from(area.width))
+                .collect();
+            area.width == width && drawn == label
+        })
+        .unwrap_or_else(|| panic!("nothing to click says {label}"));
+    click(app, area.x + area.width - 1, area.y);
+}
+
+/// Left and right clicks and the wheel on the first board row, which must
+/// reach nothing: no mark, no other selection, no menu.
+fn nothing_reaches_the_board(app: &mut App) {
+    let mode = app.gui.mode.clone();
+    let selected = super::state::selected(app);
+    let marked = app.marked.clone();
+    let (y, _) = app.gui.rows_at[0].clone();
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Down(MouseButton::Right),
+        MouseEventKind::ScrollDown,
+        MouseEventKind::ScrollUp,
+    ] {
+        keys::on_mouse(app, mouse_event(kind, 1, y));
+    }
+    assert_eq!(app.gui.mode, mode);
+    assert_eq!(super::state::selected(app), selected);
+    assert_eq!(app.marked, marked);
+}
+
+/// A board with alpha marked and a destructive command waiting for its
+/// answer.
+fn asking_app() -> (App, Arc<FakeBackend>) {
+    let backend = Arc::new(FakeBackend::default());
+    let mut app = app_on_front::<Tui>(backend.clone(), Arc::new(FakeDesktop::default()), None);
+    for name in ["alpha", "beta"] {
+        app.cards
+            .push(card(name, Counts::default(), Upstream::None));
+        app.marked.insert(PathBuf::from(format!("/repos/{name}")));
+    }
+    app.run_cli_line("reset --hard");
+    assert!(app.confirm.is_some());
+    (app, backend)
+}
+
+#[test]
+fn the_confirm_box_takes_the_mouse_and_its_keys_can_be_clicked() {
+    let (mut app, backend) = asking_app();
+    screen(&mut app, 100, 30);
+    nothing_reaches_the_board(&mut app);
+    assert!(
+        app.confirm.is_some(),
+        "a click beside the box leaves it open"
+    );
+    click_label(&mut app, "Esc cancels");
+    assert!(app.confirm.is_none());
+    assert!(backend.runs.lock().unwrap().is_empty());
+    app.run_cli_line("reset --hard");
+    click_label(&mut app, "Enter runs");
+    assert!(app.confirm.is_none());
+    crate::app::tests::settle(&mut app, |_| backend.runs.lock().unwrap().len() == 2);
+}
+
+#[test]
+fn a_prompt_takes_the_mouse_and_keeps_its_text_on_a_right_click() {
+    let mut app = board_app();
+    press(&mut app, KeyCode::Char('+'));
+    type_line(&mut app, "/no/such/place");
+    screen(&mut app, 100, 30);
+    nothing_reaches_the_board(&mut app);
+    assert!(
+        matches!(&app.gui.mode, super::state::Mode::Prompt(p) if p.input.text == "/no/such/place"),
+        "the typed text is still there"
+    );
+    click_label(&mut app, "Esc: cancel");
+    assert_eq!(app.gui.mode, super::state::Mode::Board);
+    let answered = |app: &App| app.toasts.iter().any(|t| t.text.starts_with("No folder"));
+    assert!(!answered(&app), "nothing was answered");
+    press(&mut app, KeyCode::Char('+'));
+    type_line(&mut app, "/no/such/place");
+    click_label(&mut app, "Enter: done");
+    assert_eq!(app.gui.mode, super::state::Mode::Board);
+    assert!(answered(&app), "the answer was taken: {:?}", app.toasts);
+}
+
+#[test]
+fn the_favorite_form_changes_color_and_emoji_and_saves_on_clicks() {
+    let mut app = board_app();
+    press(&mut app, KeyCode::Char('x'));
+    pick(&mut app, "New favorite\u{2026}");
+    type_line(&mut app, "etl");
+    screen(&mut app, 100, 30);
+    nothing_reaches_the_board(&mut app);
+    let before = app.favorite_dialog.as_ref().unwrap().draft.clone();
+    // The arrows are the four first things to click: color back and on,
+    // emoji back and on. The name has the keys.
+    let arrow = |app: &mut App, index: usize| {
+        screen(app, 100, 30);
+        let area = app.gui.targets[index].area;
+        click(app, area.x, area.y);
+    };
+    arrow(&mut app, 1);
+    let draft = app.favorite_dialog.as_ref().unwrap().draft.clone();
+    assert_ne!(draft.color, before.color, "the color after it");
+    assert!(
+        matches!(&app.gui.mode, super::state::Mode::Favorite(f) if f.name.text == "etl"),
+        "the name is untouched"
+    );
+    arrow(&mut app, 0);
+    assert_eq!(
+        app.favorite_dialog.as_ref().unwrap().draft.color,
+        before.color,
+        "and back"
+    );
+    arrow(&mut app, 3);
+    let emoji = app.favorite_dialog.as_ref().unwrap().draft.emoji.clone();
+    assert_ne!(emoji, before.emoji);
+    arrow(&mut app, 2);
+    assert_eq!(
+        app.favorite_dialog.as_ref().unwrap().draft.emoji,
+        before.emoji
+    );
+    arrow(&mut app, 3);
+    // The color row's arrow stands where the screen shows it.
+    let lines = screen(&mut app, 100, 30);
+    let area = app.gui.targets[0].area;
+    assert_eq!(
+        lines[usize::from(area.y)].chars().nth(usize::from(area.x)),
+        Some('\u{25c0}')
+    );
+    assert!(lines[usize::from(area.y)].contains("color"));
+    click_label(&mut app, "Tab: next field");
+    assert!(
+        matches!(&app.gui.mode, super::state::Mode::Favorite(f) if f.field == super::favorites::Field::Name)
+    );
+    click_label(&mut app, "Enter: save");
+    assert_eq!(app.config.favorites.len(), 1);
+    assert_eq!(app.config.favorites[0].name, "etl");
+    assert_eq!(app.config.favorites[0].emoji, emoji);
+    // Esc cancels another one.
+    press(&mut app, KeyCode::Char('x'));
+    pick(&mut app, "New favorite\u{2026}");
+    click_label(&mut app, "Esc: cancel");
+    assert!(app.favorite_dialog.is_none());
+    assert_eq!(app.config.favorites.len(), 1);
+}
+
+#[test]
+fn the_commit_box_takes_the_mouse_and_its_keys_can_be_clicked() {
+    use crate::domain::staging::FileState;
+    let (mut app, backend) = repo_app();
+    if let Some(details) = backend.details.lock().unwrap().as_mut() {
+        details.states.insert(
+            "src/main.rs".into(),
+            FileState {
+                index: 'M',
+                worktree: '.',
+            },
+        );
+    }
+    app.cards[0].probe = Some(Ok(snapshot(
+        Counts {
+            modified: 1,
+            ..Counts::default()
+        },
+        Upstream::None,
+        &["main"],
+    )));
+    open_view(&mut app);
+    press(&mut app, KeyCode::Char('c'));
+    type_line(&mut app, "Fix it");
+    screen(&mut app, 100, 30);
+    // Nothing reaches the repository view under the box.
+    let tab = app.repo_view.as_ref().map(|view| view.tab);
+    let cursor = app.gui.view_cursor.clone();
+    let list = app.gui.list_area;
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Down(MouseButton::Right),
+        MouseEventKind::ScrollDown,
+    ] {
+        keys::on_mouse(&mut app, mouse_event(kind, list.x + 1, list.y + 1));
+    }
+    assert_eq!(app.gui.view_cursor, cursor);
+    assert_eq!(app.repo_view.as_ref().map(|view| view.tab), tab);
+    assert_eq!(app.gui.mode, super::state::Mode::Board, "no menu opened");
+    assert_eq!(app.commit_dialog.as_ref().unwrap().text, "Fix it");
+    click_label(&mut app, "Esc cancels");
+    assert!(app.commit_dialog.is_none());
+    assert!(backend.runs.lock().unwrap().is_empty());
+    press(&mut app, KeyCode::Char('c'));
+    type_line(&mut app, "Fix it");
+    click_label(&mut app, "Ctrl+S commits");
+    crate::app::tests::settle(&mut app, |a| a.commit_dialog.is_none());
+    let runs = backend.runs.lock().unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].1[..2], ["commit", "--file"]);
+}
+
+#[test]
+fn the_wheel_scrolls_the_help_and_a_click_on_it_closes_it() {
+    let mut app = board_app();
+    press(&mut app, KeyCode::Char('?'));
+    let lines = screen(&mut app, 100, 24);
+    assert!(shown(&lines, " a click or any other key closes "));
+    keys::on_mouse(&mut app, mouse_event(MouseEventKind::ScrollDown, 50, 12));
+    assert_eq!(app.gui.help_scroll, 3);
+    keys::on_mouse(&mut app, mouse_event(MouseEventKind::ScrollUp, 50, 12));
+    assert_eq!(app.gui.help_scroll, 0);
+    // The help is 64 columns wide in the middle: column 1 is beside it.
+    let (y, _) = app.gui.rows_at[0].clone();
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Down(MouseButton::Right),
+    ] {
+        keys::on_mouse(&mut app, mouse_event(kind, 1, y));
+    }
+    assert!(app.gui.help, "a click beside it leaves it open");
+    assert!(app.marked.is_empty());
+    assert_eq!(app.gui.mode, super::state::Mode::Board);
+    click(&mut app, 50, 12);
+    assert!(!app.gui.help);
+    assert!(!app.gui.quit);
+    assert!(app.marked.is_empty());
+}
+
+#[test]
+fn the_filter_field_and_the_command_line_swallow_clicks_on_the_board() {
+    let mut app = board_app();
+    press(&mut app, KeyCode::Char('/'));
+    screen(&mut app, 100, 24);
+    nothing_reaches_the_board(&mut app);
+    click_label(&mut app, "Enter, Esc: done");
+    assert_eq!(app.gui.mode, super::state::Mode::Board);
+    press(&mut app, KeyCode::Char(':'));
+    screen(&mut app, 100, 24);
+    nothing_reaches_the_board(&mut app);
+    click_label(&mut app, "Esc: board");
+    assert_eq!(app.gui.mode, super::state::Mode::Board);
+}
+
+#[test]
+fn enter_on_the_command_line_can_be_clicked() {
+    let backend = Arc::new(FakeBackend::default());
+    let mut app = app_on_front::<Tui>(backend.clone(), Arc::new(FakeDesktop::default()), None);
+    app.cards
+        .push(card("alpha", Counts::default(), Upstream::None));
+    app.marked.insert(PathBuf::from("/repos/alpha"));
+    press(&mut app, KeyCode::Char(':'));
+    type_line(&mut app, "status -s");
+    click_label(&mut app, "Enter: run");
+    crate::app::tests::settle(&mut app, |_| !backend.runs.lock().unwrap().is_empty());
+    assert_eq!(backend.runs.lock().unwrap()[0].1, ["status", "-s"]);
+}
+
+/// Where the rows of the command line's list take a click, top to bottom:
+/// everything to click above the command line of a screen 30 lines high.
+fn list_rows(app: &App) -> Vec<ratatui::layout::Rect> {
+    app.gui
+        .targets
+        .iter()
+        .map(|target| target.area)
+        .filter(|area| area.y < 28)
+        .collect()
+}
+
+#[test]
+fn a_click_on_a_row_of_the_completion_list_accepts_it() {
+    let mut app = board_app();
+    app.cards[0].probe = Some(Ok(snapshot(
+        Counts::default(),
+        Upstream::None,
+        &["main", "feature-a", "feature-b"],
+    )));
+    app.marked.insert(PathBuf::from("/repos/alpha"));
+    app.vocab.subcommands = vec!["switch".to_owned()];
+    press(&mut app, KeyCode::Char(':'));
+    type_line(&mut app, "switch f");
+    press(&mut app, KeyCode::Tab);
+    assert!(app.gui.cli.popup.is_some());
+    let lines = screen(&mut app, 100, 30);
+    let rows = super::cli::rows(&mut app);
+    assert!(rows.len() > 1, "{rows:?}");
+    assert_eq!(list_rows(&app).len(), rows.len());
+    // The second row, while the first is the selected one.
+    let area = list_rows(&app)[1];
+    assert!(
+        lines[usize::from(area.y)].contains(&rows[1].text),
+        "{}",
+        lines[usize::from(area.y)]
+    );
+    click(&mut app, area.x, area.y);
+    assert!(app.gui.cli.popup.is_none());
+    assert_eq!(app.gui.cli.input.text, rows[1].line);
+    assert_eq!(app.gui.mode, super::state::Mode::Command);
+    // And a row above the selected one.
+    ctrl(&mut app, 'u');
+    type_line(&mut app, "switch f");
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Down);
+    screen(&mut app, 100, 30);
+    let rows = super::cli::rows(&mut app);
+    let area = list_rows(&app)[0];
+    click(&mut app, area.x, area.y);
+    assert!(app.gui.cli.popup.is_none());
+    assert_eq!(app.gui.cli.input.text, rows[0].line);
+    // With the list open Esc closes it, by a click too.
+    ctrl(&mut app, 'u');
+    type_line(&mut app, "switch f");
+    press(&mut app, KeyCode::Tab);
+    assert!(app.gui.cli.popup.is_some());
+    click_label(&mut app, "Esc: close");
+    assert!(app.gui.cli.popup.is_none());
+    assert_eq!(app.gui.mode, super::state::Mode::Command);
 }

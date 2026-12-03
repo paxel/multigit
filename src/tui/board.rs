@@ -5,7 +5,7 @@ use super::App;
 use super::cli;
 use super::output;
 use super::state::{Mode, selected_index};
-use super::widgets::{Input, Menu};
+use super::widgets::{Input, Menu, Target, button, plain};
 use crate::app::{Card, MarkBy};
 use crate::domain::command::{Job, display};
 use crate::domain::naming::title;
@@ -13,6 +13,7 @@ use crate::domain::remote::short_url;
 use crate::domain::repo::Snapshot;
 use crate::domain::status::{Head, RepoState, Upstream};
 use ratatui::Frame;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -80,12 +81,14 @@ pub const HELP: &[(&str, &str)] = &[
         "  Enter / Esc",
         "run in the marked rows / back to the board",
     ),
-    ("?", "show or hide this help"),
+    ("a box's keys", "a click on their labels too"),
+    ("?", "show or hide this help (the wheel too)"),
     ("q", "quit"),
 ];
 
 /// Draw everything.
 pub fn draw(frame: &mut Frame, app: &mut App) {
+    app.gui.targets.clear();
     if app.settings_open {
         super::settings::draw(frame, app);
     } else if app.repo_view.is_some() {
@@ -98,10 +101,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         app.gui.menu_rows = draw_menu(frame, &menu);
     }
     if let Mode::Prompt(prompt) = &app.gui.mode {
-        draw_prompt(frame, &prompt.title, &prompt.input);
+        draw_prompt(frame, &mut app.gui.targets, &prompt.title, &prompt.input);
     }
     if let Mode::Favorite(form) = &app.gui.mode {
-        draw_favorite_form(frame, app, form);
+        let form = form.clone();
+        draw_favorite_form(frame, app, &form);
     }
     if app.commit_dialog.is_some() {
         super::commit::draw(frame, app);
@@ -110,7 +114,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         draw_confirm(frame, app);
     }
     if app.gui.help {
-        draw_help(frame, &mut app.gui.help_scroll);
+        draw_help(frame, &mut app.gui.help_scroll, &mut app.gui.targets);
     }
     if app.is_kawaii() {
         super::kawaii::tint(frame.buffer_mut());
@@ -166,6 +170,21 @@ fn draw_board(frame: &mut Frame, app: &mut App) {
     } else {
         Some((filter_end.saturating_add(1), top.y))
     };
+    if let (Mode::Filter, Some((x, y))) = (&app.gui.mode, app.gui.filter_clear_at) {
+        // While the field has the keys the x is its Ctrl+U.
+        app.gui.targets.push(Target {
+            area: Rect::new(x, y, 1, 1),
+            keys: vec![KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL)],
+        });
+    }
+    // The field's key to click, after the x; drawn once the rest is dimmed.
+    let filter_keys = Rect {
+        x: filter_end.saturating_add(4),
+        y: top.y,
+        width: top.right().saturating_sub(filter_end.saturating_add(4)),
+        height: 1,
+    }
+    .intersection(top);
     if let Some(apply) = &app.apply {
         let bar = Line::from(vec![
             Span::styled("Apply ", Style::new().add_modifier(Modifier::BOLD)),
@@ -211,6 +230,15 @@ fn draw_board(frame: &mut Frame, app: &mut App) {
         let buffer = frame.buffer_mut();
         buffer.set_style(all, Style::new().add_modifier(Modifier::DIM));
         buffer.set_style(lit, Style::new().remove_modifier(Modifier::DIM));
+    }
+    if app.gui.mode == Mode::Filter {
+        button(
+            frame,
+            &mut app.gui.targets,
+            filter_keys,
+            "Enter, Esc: done",
+            vec![plain(KeyCode::Enter)],
+        );
     }
     draw_cli(frame, app, command);
 }
@@ -574,7 +602,7 @@ fn status_line(app: &App) -> Line<'static> {
     }
 }
 
-fn draw_help(frame: &mut Frame, scroll: &mut usize) {
+fn draw_help(frame: &mut Frame, scroll: &mut usize, targets: &mut Vec<Target>) {
     let width = 64.min(frame.area().width);
     let height = u16::try_from(HELP.len())
         .unwrap_or(u16::MAX)
@@ -604,9 +632,17 @@ fn draw_help(frame: &mut Frame, scroll: &mut usize) {
         " keys "
     };
     let shown: Vec<Line> = lines.into_iter().skip(*scroll).collect();
-    let block = Block::bordered().title(title);
+    let block = Block::bordered()
+        .title(title)
+        .title_bottom(" a click or any other key closes ");
     frame.render_widget(Clear, area);
     frame.render_widget(Paragraph::new(shown).block(block), area);
+    // All of it takes the click, as any key closes it.
+    targets.clear();
+    targets.push(Target {
+        area,
+        keys: vec![plain(KeyCode::Esc)],
+    });
 }
 
 /// Draw an open menu in the middle of the screen; returns the screen line
@@ -714,9 +750,28 @@ fn draw_cli(frame: &mut Frame, app: &mut App, area: Rect) {
             spans.push(Span::styled(rest, dim()));
         }
     }
-    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+    let line = Line::from(spans);
+    let used = u16::try_from(line.width()).unwrap_or(u16::MAX);
+    frame.render_widget(Paragraph::new(line), area);
     if !focused {
         return;
+    }
+    // The keys to click, at the right end while the line leaves room.
+    let (enter, esc) = if app.gui.cli.popup.is_some() {
+        ("Enter: take", "Esc: close")
+    } else {
+        ("Enter: run", "Esc: board")
+    };
+    let wide = u16::try_from(enter.len() + esc.len() + 2).unwrap_or(u16::MAX);
+    if used.saturating_add(2).saturating_add(wide) <= area.width {
+        let room = Rect {
+            x: area.right().saturating_sub(wide),
+            width: wide,
+            ..area
+        };
+        let targets = &mut app.gui.targets;
+        let room = button(frame, targets, room, enter, vec![plain(KeyCode::Enter)]);
+        button(frame, targets, room, esc, vec![plain(KeyCode::Esc)]);
     }
     let start = u16::try_from(label.chars().count() + 1).unwrap_or(u16::MAX);
     let x = area
@@ -774,11 +829,31 @@ fn draw_cli(frame: &mut Frame, app: &mut App, area: Rect) {
         Paragraph::new(lines).block(Block::bordered().title(title)),
         popup_area,
     );
+    // A click on a row is the keys that go to it, and Enter.
+    let shown = rows.len().saturating_sub(skip).min(listed);
+    for (at, y) in (skip..skip.saturating_add(shown)).zip(popup_area.y.saturating_add(1)..) {
+        let (step, steps) = if at < selected {
+            (KeyCode::Up, selected - at)
+        } else {
+            (KeyCode::Down, at - selected)
+        };
+        let mut keys = vec![plain(step); steps];
+        keys.push(plain(KeyCode::Enter));
+        app.gui.targets.push(Target {
+            area: Rect {
+                x: popup_area.x.saturating_add(1),
+                y,
+                width: popup_area.width.saturating_sub(2),
+                height: 1,
+            },
+            keys,
+        });
+    }
 }
 
 /// The question before a shell line, or a destructive command in more than
 /// one repository, runs.
-fn draw_confirm(frame: &mut Frame, app: &App) {
+fn draw_confirm(frame: &mut Frame, app: &mut App) {
     let Some(pending) = &app.confirm else {
         return;
     };
@@ -810,23 +885,32 @@ fn draw_confirm(frame: &mut Frame, app: &App) {
         width,
         height: 8.min(screen.height),
     };
-    let lines = vec![
-        Line::raw(question),
-        Line::styled(names.join(", "), dim()),
-        Line::default(),
-        Line::from(vec![
-            Span::styled("Enter", Style::new().add_modifier(Modifier::BOLD)),
-            Span::raw(" runs, "),
-            Span::styled("Esc", Style::new().add_modifier(Modifier::BOLD)),
-            Span::raw(" cancels"),
-        ]),
-    ];
+    let lines = vec![Line::raw(question), Line::styled(names.join(", "), dim())];
+    let block = Block::bordered().title(heading);
+    let inner = block.inner(area);
     frame.render_widget(Clear, area);
+    frame.render_widget(block, area);
+    // The keys to click stay on the last line, however the text wraps.
+    let [text, keys] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(inner);
     frame.render_widget(
-        Paragraph::new(lines)
-            .wrap(ratatui::widgets::Wrap { trim: true })
-            .block(Block::bordered().title(heading)),
-        area,
+        Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: true }),
+        text,
+    );
+    app.gui.targets.clear();
+    let targets = &mut app.gui.targets;
+    let keys = button(
+        frame,
+        targets,
+        keys,
+        "Enter runs",
+        vec![plain(KeyCode::Enter)],
+    );
+    button(
+        frame,
+        targets,
+        keys,
+        "Esc cancels",
+        vec![plain(KeyCode::Esc)],
     );
 }
 
@@ -878,7 +962,7 @@ fn draw_output(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 /// A question that wants a line of text, in the middle of the screen.
-pub fn draw_prompt(frame: &mut Frame, title: &str, input: &Input) {
+pub fn draw_prompt(frame: &mut Frame, targets: &mut Vec<Target>, title: &str, input: &Input) {
     let screen = frame.area();
     let width = 60.min(screen.width);
     let area = Rect {
@@ -891,15 +975,28 @@ pub fn draw_prompt(frame: &mut Frame, title: &str, input: &Input) {
     let block = Block::bordered().title(format!(" {title} "));
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let lines = vec![
-        Line::raw(input.text.clone()),
-        Line::styled("Enter: done  Esc: cancel", dim()),
-    ];
-    frame.render_widget(Paragraph::new(lines), inner);
+    let [text, keys] =
+        Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(inner);
+    frame.render_widget(Paragraph::new(input.text.clone()), text);
+    targets.clear();
+    let keys = button(
+        frame,
+        targets,
+        keys,
+        "Enter: done",
+        vec![plain(KeyCode::Enter)],
+    );
+    button(
+        frame,
+        targets,
+        keys,
+        "Esc: cancel",
+        vec![plain(KeyCode::Esc)],
+    );
     frame.set_cursor_position((inner.x.saturating_add(input.cursor_column()), inner.y));
 }
 
-fn draw_favorite_form(frame: &mut Frame, app: &App, form: &super::favorites::Form) {
+fn draw_favorite_form(frame: &mut Frame, app: &mut App, form: &super::favorites::Form) {
     let screen = frame.area();
     let width = 66.min(screen.width);
     let area = Rect {
@@ -920,6 +1017,39 @@ fn draw_favorite_form(frame: &mut Frame, app: &App, form: &super::favorites::For
         Paragraph::new(super::favorites::form_lines(app, form)),
         inner,
     );
+    let arrows = super::favorites::arrow_targets(app, form, inner);
+    app.gui.targets.clear();
+    app.gui.targets.extend(arrows);
+    // The keys to click, under the fields and the preview.
+    let keys = Rect {
+        y: inner.y.saturating_add(4),
+        height: 1,
+        ..inner
+    }
+    .intersection(inner);
+    let targets = &mut app.gui.targets;
+    let keys = button(
+        frame,
+        targets,
+        keys,
+        "Tab: next field",
+        vec![plain(KeyCode::Tab)],
+    );
+    let keys = button(
+        frame,
+        targets,
+        keys,
+        "Enter: save",
+        vec![plain(KeyCode::Enter)],
+    );
+    let keys = button(
+        frame,
+        targets,
+        keys,
+        "Esc: cancel",
+        vec![plain(KeyCode::Esc)],
+    );
+    frame.render_widget(Span::styled("\u{2190}/\u{2192}: change", dim()), keys);
     if form.field == super::favorites::Field::Name {
         let x = inner
             .x

@@ -405,6 +405,15 @@ Stash tab Space applies the picked stash, `P` pops it and `d` drops it.
 else `$VISUAL` or `$EDITOR`, else `vi`; multigit comes back when it ends. To copy a part, mark it with the terminal's own selection (Shift and drag
 where the terminal leaves the mouse to multigit).
 
+A box over the screen takes the mouse: the question before a command runs,
+a prompt, the commit box, the form for a favorite and the help. The keys a
+box names (**Enter runs**, **Esc cancels**, …) can be clicked, as can the
+form's ◀ and ▶; a click beside the box does nothing and reaches nothing
+under it. The wheel scrolls the help and a click on it closes it. While the
+filter field or the command line has the keys, only what it shows itself
+takes a click: its Enter and Esc, the filter's `x`, and a row of the
+completion or history list, which accepts that row.
+
 `+` asks for the folder instead of a folder dialog: `~` is the home folder,
 a relative path starts where multigit was started, and Tab completes a
 folder's name. It is added and scanned as with **+** in the window.

@@ -6,7 +6,7 @@ use super::card_menu::card_menu;
 use super::cli;
 use super::output;
 use super::state::{Mode, move_selection, select_end, selected};
-use super::widgets::{Item, Menu, MenuKey};
+use super::widgets::{Item, Menu, MenuKey, plain, target_at};
 use crate::app::MarkBy;
 use crate::domain::board::SortKey;
 use ratatui::crossterm::event::{
@@ -257,6 +257,11 @@ fn page(app: &App) -> isize {
 
 /// A mouse event.
 pub fn on_mouse(app: &mut App, mouse: MouseEvent) {
+    // In the order of `on_key`: what has the keys takes the mouse.
+    if app.gui.help || app.confirm.is_some() || app.commit_dialog.is_some() {
+        dialog_mouse(app, mouse);
+        return;
+    }
     if let Mode::Menu(menu) = &mut app.gui.mode {
         if let MouseEventKind::Down(_) = mouse.kind {
             let hit = app.gui.menu_rows.iter().find(|(y, _)| *y == mouse.row);
@@ -271,6 +276,13 @@ pub fn on_mouse(app: &mut App, mouse: MouseEvent) {
                 None => app.gui.mode = Mode::Board,
             }
         }
+        return;
+    }
+    if matches!(
+        app.gui.mode,
+        Mode::Prompt(_) | Mode::Favorite(_) | Mode::Filter | Mode::Command
+    ) {
+        dialog_mouse(app, mouse);
         return;
     }
     if app.settings_open {
@@ -354,6 +366,24 @@ pub fn on_mouse(app: &mut App, mouse: MouseEvent) {
             }
         }
         _ => {}
+    }
+}
+
+/// The mouse while a dialog, an overlay, the filter field or the command
+/// line has the keys: a click on what it drew to be clicked is the keys
+/// that stands for, the wheel scrolls the help, and nothing reaches what
+/// lies under it.
+fn dialog_mouse(app: &mut App, mouse: MouseEvent) {
+    let keys = match mouse.kind {
+        MouseEventKind::Down(MouseButton::Left) => {
+            target_at(&app.gui.targets, mouse.column, mouse.row).unwrap_or_default()
+        }
+        MouseEventKind::ScrollDown if app.gui.help => vec![plain(KeyCode::Down); 3],
+        MouseEventKind::ScrollUp if app.gui.help => vec![plain(KeyCode::Up); 3],
+        _ => Vec::new(),
+    };
+    for key in keys {
+        on_key(app, key);
     }
 }
 

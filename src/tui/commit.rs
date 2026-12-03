@@ -2,7 +2,7 @@
 //! subject.
 
 use super::App;
-use super::widgets::Input;
+use super::widgets::{Input, button, plain};
 use crate::domain::commit_message::{sends, subject_parts};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -97,7 +97,7 @@ pub fn key(app: &mut App, key: KeyEvent) {
 }
 
 /// Draw the commit dialog over the screen.
-pub fn draw(frame: &mut Frame, app: &App) {
+pub fn draw(frame: &mut Frame, app: &mut App) {
     let Some(dialog) = &app.commit_dialog else {
         return;
     };
@@ -111,9 +111,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         height,
     };
     frame.render_widget(Clear, area);
-    let block = Block::bordered()
-        .title(" Commit ")
-        .title_bottom(Line::styled(format!(" {SEND_HINT}  Esc cancels "), dim()).right_aligned());
+    let block = Block::bordered().title(" Commit ");
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let mut lines = Vec::new();
@@ -149,6 +147,32 @@ pub fn draw(frame: &mut Frame, app: &App) {
     let x = u16::try_from(column).unwrap_or(u16::MAX);
     let y = u16::try_from(line - top).unwrap_or(0);
     frame.set_cursor_position((inner.x.saturating_add(x), inner.y.saturating_add(y)));
+    // The keys to click, at the right end of the bottom border.
+    let cancel = "Esc cancels";
+    let wide = u16::try_from(SEND_HINT.len() + cancel.len() + 4).unwrap_or(u16::MAX);
+    let gap = Rect {
+        x: area.right().saturating_sub(wide.saturating_add(1)),
+        y: area.bottom().saturating_sub(1),
+        width: wide,
+        height: 1,
+    }
+    .intersection(area);
+    frame.render_widget(Clear, gap);
+    let room = Rect {
+        x: gap.x.saturating_add(1),
+        width: gap.width.saturating_sub(2),
+        ..gap
+    };
+    app.gui.targets.clear();
+    let send = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
+    let room = button(frame, &mut app.gui.targets, room, SEND_HINT, vec![send]);
+    button(
+        frame,
+        &mut app.gui.targets,
+        room,
+        cancel,
+        vec![plain(KeyCode::Esc)],
+    );
 }
 
 fn dim() -> Style {

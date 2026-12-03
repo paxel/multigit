@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - In the terminal, the command line, the filter or the output panel stays bright while it has the keys; everything else is dimmed ([mgit-1056](https://github.com/paxel/multigit/issues/136)).
 
 ### Fixed
+- In the terminal, a click no longer passes through an open dialog or the help, and the dialogs' keys can be clicked ([mgit-1042](https://github.com/paxel/multigit/issues/122)).
 - The window's Graph tab draws its lines unbroken from commit to commit, without gaps between the rows ([mgit-1055](https://github.com/paxel/multigit/issues/135)).
 
 ### Internal

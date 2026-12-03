@@ -2582,3 +2582,234 @@ fn the_stash_prompt_stashes_with_its_message_or_closes() {
     h.run();
     assert!(h.state().stash_prompt.is_none());
 }
+
+/// A harness whose board shows these repositories, all read, as compact rows.
+fn rows_harness(paths: &[&str], change: impl Fn(&mut App)) -> Harness<'static, App> {
+    let backend = Arc::new(FakeBackend::default());
+    *backend.snapshot.lock().unwrap() =
+        Some(snapshot(Counts::default(), Upstream::None, &["main"]));
+    let mut app = app_with(backend, None);
+    app.cards = paths.iter().map(|path| card(path)).collect();
+    app.config.compact = true;
+    change(&mut app);
+    let mut h = harness(app);
+    h.run();
+    settle(&mut h, |a| a.cards.iter().all(|c| c.snapshot().is_some()));
+    h.run();
+    h
+}
+
+#[test]
+fn the_rows_button_switches_the_board_to_compact_rows_and_back() {
+    let mut h = rows_harness(&["/r/alpha", "/r/beta-with-a-long-name"], |app| {
+        app.config.compact = false;
+    });
+    let place = |h: &Harness<'static, App>, label: &str| h.get_by_label(label).rect();
+    // Cards sit next to each other.
+    assert!(place(&h, "alpha").right() < place(&h, "beta-with-a-long-name").left());
+    assert!(h.state().gui.rows.is_empty());
+    assert!(h.query_by_label("Cards").is_none());
+
+    h.get_by_label("Rows").click();
+    h.run();
+    assert!(h.state().config.compact, "the choice is a setting");
+    assert!(h.query_by_label("Rows").is_none());
+    // One repository per row, under each other.
+    let (alpha, beta) = (place(&h, "alpha"), place(&h, "beta-with-a-long-name"));
+    assert!(
+        (alpha.left() - beta.left()).abs() < 1.0,
+        "{alpha:?} {beta:?}"
+    );
+    assert!(alpha.bottom() <= beta.top(), "{alpha:?} {beta:?}");
+    assert_eq!(h.state().gui.rows.len(), 2);
+
+    h.get_by_label("Cards").click();
+    h.run();
+    assert!(!h.state().config.compact);
+    h.get_by_label("Rows");
+    assert!(h.state().gui.rows.is_empty());
+    assert!(place(&h, "alpha").right() < place(&h, "beta-with-a-long-name").left());
+}
+
+#[test]
+fn the_columns_of_compact_rows_line_up_and_a_row_is_as_wide_as_the_page() {
+    let h = rows_harness(&["/r/alpha", "/r/beta-with-a-long-name"], |_| {});
+    // The branch of the short name starts where the one of the long name does.
+    let branches: Vec<egui::Rect> = h.get_all_by_label("main").map(|n| n.rect()).collect();
+    assert_eq!(branches.len(), 2);
+    assert!(
+        (branches[0].left() - branches[1].left()).abs() < 1.0,
+        "{branches:?}"
+    );
+    assert!(branches[0].bottom() <= branches[1].top(), "{branches:?}");
+    assert!(h.get_by_label("beta-with-a-long-name").rect().right() < branches[0].left());
+
+    let rows = &h.state().gui.rows;
+    assert_eq!(rows[0].path, PathBuf::from("/r/alpha"));
+    assert_eq!(rows[1].path, PathBuf::from("/r/beta-with-a-long-name"));
+    assert_eq!(rows[0].cells.len(), 12);
+    for (upper, lower) in rows[0].cells.iter().zip(&rows[1].cells) {
+        assert!(
+            (upper.left() - lower.left()).abs() < 1.0,
+            "{upper:?} {lower:?}"
+        );
+        assert!(
+            (upper.width() - lower.width()).abs() < 1.0,
+            "{upper:?} {lower:?}"
+        );
+    }
+    // Nothing wrapped: every column is right of the one before it.
+    for pair in rows[0].cells.windows(2) {
+        assert!(pair[0].right() <= pair[1].left() + 1.0, "{pair:?}");
+        assert!(
+            (pair[0].center().y - pair[1].center().y).abs() < 2.0,
+            "{pair:?}"
+        );
+    }
+    for row in rows {
+        assert!(row.rect.width() > 1100.0, "{:?}", row.rect);
+        assert!(row.rect.right() <= 1200.0, "{:?}", row.rect);
+    }
+    // Rows sit closer together than cards do.
+    assert!(rows[1].rect.top() - rows[0].rect.bottom() < 10.0);
+    assert!(rows[0].rect.bottom() <= rows[1].rect.top());
+}
+
+#[test]
+fn a_row_too_wide_for_the_page_goes_on_under_its_branch() {
+    let commit = crate::domain::repo::Commit {
+        hash: "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d".into(),
+        short: "1a2b3c4".into(),
+        subject: "A subject that goes on and on ".repeat(6),
+    };
+    let backend = Arc::new(FakeBackend::default());
+    let mut snap = snapshot(Counts::default(), Upstream::None, &["main"]);
+    snap.commit = Some(commit);
+    *backend.snapshot.lock().unwrap() = Some(snap.clone());
+    let mut app = app_with(backend, None);
+    app.cards = vec![card("/r/alpha"), card("/r/beta")];
+    for card in &mut app.cards {
+        card.probe = Some(Ok(snap.clone()));
+    }
+    app.config.compact = true;
+    let mut h = harness(app);
+    h.run();
+    settle(&mut h, |a| a.cards.iter().all(|c| c.snapshot().is_some()));
+    h.run();
+
+    let rows = &h.state().gui.rows;
+    for row in rows {
+        let (branch, sync, commit) = (row.cells[2], row.cells[5], row.cells[6]);
+        assert!(
+            (branch.center().y - sync.center().y).abs() < 2.0,
+            "{branch:?} {sync:?}"
+        );
+        assert!(
+            commit.center().y > branch.center().y + 10.0,
+            "{branch:?} {commit:?}"
+        );
+        assert!(
+            (commit.left() - branch.left()).abs() < 1.0,
+            "{branch:?} {commit:?}"
+        );
+        // The whole second line is inside the row.
+        assert!(
+            commit.bottom() <= row.rect.bottom(),
+            "{commit:?} {:?}",
+            row.rect
+        );
+    }
+    assert!(rows[0].rect.bottom() <= rows[1].rect.top());
+    // The commit is all there and still copies its hash.
+    h.get_all_by_label_contains("1a2b3c4 A subject")
+        .next()
+        .unwrap()
+        .click();
+    h.step();
+    assert_eq!(
+        copied(&h),
+        vec!["1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d".to_owned()]
+    );
+}
+
+#[test]
+fn a_compact_row_does_what_its_card_does() {
+    let backend = Arc::new(FakeBackend::default());
+    let mut app = marked_app(backend.clone(), &[]);
+    app.config.compact = true;
+    app.config.buttons = vec![crate::domain::config::ButtonDef::new("push", "push")];
+    let mut h = harness(app);
+    h.run();
+    h.get_by_label("clean");
+    h.get_by_label("no upstream");
+    h.get_by_label("no tag");
+    h.get_by_label("no remote");
+
+    // A value copies itself and leaves the mark alone.
+    for (label, copy) in [("repo", "repo"), ("main", "main"), ("/", "/repo")] {
+        h.get_by_label(label).click();
+        h.step();
+        assert_eq!(copied(&h), vec![copy.to_owned()], "{label}");
+        h.run();
+    }
+    assert!(h.state().marked.contains(&PathBuf::from("/repo")));
+
+    // Empty room of the row takes the mark off and puts it back.
+    let space = h.state().gui.rows[0].rect.right_center() - egui::vec2(12.0, 0.0);
+    click_at(&mut h, space);
+    assert!(h.state().marked.is_empty());
+    click_at(&mut h, space);
+    assert!(h.state().marked.contains(&PathBuf::from("/repo")));
+
+    // The row's button runs in its repository, and the row says how it went.
+    h.get_all_by_label("push").last().unwrap().click();
+    h.run();
+    settle(&mut h, |a| a.cards[0].last_command == Some(true));
+    h.run();
+    assert!(
+        backend
+            .runs
+            .lock()
+            .unwrap()
+            .contains(&(PathBuf::from("/repo"), vec!["push".to_owned()]))
+    );
+    h.get_by_label("last command: ok");
+    assert!(h.state().marked.contains(&PathBuf::from("/repo")));
+}
+
+#[test]
+fn right_click_on_a_compact_row_opens_the_menu_of_its_card() {
+    let mut app = marked_app(Arc::default(), &[]);
+    app.config.compact = true;
+    let mut h = harness(app);
+    h.run();
+    h.get_by_label("repo").click_secondary();
+    h.run();
+    h.get_by_label("Remove from board").click();
+    h.run();
+    assert!(h.state().cards.is_empty());
+}
+
+#[test]
+fn compact_rows_of_the_kawaii_theme_stand_still_and_carry_no_critters() {
+    let paths: Vec<String> = (0..6).map(|i| format!("/r/repo{i}")).collect();
+    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let mut h = rows_harness(&paths, |_| {});
+    h.state_mut().config.theme = crate::domain::config::Theme::Kawaii;
+    for _ in 0..4 {
+        h.step();
+    }
+    assert!(h.query_by_label("bunny").is_none());
+    assert!(h.query_by_label("cat").is_none());
+    let rows = h.state().gui.rows.clone();
+    assert_eq!(rows.len(), 6);
+    for pair in rows.windows(2) {
+        assert!((pair[0].rect.left() - pair[1].rect.left()).abs() < 0.01);
+        assert!(pair[0].rect.bottom() <= pair[1].rect.top());
+    }
+    // A frame later every row is where it was.
+    h.step();
+    for (before, after) in rows.iter().zip(&h.state().gui.rows) {
+        assert!((before.rect.min - after.rect.min).length() < 0.01);
+    }
+}

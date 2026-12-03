@@ -1177,6 +1177,12 @@ impl<G: Default> App<G> {
         }
     }
 
+    /// The switch of the window's board: cards, or compact rows. The choice
+    /// is a setting, saved with the others.
+    pub fn toggle_compact(&mut self) {
+        self.config.compact = !self.config.compact;
+    }
+
     /// A click on a tab of the view: show it, with what was picked in it.
     pub fn switch_repo_tab(&mut self, tab: RepoTab) {
         let Some(view) = &mut self.repo_view else {
@@ -3997,6 +4003,16 @@ pub(crate) mod tests {
             result: Err("closed".into()),
         });
         assert!(app.repo_view.is_none());
+    }
+
+    #[test]
+    fn the_board_switches_between_cards_and_compact_rows() {
+        let mut app = app_with(Arc::default(), None);
+        assert!(!app.config.compact, "cards when nothing was chosen");
+        app.toggle_compact();
+        assert!(app.config.compact, "the choice is a setting");
+        app.toggle_compact();
+        assert!(!app.config.compact);
     }
 
     #[test]

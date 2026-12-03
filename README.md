@@ -51,6 +51,18 @@ order, and a card moves as soon as its status changes. The status of every card 
 unpulled count stays current. A repository with a running command is skipped by
 both until the command is done, and is refreshed right after it.
 
+The **Rows** button next to **Sort** shows the board as compact rows instead
+of cards, and **Cards** switches back. A row is one repository, as wide as the
+window, with everything its card shows side by side: name, path, branch, tag,
+working tree, unpushed and unpulled commits, commit, remote, chips, fetch
+error, last result and the buttons. Each of these is a column as wide as its
+widest value among the shown rows, so they line up from row to row. When the
+window is too narrow for a row, the columns from the commit on move to a
+second line that starts under the branch; what is still too wide scrolls
+sideways. A row does everything its card does: click to mark, double click to
+open, right-click menus, texts that copy, buttons and chips. The choice is
+saved, and the window opens the way it was left.
+
 The filter field at the right end of the toolbar shows only the cards whose
 folder name contains the typed text (case ignored), and how many those are.
 While it holds text, an `x` at its right end empties it with a click. A
@@ -459,7 +471,8 @@ under the pointer and swing when marked, and a burst of stars on a copy.
 Bunnies and cats sit on the cards: they hop about, sleep while nothing
 happens, look up at a new remote commit, dance for a local one, let their
 ears hang over a failed fetch and jump with a heart when clicked. A command
-that ends well throws hearts and stars out of its card. It
+that ends well throws hearts and stars out of its card. Compact rows do not
+bob or swing, and no bunnies or cats sit on them. It
 moves while the window has focus. Without focus the picture stands still and
 the app draws no more often than in the other themes, except for five seconds
 after something changed on a card.

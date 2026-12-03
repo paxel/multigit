@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [0.8.0]
 
 ### Added
+- The **Rows** button next to **Sort** shows the window's board as compact rows with aligned columns instead of cards; the choice is saved ([mgit-1039](https://github.com/paxel/multigit/issues/119)).
 - An `x` in the board's filter field clears the filter text with one click, in the window and in the terminal ([mgit-1041](https://github.com/paxel/multigit/issues/121)).
 
 ### Fixed

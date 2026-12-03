@@ -160,6 +160,9 @@ pub struct Config {
     /// list of whole paths without it.
     #[serde(default = "default_true")]
     pub file_tree: bool,
+    /// The window's board is compact rows; cards without it.
+    #[serde(default)]
+    pub compact: bool,
     /// Seconds between reads of the PR and CI chips of the cards.
     #[serde(default = "default_chips_interval")]
     pub chips_interval_secs: u64,
@@ -194,6 +197,7 @@ impl Default for Config {
             buttons: default_buttons(),
             favorites: Vec::new(),
             file_tree: true,
+            compact: false,
             chips_interval_secs: default_chips_interval(),
             chips_github: true,
             chips_gitlab: true,
@@ -281,6 +285,17 @@ mod tests {
         };
         let text = config.to_toml().unwrap();
         assert!(!Config::from_toml(&text).unwrap().file_tree);
+    }
+
+    #[test]
+    fn the_board_is_cards_unless_the_file_says_compact() {
+        assert!(!Config::from_toml("").unwrap().compact);
+        let config = Config {
+            compact: true,
+            ..Config::default()
+        };
+        let text = config.to_toml().unwrap();
+        assert!(Config::from_toml(&text).unwrap().compact);
     }
 
     #[test]

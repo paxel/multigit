@@ -57,6 +57,9 @@ pub enum Action {
     /// Stage, unstage or discard the file or folder at this path in the
     /// repository view.
     File(crate::domain::staging::FileAct, String),
+    /// Solve the conflicted file at this path of the repository view with
+    /// one side's version.
+    Take(crate::domain::stopped::Side, String),
     /// Ask for the message of a stash of the file or folder at this path.
     StartStash(String),
     /// Edit the file at this path of the repository view.
@@ -201,6 +204,7 @@ pub fn perform(app: &mut App, action: Action) {
         Action::Remove(repos) => app.remove_cards(&repos),
         Action::Hide(repos) => app.hide_cards(&repos),
         Action::File(act, path) => app.file_act(act, &path),
+        Action::Take(side, path) => app.take_side(side, &path),
         Action::StartStash(path) => {
             app.gui.mode = Mode::Prompt(Prompt {
                 title: format!("stash {path}: message (empty: git's own)"),

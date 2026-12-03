@@ -2625,6 +2625,110 @@ fn the_stash_prompt_stashes_with_its_message_or_closes() {
     assert!(h.state().stash_prompt.is_none());
 }
 
+#[test]
+fn a_stopped_rebase_has_its_buttons_on_the_head_line_and_a_conflicted_file_its_sides() {
+    use crate::domain::details::{ChangeKind, Details, FileChange, RepoTab};
+    use crate::domain::staging::FileState;
+    use crate::domain::status::RepoState;
+    // Nothing is in progress: nothing is offered.
+    let mut h = repo_view_app();
+    view_open(&mut h);
+    assert!(h.query_by_label("rebase stopped").is_none());
+    assert!(h.query_by_label("Continue").is_none());
+
+    let backend = Arc::new(FakeBackend::default());
+    *backend.details.lock().unwrap() = Some(Details {
+        files: vec![
+            FileChange {
+                path: "clash.rs".into(),
+                kind: ChangeKind::Conflict,
+            },
+            FileChange {
+                path: "fine.rs".into(),
+                kind: ChangeKind::Modified,
+            },
+        ],
+        states: [
+            (
+                "clash.rs".to_string(),
+                FileState {
+                    index: 'U',
+                    worktree: 'U',
+                },
+            ),
+            (
+                "fine.rs".to_string(),
+                FileState {
+                    index: '.',
+                    worktree: 'M',
+                },
+            ),
+        ]
+        .into_iter()
+        .collect(),
+        ..Details::default()
+    });
+    let mut app = marked_app(backend.clone(), &[]);
+    let mut rebasing = snapshot(
+        Counts {
+            conflicts: 1,
+            ..Counts::default()
+        },
+        Upstream::None,
+        &["main"],
+    );
+    rebasing.state = RepoState::Rebasing;
+    // The card is read again after every command.
+    *backend.snapshot.lock().unwrap() = Some(rebasing.clone());
+    app.cards[0].probe = Some(Ok(rebasing));
+    let mut h = harness(app);
+    h.run();
+    view_open(&mut h);
+    h.state_mut().switch_repo_tab(RepoTab::Files);
+    h.run();
+    let ran = |at: usize| backend.runs.lock().unwrap()[at].1.join(" ");
+    let wait = |h: &mut Harness<'static, App>, count: usize| {
+        settle(h, |_| backend.runs.lock().unwrap().len() >= count);
+        h.run();
+    };
+
+    h.get_by_label("rebase stopped");
+    button(&h, "Continue").click();
+    h.run();
+    wait(&mut h, 1);
+    assert_eq!(ran(0), "-c core.editor=true rebase --continue");
+    button(&h, "Skip").click();
+    h.run();
+    wait(&mut h, 2);
+    assert_eq!(ran(1), "rebase --skip");
+
+    // An abort asks first, over the view.
+    button(&h, "Abort").click();
+    h.run();
+    assert!(h.state().confirm.is_some());
+    h.get_by_label("Abort the rebase? The branch goes back to where it was.");
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(h.state().confirm.is_none());
+    assert!(h.state().repo_view.is_some());
+    assert_eq!(backend.runs.lock().unwrap().len(), 2);
+
+    // The menu of the conflicted file names the two versions by what is
+    // kept; the other file has no such entries.
+    h.get_by_label("UU clash.rs").click_secondary();
+    h.run();
+    h.get_by_label("Take the branch's version");
+    h.get_by_label("Take the commit's version").click();
+    h.run();
+    wait(&mut h, 4);
+    assert_eq!(ran(2), "--literal-pathspecs checkout --theirs -- clash.rs");
+    assert_eq!(ran(3), "--literal-pathspecs add -- clash.rs");
+    h.get_by_label(" M fine.rs").click_secondary();
+    h.run();
+    h.get_by_label("Discard unstaged changes");
+    assert!(h.query_by_label("Take the branch's version").is_none());
+}
+
 /// A harness whose board shows these repositories, all read, as compact rows.
 fn rows_harness(paths: &[&str], change: impl Fn(&mut App)) -> Harness<'static, App> {
     let backend = Arc::new(FakeBackend::default());

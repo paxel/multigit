@@ -2,6 +2,7 @@
 
 use crate::domain::command::{shell_flag, shell_program};
 use crate::domain::output::ProcessOutput;
+use crate::domain::stopped::KEEP_MESSAGES;
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::Path;
@@ -112,6 +113,11 @@ impl GitRunner {
         let mut cmd = self.command(dir);
         if let Some(ssh) = self.batch_ssh_command(dir) {
             cmd.env("GIT_SSH_COMMAND", ssh);
+        }
+        // The editor of the environment comes before the one a command
+        // names, so the stand-in gives way to "keep the messages".
+        if keeps_messages(args) {
+            cmd.env_remove("GIT_EDITOR");
         }
         cmd.args(args);
         Self::output(cmd)
@@ -257,6 +263,16 @@ fn is_ssh_url(url: &str) -> bool {
         .is_some_and(|(host, _)| !host.is_empty() && !host.contains('/'))
 }
 
+/// Whether the command asks with `-c core.editor=true` for messages that
+/// stay as they are. Any other editor a command names stays the stand-in:
+/// there is no terminal for it.
+fn keeps_messages<S: AsRef<OsStr>>(args: &[S]) -> bool {
+    args.windows(2).any(|pair| {
+        matches!(pair, [option, value]
+            if option.as_ref() == OsStr::new("-c") && value.as_ref() == OsStr::new(KEEP_MESSAGES))
+    })
+}
+
 fn append_batch_mode(ssh: &OsStr) -> OsString {
     let mut cmd = ssh.to_owned();
     cmd.push(" ");
@@ -293,6 +309,34 @@ mod tests {
                 .contains("multigit: this command needs an editor"),
             "{out:?}"
         );
+    }
+
+    #[test]
+    fn a_stopped_rebase_continues_with_its_message_and_any_other_editor_stays_away() {
+        let repo = TestRepo::new();
+        repo.commit("a.txt", "base\n");
+        repo.git(&["switch", "-q", "-c", "other"]);
+        repo.commit("a.txt", "other\n");
+        repo.git(&["switch", "-q", "main"]);
+        repo.commit("a.txt", "main\n");
+        repo.git(&["switch", "-q", "other"]);
+        let runner = isolated_runner();
+        let rebase = runner.run(repo.path(), &["rebase", "main"]).unwrap();
+        assert!(!rebase.success(), "{rebase:?}");
+        repo.write("a.txt", "both\n");
+        repo.git(&["add", "a.txt"]);
+        // Without the setting the commit of the solved conflict wants an editor.
+        let out = runner.run(repo.path(), &["rebase", "--continue"]).unwrap();
+        assert!(!out.success(), "{out:?}");
+        let named = ["-c", "core.editor=touch", "rebase", "--continue"];
+        let out = runner.run(repo.path(), &named).unwrap();
+        assert!(!out.success(), "{out:?}");
+        let keep = ["-c", KEEP_MESSAGES, "rebase", "--continue"];
+        let out = runner.run(repo.path(), &keep).unwrap();
+        assert!(out.success(), "{out:?}");
+        assert_eq!(repo.git(&["log", "-1", "--format=%s"]).trim(), "a.txt");
+        assert_eq!(repo.git(&["log", "-2", "--format=%s"]).lines().count(), 2);
+        assert!(!repo.path().join(".git/rebase-merge").exists());
     }
 
     #[test]

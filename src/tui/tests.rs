@@ -3120,6 +3120,128 @@ fn shift_a_amends_the_newest_commit_and_its_menu_offers_it() {
 }
 
 #[test]
+fn a_stopped_rebase_takes_its_keys_and_clicks_and_a_conflicted_file_offers_its_sides() {
+    use crate::domain::details::ChangeKind;
+    use crate::domain::staging::FileState;
+    use crate::domain::status::RepoState;
+    let (mut app, backend) = repo_app();
+    if let Some(details) = backend.details.lock().unwrap().as_mut() {
+        details.files[0].kind = ChangeKind::Conflict;
+        let both = FileState {
+            index: 'U',
+            worktree: 'U',
+        };
+        details.states.insert("src/main.rs".to_owned(), both);
+    }
+    // The card is read again after every command, and what was read before
+    // may still be on its way: the state is set anew before each step.
+    let in_state = |app: &mut App, state: RepoState| {
+        let counts = Counts {
+            conflicts: 1,
+            ..Counts::default()
+        };
+        let mut snap = snapshot(counts, Upstream::None, &["main"]);
+        snap.state = state;
+        *backend.snapshot.lock().unwrap() = Some(snap.clone());
+        app.cards[0].probe = Some(Ok(snap));
+    };
+    let ran = |at: usize| backend.runs.lock().unwrap()[at].1.join(" ");
+    let labels = |app: &App| -> Vec<String> {
+        let super::state::Mode::Menu(menu) = &app.gui.mode else {
+            panic!("no menu is open");
+        };
+        menu.shown().iter().map(|i| i.label.clone()).collect()
+    };
+
+    // Nothing is in progress: nothing is offered, and the keys do nothing.
+    in_state(&mut app, RepoState::Normal);
+    open_view(&mut app);
+    press(&mut app, KeyCode::Char('1'));
+    let lines = screen(&mut app, 100, 30);
+    assert!(!shown(&lines, "stopped"), "{lines:#?}");
+    assert!(!shown(&lines, "C continue"));
+    for key in ['C', 'S', 'X'] {
+        press(&mut app, KeyCode::Char(key));
+    }
+    assert!(app.confirm.is_none());
+    assert!(backend.runs.lock().unwrap().is_empty());
+
+    in_state(&mut app, RepoState::Rebasing);
+    let lines = screen(&mut app, 100, 30);
+    assert!(shown(&lines, "rebase stopped"), "{lines:#?}");
+    for label in ["C continue", "S skip", "X abort", "r refresh"] {
+        assert!(shown(&lines, label), "{label}: {lines:#?}");
+    }
+    click_label(&mut app, "C continue");
+    settle_runs(&mut app, &backend, 1);
+    assert_eq!(ran(0), "-c core.editor=true rebase --continue");
+    in_state(&mut app, RepoState::Rebasing);
+    press(&mut app, KeyCode::Char('S'));
+    settle_runs(&mut app, &backend, 2);
+    assert_eq!(ran(1), "rebase --skip");
+
+    // An abort asks first.
+    in_state(&mut app, RepoState::Rebasing);
+    click_label(&mut app, "X abort");
+    assert!(app.confirm.is_some());
+    let lines = screen(&mut app, 100, 30);
+    assert!(shown(&lines, " Abort rebase "), "{lines:#?}");
+    assert!(shown(&lines, "Abort the rebase?"), "{lines:#?}");
+    press(&mut app, KeyCode::Esc);
+    assert!(app.confirm.is_none());
+    assert!(app.repo_view.is_some());
+    in_state(&mut app, RepoState::Rebasing);
+    press(&mut app, KeyCode::Char('X'));
+    assert!(app.confirm.is_some());
+    press(&mut app, KeyCode::Enter);
+    settle_runs(&mut app, &backend, 3);
+    assert_eq!(ran(2), "rebase --abort");
+
+    // A merge has nothing to skip, and names the sides its own way.
+    in_state(&mut app, RepoState::Merging);
+    let lines = screen(&mut app, 100, 30);
+    assert!(shown(&lines, "merge stopped"), "{lines:#?}");
+    assert!(shown(&lines, "C continue") && shown(&lines, "X abort"));
+    assert!(!shown(&lines, "S skip"));
+    press(&mut app, KeyCode::Char('S'));
+    put_cursor(&mut app, "main.rs");
+    press(&mut app, KeyCode::Char('d'));
+    assert_eq!(
+        labels(&app)[..2],
+        ["Take my version", "Take the merged-in version"]
+    );
+    assert_eq!(labels(&app).len(), 4, "the sides and the discards");
+    press(&mut app, KeyCode::Esc);
+    // A file that is not in conflict has the discards alone.
+    put_cursor(&mut app, "notes.txt");
+    press(&mut app, KeyCode::Char('d'));
+    assert_eq!(labels(&app).len(), 2, "{:?}", labels(&app));
+    press(&mut app, KeyCode::Esc);
+
+    // In a rebase the sides are the branch's and the commit's; the right
+    // click has them after Edit.
+    in_state(&mut app, RepoState::Rebasing);
+    screen(&mut app, 120, 30);
+    let list = app.gui.list_area;
+    let at = row_of(&app, "main.rs");
+    right_click(&mut app, list.x + 1, list.y + u16::try_from(at).unwrap());
+    let offered = labels(&app);
+    assert_eq!(offered[0], "Edit (not in the working tree)", "{offered:?}");
+    assert_eq!(
+        offered[1..3],
+        ["Take the branch's version", "Take the commit's version"]
+    );
+    assert!(offered.iter().any(|l| l == "Stage"), "{offered:?}");
+    pick(&mut app, "Take the commit's version");
+    settle_runs(&mut app, &backend, 5);
+    assert_eq!(
+        ran(3),
+        "--literal-pathspecs checkout --theirs -- src/main.rs"
+    );
+    assert_eq!(ran(4), "--literal-pathspecs add -- src/main.rs");
+}
+
+#[test]
 fn a_right_click_on_a_commit_or_a_reflog_step_offers_what_its_keys_do() {
     use crate::domain::details::{DiffTarget, parse_reflog};
     let (mut app, backend) = repo_app();

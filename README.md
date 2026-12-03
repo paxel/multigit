@@ -31,7 +31,8 @@ Each card shows:
   or `no tag`
 - the checked-out commit: short hash and subject
 - the working tree: `clean`, or `+staged ~modified ?untracked !conflicts`
-- `rebasing` or `merging` while one is in progress
+- `rebasing`, `merging`, `reverting`, `cherry-picking` or `applying` (for
+  `git am`) while one is in progress
 - the remote the branch tracks, as a short URL with the protocol first
   (`ssh github.com/paxel/multigit`; a click copies the URL as git has it),
   and `push:` with the name of the remote the branch pushes to when that is
@@ -138,6 +139,19 @@ staged; with nothing staged only the message changes. When the commit is
 already on the upstream branch, the box says that amending it needs a force
 push, and still commits. It is offered while a branch is checked out and no
 rebase or merge is in progress.
+
+While the repository is in a rebase, merge, revert, cherry-pick or `git am`
+that stopped on a conflict, whoever started it, the heading of the view says
+so (`rebase stopped`) and offers **Continue**, **Skip** (not for a merge)
+and **Abort**. The Files tab shows the files in conflict in red; solve one
+in the editor through **Edit** and stage it with its box, or let its
+right-click menu solve the whole file one way and stage it: **Take the
+branch's version** or **Take the commit's version** (in a merge **Take my
+version** or **Take the merged-in version**). The entries name what is kept,
+because git's own "ours" and "theirs" swap in a rebase; where the kept side
+deleted the file, the file goes. **Continue** keeps the commit messages as
+they are and, while conflicts are left, fails with git's words in the output
+panel. **Abort** asks first: the branch goes back to where it was.
 
 **Apply to repositories…** in the right-click menu of a commit (Commits,
 Graph and Reflog) takes that commit to other repositories: the view closes,
@@ -405,6 +419,10 @@ or a right click on a commit offers its checkouts. `a` on a commit starts
 applying it to other repositories; on the board Ctrl+S applies it to the
 marked ones and Esc cancels. `A` on the newest commit of the Commits tab
 amends it: the commit box opens with its message, as in the window.
+While a rebase, merge, revert, cherry-pick or `git am` is stopped, the line
+on top says so and `C` continues it, `S` skips the commit (not in a merge)
+and `X` aborts it after asking; `d` and the right click on a file in
+conflict offer the two **Take …** entries of the window too.
 `` ` `` switches the file lists between tree and flat. In the Files tab
 Space stages or unstages the file or folder, `d` offers the two discards,
 and a right click opens the same menu as in the window; `c` opens the
@@ -418,7 +436,8 @@ The view takes the mouse like the board: whatever names a key takes a click
 that does what the key does. The tab names pick their tab and `[ back` and
 `] forward` step; on the line above them are `r refresh`, the switch between
 tree and flat (`` ` flat `` or `` ` tree ``, what a click gives), `c commit`
-in the Files tab, `Esc close`, Tab and `y copy all` (with the keys in the
+in the Files tab, `C continue`, `S skip` and `X abort` while an operation is
+stopped, `Esc close`, Tab and `y copy all` (with the keys in the
 right side Tab and Esc give them back, and say so). In the right side of a
 picked commit a click on a file unfolds what the commit did to it and gives
 that side the keys (a folder folds), a click on a parent goes to that

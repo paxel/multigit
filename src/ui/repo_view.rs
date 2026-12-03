@@ -11,6 +11,8 @@ use crate::domain::details::{
 use crate::domain::graph::{GraphData, GraphRow, LabelKind, RowKind, graph_rows, labels};
 use crate::domain::naming::title;
 use crate::domain::staging::{FileAct, FileState, Staged, StashAct, files_of, staged};
+use crate::domain::status::RepoState;
+use crate::domain::stopped::{Side, StopAct, stop_acts, stopped_text};
 use crate::ui::app::{App, RepoView};
 use crate::ui::text_menu::{self, TextOf};
 use crate::ui::view::ok_color;
@@ -50,6 +52,10 @@ enum Act {
     Stage(String),
     /// Stage, unstage or discard the file or folder at this path.
     File(FileAct, String),
+    /// Continue, skip or abort the operation the repository stopped in.
+    Stop(StopAct),
+    /// Solve the conflicted file at this path with one side's version.
+    Take(Side, String),
     /// The end of the commit list came into view.
     More,
     /// Unfold the run of the graph that starts with this commit.
@@ -73,11 +79,25 @@ impl App {
             ui.set_height((screen.height() - 80.0).max(300.0));
             let detached = self.view_detached();
             let amendable = self.amendable();
+            let state = self.view_state();
             ui.horizontal(|ui| {
                 ui.heading(title(&view.repo));
                 ui.weak(view.repo.display().to_string());
                 if let Some(detached) = &detached {
                     ui.colored_label(ui.visuals().warn_fg_color, detached);
+                }
+                if let Some(stopped) = stopped_text(state) {
+                    ui.colored_label(ui.visuals().warn_fg_color, stopped);
+                }
+                for stop_act in stop_acts(state) {
+                    let hover = match stop_act {
+                        StopAct::Continue => "Go on once the conflicts are solved and staged",
+                        StopAct::Skip => "Leave this commit out and go on",
+                        StopAct::Abort => "Give up: the branch goes back to where it was",
+                    };
+                    if ui.button(stop_act.label()).on_hover_text(hover).clicked() {
+                        act = Some(Act::Stop(*stop_act));
+                    }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Close").clicked() {
@@ -119,7 +139,7 @@ impl App {
                             // and the panel would keep that width.
                             ui.take_available_width();
                             match view.tab {
-                                RepoTab::Files => file_list(ui, details, view, &mut act),
+                                RepoTab::Files => file_list(ui, details, view, state, &mut act),
                                 RepoTab::Commits => {
                                     commit_list(ui, details, view, amendable, &mut act);
                                 }
@@ -158,6 +178,8 @@ impl App {
             Some(Act::Stash(stash_act, name)) => self.stash_act(stash_act, &name),
             Some(Act::Stage(path)) => self.toggle_staged(&path),
             Some(Act::File(file_act, path)) => self.file_act(file_act, &path),
+            Some(Act::Stop(stop_act)) => self.stop_act(stop_act),
+            Some(Act::Take(side, path)) => self.take_side(side, &path),
             Some(Act::More) => self.load_more_commits(),
             Some(Act::Run(first)) => self.unfold_graph_run(&first),
             Some(Act::Old) => self.show_old_branches(),
@@ -301,8 +323,15 @@ fn fold_icon(ui: &Ui, open: bool, response: &egui::Response) {
 }
 
 /// The Files tab: the changed files as a tree. A folder folds on a click;
-/// a file is picked for the right pane.
-fn file_list(ui: &mut Ui, details: &Details, view: &RepoView, act: &mut Option<Act>) {
+/// a file is picked for the right pane. `doing` is what the repository is
+/// in the middle of; it names the sides of a conflicted file.
+fn file_list(
+    ui: &mut Ui,
+    details: &Details,
+    view: &RepoView,
+    doing: RepoState,
+    act: &mut Option<Act>,
+) {
     ui.horizontal(|ui| {
         ui.strong(format!("Changed files ({})", details.files.len()));
         // Both at the right end: anything after the right-to-left part
@@ -339,7 +368,7 @@ fn file_list(ui: &mut Ui, details: &Details, view: &RepoView, act: &mut Option<A
                     if name.clicked() || icon.clicked() {
                         *act = Some(Act::Fold(entry.path.clone()));
                     }
-                    file_menu(&name, &view.repo, &entry.path, act);
+                    file_menu(&name, &view.repo, &entry.path, None, act);
                     return;
                 };
                 let state = details.states.get(&file.path).copied();
@@ -347,9 +376,10 @@ fn file_list(ui: &mut Ui, details: &Details, view: &RepoView, act: &mut Option<A
                 let letters = state_text(ui, state, &entry.name);
                 let hover = format!("{}: {}", file.kind.label(), file.path);
                 let path = file.path.clone();
+                let sides = (file.kind == ChangeKind::Conflict).then_some(doing);
                 let target = DiffTarget::File(file);
                 let shown = row(ui, view, target, letters, &hover, act);
-                file_menu(&shown, &view.repo, &path, act);
+                file_menu(&shown, &view.repo, &path, sides, act);
             });
         }
     });
@@ -395,11 +425,26 @@ fn state_text(ui: &Ui, state: FileState, name: &str) -> egui::text::LayoutJob {
     text
 }
 
-/// The right-click menu of a file or folder in the Files tab.
-fn file_menu(response: &egui::Response, repo: &std::path::Path, path: &str, act: &mut Option<Act>) {
+/// The right-click menu of a file or folder in the Files tab. A file in
+/// conflict has `sides`: what the repository is in the middle of, which
+/// names the two versions it can be solved with.
+fn file_menu(
+    response: &egui::Response,
+    repo: &std::path::Path,
+    path: &str,
+    sides: Option<RepoState>,
+    act: &mut Option<Act>,
+) {
     response.context_menu(|ui| {
         if !path.ends_with('/') {
             edit_entry(ui, repo, path, act);
+        }
+        if let Some(state) = sides {
+            for side in [Side::Ours, Side::Theirs] {
+                if ui.button(side.label(state)).clicked() {
+                    *act = Some(Act::Take(side, path.to_owned()));
+                }
+            }
         }
         for file_act in [
             FileAct::Stage,

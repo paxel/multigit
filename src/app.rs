@@ -15,8 +15,8 @@ use crate::domain::config::{Config, Theme};
 use crate::domain::critters::{News, Troupe};
 use crate::domain::destructive::is_destructive;
 use crate::domain::details::{
-    CommitDetail, Details, DiffTarget, FileChange, LineKind, LogEntry, Place, RepoTab, Trail,
-    TreeRow, file_lines, file_rows, parse_commit,
+    ChangeKind, CommitDetail, Details, DiffTarget, FileChange, LineKind, LogEntry, Place, RepoTab,
+    Trail, TreeRow, file_lines, file_rows, parse_commit,
 };
 use crate::domain::favorites::{FavoriteDraft, active_after_delete, forget};
 use crate::domain::graph::GraphData;
@@ -30,9 +30,10 @@ use crate::domain::rewrite::{can_rewrite, commit_args, on_upstream, upstream_war
 use crate::domain::services::{ChipQuery, ServiceChip};
 use crate::domain::songs::{STYLES, styles_on};
 use crate::domain::staging::{
-    FileAct, Staged, StashAct, file_steps, files_of, staged, stash_push, states_of,
+    FileAct, FileState, Staged, StashAct, file_steps, files_of, staged, stash_push, states_of,
 };
 use crate::domain::status::{Head, RepoState, Upstream};
+use crate::domain::stopped::{Side, StopAct, abort_question, take_steps};
 use crate::infrastructure::audio::decode;
 use crate::infrastructure::desktop::{scratch_dir, write_scratch_file};
 use crate::infrastructure::scan::{is_repo, scan};
@@ -2071,6 +2072,65 @@ impl<G: Default> App<G> {
         self.run_in_view(vec![step]);
     }
 
+    /// What the repository of the open view is in the middle of: a rebase,
+    /// a merge or the like; `Normal` when nothing is, or nothing was read.
+    pub fn view_state(&self) -> RepoState {
+        self.view_snapshot()
+            .map_or(RepoState::Normal, |snapshot| snapshot.state)
+    }
+
+    /// Continue, skip or abort the operation the repository of the open
+    /// view stopped in. Aborting asks first.
+    pub fn stop_act(&mut self, act: StopAct) {
+        let state = self.view_state();
+        let Some(step) = act.args(state) else {
+            return;
+        };
+        let Some(view) = &self.repo_view else {
+            return;
+        };
+        if act == StopAct::Abort {
+            self.confirm = Some(PendingRun {
+                command: steps_line(std::slice::from_ref(&step)),
+                job: Job::Steps(vec![step]),
+                repos: vec![view.repo.clone()],
+                ask: abort_question(state),
+                commit_after: false,
+            });
+            return;
+        }
+        self.run_in_view(vec![step]);
+    }
+
+    /// Whether the file at `path` in the Files tab is in conflict.
+    pub fn conflicted(&self, path: &str) -> bool {
+        let Some(Ok(details)) = self.repo_view.as_ref().and_then(|v| v.details.as_ref()) else {
+            return false;
+        };
+        details
+            .files
+            .iter()
+            .any(|f| f.path == path && f.kind == ChangeKind::Conflict)
+    }
+
+    /// Solve the conflicted file at `path` with one side's version, whole,
+    /// and stage it.
+    pub fn take_side(&mut self, side: Side, path: &str) {
+        if !self.conflicted(path) {
+            self.toast(format!("{path} is not in conflict"));
+            return;
+        }
+        let Some(Ok(details)) = self.repo_view.as_ref().and_then(|v| v.details.as_ref()) else {
+            return;
+        };
+        let state = details
+            .states
+            .get(path)
+            .copied()
+            .unwrap_or(FileState::guessed(ChangeKind::Conflict));
+        self.run_in_view(take_steps(side, state, path));
+    }
+
     /// The checkbox of a file or folder, or Space: stage what is not
     /// staged yet, or unstage what is staged whole.
     pub fn toggle_staged(&mut self, path: &str) {
@@ -3956,6 +4016,125 @@ pub(crate) mod tests {
             backend.runs.lock().unwrap()[1].1,
             ["stash", "pop", "stash@{0}"]
         );
+    }
+
+    #[test]
+    fn a_stopped_rebase_continues_skips_and_aborts_after_asking() {
+        use crate::domain::details::ChangeKind;
+        use crate::domain::staging::FileState;
+        use crate::domain::stopped::{Side, StopAct};
+        let backend = Arc::new(FakeBackend::default());
+        let state = |index, worktree| FileState { index, worktree };
+        *backend.details.lock().unwrap() = Some(Details {
+            files: vec![
+                FileChange {
+                    path: "clash.rs".into(),
+                    kind: ChangeKind::Conflict,
+                },
+                FileChange {
+                    path: "gone.rs".into(),
+                    kind: ChangeKind::Conflict,
+                },
+                FileChange {
+                    path: "fine.rs".into(),
+                    kind: ChangeKind::Modified,
+                },
+            ],
+            states: [
+                ("clash.rs".to_string(), state('U', 'U')),
+                ("gone.rs".to_string(), state('U', 'D')),
+                ("fine.rs".to_string(), state('M', '.')),
+            ]
+            .into_iter()
+            .collect(),
+            ..Details::default()
+        });
+        let mut app = app_with(backend.clone(), None);
+        app.cards = vec![Card::new(PathBuf::from("/x/a"))];
+        let runs = || -> Vec<String> {
+            let runs = backend.runs.lock().unwrap();
+            runs.iter().map(|r| r.1.join(" ")).collect()
+        };
+        let in_state = |app: &mut App, state: RepoState| {
+            let mut snap = snapshot(Counts::default(), Upstream::None, &["main"]);
+            snap.state = state;
+            // The card is read again after every command, and what was
+            // read before may still be on its way: set anew before each act.
+            *backend.snapshot.lock().unwrap() = Some(snap.clone());
+            app.cards[0].probe = Some(Ok(snap));
+        };
+        app.open_repo_view(Path::new("/x/a"));
+        settle(&mut app, |a| {
+            a.repo_view.as_ref().unwrap().details.is_some()
+        });
+
+        // Nothing is in progress: nothing is offered and nothing runs.
+        in_state(&mut app, RepoState::Normal);
+        assert_eq!(app.view_state(), RepoState::Normal);
+        app.stop_act(StopAct::Continue);
+        app.stop_act(StopAct::Abort);
+        assert!(app.confirm.is_none());
+        assert!(runs().is_empty());
+
+        in_state(&mut app, RepoState::Rebasing);
+        assert_eq!(app.view_state(), RepoState::Rebasing);
+        let read = *backend.details_read.lock().unwrap();
+        app.stop_act(StopAct::Continue);
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 1);
+        assert_eq!(runs()[0], "-c core.editor=true rebase --continue");
+        // The view is read again when the command ended.
+        settle(&mut app, |_| *backend.details_read.lock().unwrap() > read);
+        in_state(&mut app, RepoState::Rebasing);
+        app.stop_act(StopAct::Skip);
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 2);
+        assert_eq!(runs()[1], "rebase --skip");
+
+        in_state(&mut app, RepoState::Rebasing);
+        app.stop_act(StopAct::Abort);
+        let pending = app.confirm.clone().expect("an abort asks");
+        assert_eq!(pending.repos, [PathBuf::from("/x/a")]);
+        let (heading, question) = pending.ask.unwrap();
+        assert_eq!(heading, "Abort rebase");
+        assert_eq!(
+            question,
+            "Abort the rebase? The branch goes back to where it was."
+        );
+        assert_eq!(runs().len(), 2, "nothing ran yet");
+        app.cancel_run();
+        assert_eq!(runs().len(), 2);
+        in_state(&mut app, RepoState::Rebasing);
+        app.stop_act(StopAct::Abort);
+        app.confirm_run();
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 3);
+        assert_eq!(runs()[2], "rebase --abort");
+
+        // A merge has nothing to skip.
+        in_state(&mut app, RepoState::Merging);
+        app.stop_act(StopAct::Skip);
+        assert_eq!(runs().len(), 3);
+
+        // A conflicted file is solved one way and staged; a side that
+        // deleted the file takes it away.
+        assert!(app.conflicted("clash.rs") && !app.conflicted("fine.rs"));
+        app.take_side(Side::Theirs, "clash.rs");
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 5);
+        assert_eq!(
+            runs()[3..],
+            [
+                "--literal-pathspecs checkout --theirs -- clash.rs",
+                "--literal-pathspecs add -- clash.rs",
+            ]
+        );
+        app.take_side(Side::Theirs, "gone.rs");
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 6);
+        assert_eq!(runs()[5], "--literal-pathspecs rm -- gone.rs");
+        app.take_side(Side::Ours, "fine.rs");
+        assert!(
+            app.toasts
+                .iter()
+                .any(|t| t.text == "fine.rs is not in conflict")
+        );
+        assert_eq!(runs().len(), 6);
     }
 
     #[test]

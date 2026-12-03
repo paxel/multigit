@@ -12,6 +12,8 @@ use crate::app::{RepoView, TextOf};
 use crate::domain::details::{ChangeKind, DiffTarget, LineKind, RepoTab, file_lines, file_rows};
 use crate::domain::naming::title;
 use crate::domain::staging::{FileAct, FileState, StashAct};
+use crate::domain::status::RepoState;
+use crate::domain::stopped::{Side, StopAct, stop_acts, stopped_text};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, MouseButton};
 use ratatui::layout::{Constraint, Layout};
@@ -106,8 +108,10 @@ fn row_path(row: &ViewRow) -> Option<String> {
 }
 
 /// The menu of a Files tab row: stage, unstage and the two discards, or
-/// the discards alone.
-fn file_menu(path: &str, discard_only: bool, editable: bool) -> Menu {
+/// the discards alone. A file in conflict has `sides`: what the repository
+/// is in the middle of, which names the two versions it can be solved
+/// with; they come first.
+fn file_menu(path: &str, discard_only: bool, editable: bool, sides: Option<RepoState>) -> Menu {
     let acts: &[FileAct] = if discard_only {
         &[FileAct::DiscardAll, FileAct::DiscardUnstaged]
     } else {
@@ -136,7 +140,30 @@ fn file_menu(path: &str, discard_only: bool, editable: bool) -> Menu {
             items.insert(0, edit);
         }
     }
+    if let Some(state) = sides {
+        let at = usize::from(items.first().is_some_and(|i| i.label.starts_with("Edit")));
+        for side in [Side::Theirs, Side::Ours] {
+            let take = Item::new(side.label(state), Action::Take(side, path.to_owned()));
+            items.insert(at, take);
+        }
+    }
     Menu::new(path.to_owned(), items)
+}
+
+/// What the repository is in the middle of, when the Files tab row at
+/// `path` is a file in conflict.
+fn sides_of(app: &App, path: &str) -> Option<RepoState> {
+    app.conflicted(path).then(|| app.view_state())
+}
+
+/// The key that does `act` to a stopped operation, and how the head line
+/// names it.
+fn stop_key(act: StopAct) -> (char, &'static str) {
+    match act {
+        StopAct::Continue => ('C', "C continue"),
+        StopAct::Skip => ('S', "S skip"),
+        StopAct::Abort => ('X', "X abort"),
+    }
 }
 
 /// The name git gives the stash of a Stash tab row (`stash@{0}`).
@@ -534,6 +561,10 @@ fn list_key(app: &mut App, key: KeyEvent) {
                 app.start_amend();
             }
         }
+        // Nothing happens while no operation is stopped.
+        KeyCode::Char('C') => app.stop_act(StopAct::Continue),
+        KeyCode::Char('S') => app.stop_act(StopAct::Skip),
+        KeyCode::Char('X') => app.stop_act(StopAct::Abort),
         KeyCode::Char('j') | KeyCode::Down => {
             set_cursor(app, at.saturating_add(1).min(last));
             read_on(app, last);
@@ -573,7 +604,8 @@ fn list_key(app: &mut App, key: KeyEvent) {
         }
         KeyCode::Char('d') if files_tab(app) => {
             if let Some(path) = all.get(at).and_then(row_path) {
-                app.gui.mode = Mode::Menu(file_menu(&path, true, false));
+                let sides = sides_of(app, &path);
+                app.gui.mode = Mode::Menu(file_menu(&path, true, false, sides));
             }
         }
         KeyCode::Enter | KeyCode::Char(' ') => {
@@ -625,15 +657,30 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         ),
         Span::raw(" "),
     ];
+    // A stopped operation comes first: the head line has no room to spare.
+    let state = app.view_state();
+    if let Some(stopped) = stopped_text(state) {
+        head_spans.push(Span::styled(
+            format!(" {stopped}"),
+            Style::new().fg(Color::Yellow),
+        ));
+    }
+    let mut hints: Vec<(&str, KeyCode)> = stop_acts(state)
+        .iter()
+        .map(|act| {
+            let (key, label) = stop_key(*act);
+            (label, KeyCode::Char(key))
+        })
+        .collect();
     // What each key does now: with the keys in the pane Tab and Esc give
     // them back.
-    let mut hints = vec![
+    hints.extend([
         ("r refresh", KeyCode::Char('r')),
         (
             if view.tree { "` flat" } else { "` tree" },
             KeyCode::Char('`'),
         ),
-    ];
+    ]);
     if view.tab == RepoTab::Files {
         hints.push(("c commit", KeyCode::Char('c')));
     }
@@ -862,7 +909,8 @@ pub fn mouse(app: &mut App, column: u16, row: u16, kind: MouseAt) {
             {
                 set_cursor(app, index);
                 let editable = app.can_edit(&path);
-                app.gui.mode = Mode::Menu(file_menu(&path, false, editable));
+                let sides = sides_of(app, &path);
+                app.gui.mode = Mode::Menu(file_menu(&path, false, editable, sides));
             }
         }
         MouseAt::Down if in_list => {

@@ -2145,6 +2145,15 @@ fn branch_part(ui: &mut Ui, path: &Path, snap: &Snapshot, actions: &mut Vec<Boar
         RepoState::Merging => {
             ui.label(RichText::new("merging").color(warn));
         }
+        RepoState::Reverting => {
+            ui.label(RichText::new("reverting").color(warn));
+        }
+        RepoState::CherryPicking => {
+            ui.label(RichText::new("cherry-picking").color(warn));
+        }
+        RepoState::Applying => {
+            ui.label(RichText::new("applying").color(warn));
+        }
         RepoState::Normal => {}
     }
 }

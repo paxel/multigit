@@ -46,6 +46,10 @@ pub const HELP: &[(&str, &str)] = &[
     ("  c", "Files: commit what is staged (Ctrl+S sends)"),
     ("  A", "Commits: amend the newest commit"),
     (
+        "  C / S / X",
+        "a stopped rebase or the like: continue / skip / abort",
+    ),
+    (
         "  space / P / d",
         "Stash: apply / pop / drop (right click: menu)",
     ),
@@ -520,6 +524,9 @@ pub fn tree_text(snap: &Snapshot) -> String {
     match snap.state {
         RepoState::Rebasing => text.push_str(" rebasing"),
         RepoState::Merging => text.push_str(" merging"),
+        RepoState::Reverting => text.push_str(" reverting"),
+        RepoState::CherryPicking => text.push_str(" cherry-picking"),
+        RepoState::Applying => text.push_str(" applying"),
         RepoState::Normal => {}
     }
     text

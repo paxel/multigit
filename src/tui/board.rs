@@ -53,7 +53,12 @@ pub const HELP: &[(&str, &str)] = &[
         "Graph: check out the branch or commit (right click: menu)",
     ),
     ("  a", "apply the picked commit to other repositories"),
-    ("  right click", "Files: stage, unstage, discard"),
+    ("  right click", "the row's menu, in every tab"),
+    ("  wheel", "scroll the list or the right pane under it"),
+    (
+        "  click in the pane",
+        "file: unfold / parent: go there / value: copy",
+    ),
     ("a d b p", "mark all / dirty / behind / ahead"),
     (
         "Alt+a d b p",
@@ -145,7 +150,7 @@ pub enum Does {
 
 impl Part {
     /// A left click that is this key.
-    fn key(line: u16, from: usize, width: usize, key: KeyEvent) -> Self {
+    pub(super) fn key(line: u16, from: usize, width: usize, key: KeyEvent) -> Self {
         Self {
             line,
             from,
@@ -155,7 +160,13 @@ impl Part {
         }
     }
 
-    fn act(line: u16, from: usize, width: usize, button: MouseButton, action: Action) -> Self {
+    pub(super) fn act(
+        line: u16,
+        from: usize,
+        width: usize,
+        button: MouseButton,
+        action: Action,
+    ) -> Self {
         Self {
             line,
             from,
@@ -167,18 +178,18 @@ impl Part {
 }
 
 /// The columns these spans take.
-fn width_of(spans: &[Span]) -> usize {
+pub(super) fn width_of(spans: &[Span]) -> usize {
     spans.iter().map(Span::width).sum()
 }
 
 /// The columns this text takes.
-fn cols(text: &str) -> usize {
+pub(super) fn cols(text: &str) -> usize {
     Span::raw(text).width()
 }
 
 /// Record the parts of the lines drawn in `area` as things to click, as
 /// far as they lie in it.
-fn record(gui: &mut Tui, area: Rect, parts: Vec<Part>) {
+pub(super) fn record(gui: &mut Tui, area: Rect, parts: Vec<Part>) {
     let cell = |n: usize| u16::try_from(n).unwrap_or(u16::MAX);
     for part in parts {
         let at = Rect {

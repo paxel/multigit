@@ -405,6 +405,22 @@ Stash tab Space applies the picked stash, `P` pops it and `d` drops it.
 else `$VISUAL` or `$EDITOR`, else `vi`; multigit comes back when it ends. To copy a part, mark it with the terminal's own selection (Shift and drag
 where the terminal leaves the mouse to multigit).
 
+The view takes the mouse like the board: whatever names a key takes a click
+that does what the key does. The tab names pick their tab and `[ back` and
+`] forward` step; on the line above them are `r refresh`, the switch between
+tree and flat (`` ` flat `` or `` ` tree ``, what a click gives), `c commit`
+in the Files tab, `Esc close`, Tab and `y copy all` (with the keys in the
+right side Tab and Esc give them back, and say so). In the right side of a
+picked commit a click on a file unfolds what the commit did to it and gives
+that side the keys (a folder folds), a click on a parent goes to that
+commit (one on `(p goes there)` lists the parents), and a click on the hash, the author, the mail address, the date or a
+branch or tag name copies it. A right click on a row of Commits or Reflog
+offers **Apply to repositories…**, **Copy…** and **Go to parent…**, as `a`,
+`c` and `p` do; the menu of a Graph row has **Apply to repositories…** too.
+The wheel scrolls the list or the right side, whichever lies under the
+pointer, and at the end of the Commits list the history reads on. A click in
+the list gives the keys back to it.
+
 A box over the screen takes the mouse: the question before a command runs,
 a prompt, the commit box, the form for a favorite and the help. The keys a
 box names (**Enter runs**, **Esc cancels**, …) can be clicked, as can the

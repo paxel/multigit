@@ -2920,3 +2920,298 @@ fn the_board_takes_no_click_while_the_filter_or_the_command_line_has_the_keys() 
     assert_eq!(app.sort, SortKey::Name);
     assert_eq!(app.gui.mode, super::state::Mode::Command);
 }
+
+/// The wheel, one step down or up, on this cell.
+fn wheel(app: &mut App, down: bool, column: u16, row: u16) {
+    let kind = if down {
+        MouseEventKind::ScrollDown
+    } else {
+        MouseEventKind::ScrollUp
+    };
+    keys::on_mouse(app, mouse_event(kind, column, row));
+}
+
+/// Draw the repository view, and where it drew this text to take a left
+/// click that is no key.
+fn pane_spot(app: &mut App, text: &str) -> ratatui::layout::Rect {
+    let lines = screen(app, 120, 34);
+    app.gui
+        .spots
+        .iter()
+        .filter(|spot| spot.button == MouseButton::Left)
+        .map(|spot| spot.area)
+        .find(|area| drawn_in(&lines, *area).contains(text))
+        .unwrap_or_else(|| panic!("nothing to click shows {text}"))
+}
+
+#[test]
+fn the_repository_view_takes_clicks_on_its_head_and_tab_lines() {
+    use crate::domain::details::RepoTab;
+    let (mut app, backend) = dirty_view();
+    let tab = |app: &App| app.repo_view.as_ref().unwrap().tab;
+    press(&mut app, KeyCode::Char('1'));
+    click_label(&mut app, " 2 Commits ");
+    assert_eq!(tab(&app), RepoTab::Commits);
+    let lines = screen(&mut app, 100, 30);
+    assert!(!shown(&lines, "c commit"), "only the Files tab commits");
+    click_label(&mut app, "[ back");
+    assert_eq!(tab(&app), RepoTab::Files);
+    click_label(&mut app, "] forward");
+    assert_eq!(tab(&app), RepoTab::Commits);
+    click_label(&mut app, " 1 Files ");
+    assert_eq!(tab(&app), RepoTab::Files);
+    // The switch names what a click gives.
+    let tree = app.repo_view.as_ref().unwrap().tree;
+    click_label(&mut app, if tree { "` flat" } else { "` tree" });
+    assert_eq!(app.repo_view.as_ref().unwrap().tree, !tree);
+    click_label(&mut app, if tree { "` tree" } else { "` flat" });
+    assert_eq!(app.repo_view.as_ref().unwrap().tree, tree);
+    // With the keys in the pane Tab and Esc give them back, and say so.
+    click_label(&mut app, "Tab pane");
+    assert!(app.gui.pane_focus);
+    click_label(&mut app, "Tab list");
+    assert!(!app.gui.pane_focus);
+    click_label(&mut app, "Tab pane");
+    click_label(&mut app, "Esc list");
+    assert!(!app.gui.pane_focus);
+    assert!(app.repo_view.is_some());
+    let read = *backend.details_read.lock().unwrap();
+    click_label(&mut app, "r refresh");
+    crate::app::tests::settle(&mut app, |_| *backend.details_read.lock().unwrap() > read);
+    // Nothing is staged, so the commit asks first; the box then takes the
+    // clicks, and the view under it none.
+    click_label(&mut app, "c commit");
+    assert!(app.confirm.is_some());
+    let lines = screen(&mut app, 100, 30);
+    let column = column_of(&lines[1], " 2 Commits ");
+    click(&mut app, column + 1, 1);
+    assert!(app.confirm.is_some());
+    assert_eq!(tab(&app), RepoTab::Files);
+    press(&mut app, KeyCode::Esc);
+    assert!(app.confirm.is_none());
+    click_label(&mut app, "Esc close");
+    assert!(app.repo_view.is_none());
+}
+
+#[test]
+fn the_wheel_scrolls_what_lies_under_it_and_reads_the_history_on() {
+    let backend = Arc::new(FakeBackend::default());
+    *backend.details.lock().unwrap() = Some(Default::default());
+    *backend.log_length.lock().unwrap() = 230;
+    let mut app = app_on_front::<Tui>(backend, Arc::new(FakeDesktop::default()), None);
+    app.cards
+        .push(card("alpha", Counts::default(), Upstream::None));
+    open_view(&mut app);
+    let commits = |app: &App| {
+        app.repo_view
+            .as_ref()
+            .unwrap()
+            .details
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .commits
+            .len()
+    };
+    let at = |app: &App| super::repo::cursor(app, usize::MAX);
+    screen(&mut app, 120, 30);
+    let list = app.gui.list_area;
+    let pane = app.gui.pane_area;
+    assert!(pane.x > list.x && pane.y == list.y, "{list:?} {pane:?}");
+    // Over the head and the tab lines the wheel does nothing.
+    for row in [0, 1] {
+        wheel(&mut app, true, list.x + 1, row);
+        wheel(&mut app, true, pane.x + 1, row);
+    }
+    assert_eq!(at(&app), 0);
+    assert_eq!(app.gui.pane_scroll, 0);
+    // Over the pane it scrolls the pane, over the list the list.
+    wheel(&mut app, true, pane.x + 1, pane.y);
+    assert_eq!(app.gui.pane_scroll, 3);
+    assert_eq!(at(&app), 0);
+    wheel(&mut app, false, pane.x + 1, pane.y);
+    assert_eq!(app.gui.pane_scroll, 0);
+    wheel(&mut app, true, list.x + 1, list.y);
+    assert_eq!(at(&app), 3);
+    assert_eq!(app.gui.pane_scroll, 0);
+    wheel(&mut app, false, list.x + 1, list.y);
+    assert_eq!(at(&app), 0);
+    // At the end of the list the history reads on, as with the keys.
+    let before = commits(&app);
+    for _ in 0..=before / 3 {
+        wheel(&mut app, true, list.x + 1, list.y);
+    }
+    crate::app::tests::settle(&mut app, |app| commits(app) > before);
+}
+
+#[test]
+fn a_right_click_on_a_commit_or_a_reflog_step_offers_what_its_keys_do() {
+    use crate::domain::details::{DiffTarget, parse_reflog};
+    let (mut app, backend) = repo_app();
+    if let Some(details) = backend.details.lock().unwrap().as_mut() {
+        details.reflog =
+            parse_reflog("aaaabbbb\taaaabbb\tHEAD@{0}\tcheckout: moving from main to side\n");
+    }
+    app.cards
+        .push(card("beta", Counts::default(), Upstream::None));
+    open_view(&mut app);
+    for tab in ['5', '2'] {
+        press(&mut app, KeyCode::Char(tab));
+        screen(&mut app, 120, 34);
+        let list = app.gui.list_area;
+        right_click(&mut app, list.x + 1, list.y);
+        let super::state::Mode::Menu(menu) = &app.gui.mode else {
+            panic!("the right click opens the menu of the row in tab {tab}");
+        };
+        assert_eq!(menu.title, "aaaabbbb");
+        let labels: Vec<String> = menu.shown().iter().map(|i| i.label.clone()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Apply to repositories\u{2026}",
+                "Copy\u{2026}",
+                "Go to parent\u{2026}"
+            ]
+        );
+        assert_eq!(
+            app.repo_view.as_ref().unwrap().selected,
+            Some(DiffTarget::Commit("aaaabbbb".to_owned())),
+            "the row is picked"
+        );
+        press(&mut app, KeyCode::Esc);
+    }
+    settle_diff(&mut app);
+    screen(&mut app, 120, 34);
+    let list = app.gui.list_area;
+    right_click(&mut app, list.x + 1, list.y);
+    assert!(
+        app.repo_view.as_ref().unwrap().diff.is_some(),
+        "a picked row is not read again"
+    );
+    pick(&mut app, "Copy\u{2026}");
+    pick(&mut app, "Copy mail ada@example.org");
+    assert_eq!(app.gui.copies, vec!["ada@example.org".to_owned()]);
+    right_click(&mut app, list.x + 1, list.y);
+    pick(&mut app, "Go to parent\u{2026}");
+    assert!(
+        matches!(&app.gui.mode, super::state::Mode::Menu(m) if m.title == "go to parent"),
+        "{:?}",
+        app.gui.mode
+    );
+    press(&mut app, KeyCode::Esc);
+    right_click(&mut app, list.x + 1, list.y);
+    pick(&mut app, "Apply to repositories\u{2026}");
+    assert!(app.repo_view.is_none());
+    assert_eq!(app.apply.as_ref().unwrap().hash, "aaaabbbb");
+}
+
+#[test]
+fn the_menu_of_a_graph_row_applies_its_commit_too() {
+    let (mut app, _) = graph_app();
+    open_view(&mut app);
+    press(&mut app, KeyCode::Char('3'));
+    crate::app::tests::settle(&mut app, |app| {
+        app.repo_view.as_ref().is_some_and(|v| v.graph.is_some())
+    });
+    screen(&mut app, 140, 34);
+    let list = app.gui.list_area;
+    let at = row_of(&app, "Tip of main");
+    let row = list.y + u16::try_from(at).unwrap() - u16::try_from(app.gui.list_top).unwrap();
+    right_click(&mut app, list.x + 1, row);
+    let super::state::Mode::Menu(menu) = &app.gui.mode else {
+        panic!("the right click opens the checkout menu");
+    };
+    assert_eq!(
+        menu.shown().last().unwrap().label,
+        "Apply to repositories\u{2026}"
+    );
+    pick(&mut app, "Apply to repositories\u{2026}");
+    assert!(app.repo_view.is_none());
+    assert_eq!(app.apply.as_ref().unwrap().hash, "aa01");
+}
+
+#[test]
+fn clicks_in_the_commit_pane_copy_values_go_to_parents_and_unfold_files() {
+    use super::actions::Action;
+    use crate::domain::details::DiffTarget;
+    let (mut app, _) = repo_app();
+    // The files of a commit by their whole paths.
+    app.config.file_tree = false;
+    open_view(&mut app);
+    press(&mut app, KeyCode::Enter);
+    settle_diff(&mut app);
+    let lines = screen(&mut app, 120, 34);
+    // Each value that copies takes a click just where it is drawn.
+    for (value, drawn) in [
+        ("aaaabbbb", "aaaabbbb"),
+        ("main", "[main]"),
+        ("v9", "[v9]"),
+        ("Ada Lovelace", "Ada Lovelace"),
+        ("ada@example.org", "ada@example.org"),
+        ("2026-11-12 20:03", "2026-11-12 20:03"),
+    ] {
+        let area = spot_of(&app, MouseButton::Left, &Action::Copy(value.to_owned()));
+        assert_eq!(drawn_in(&lines, area), drawn);
+        click(&mut app, area.x + area.width - 1, area.y);
+        assert_eq!(app.gui.copies.last().map(String::as_str), Some(value));
+    }
+    assert_eq!(app.gui.copies.len(), 6);
+    assert!(!app.gui.pane_focus);
+    // A file unfolds what the commit did to it, and folds again; the pane
+    // has the keys then.
+    let file = pane_spot(&mut app, "M src/main.rs");
+    click(&mut app, file.x + 4, file.y);
+    assert!(app.gui.pane_focus);
+    crate::app::tests::settle(&mut app, |app| {
+        app.repo_view
+            .as_ref()
+            .is_some_and(|v| v.unfolded.values().any(Option::is_some))
+    });
+    let lines = screen(&mut app, 120, 34);
+    assert!(shown(&lines, "+after in src/main.rs"), "{lines:#?}");
+    // With the keys in the pane the wheel over it moves its cursor.
+    let pane = app.gui.pane_area;
+    let cursor = app.gui.pane_cursor;
+    wheel(&mut app, false, pane.x + 1, pane.y);
+    assert_eq!(app.gui.pane_cursor, cursor - 3);
+    wheel(&mut app, true, pane.x + 1, pane.y);
+    assert_eq!(app.gui.pane_cursor, cursor);
+    let file = pane_spot(&mut app, "M src/main.rs");
+    click(&mut app, file.x + 4, file.y);
+    assert!(app.repo_view.as_ref().unwrap().unfolded.is_empty());
+    // Under a menu the pane takes no click.
+    press(&mut app, KeyCode::Char('c'));
+    screen(&mut app, 120, 34);
+    assert!(app.gui.spots.is_empty());
+    assert!(app.gui.targets.is_empty());
+    press(&mut app, KeyCode::Esc);
+    // A click in the list gives the keys back to it.
+    screen(&mut app, 120, 34);
+    let list = app.gui.list_area;
+    click(&mut app, list.x + 1, list.y);
+    assert!(!app.gui.pane_focus);
+    settle_diff(&mut app);
+    // What names `p` lists the parents, and a parent is gone to.
+    let lines = screen(&mut app, 120, 34);
+    let hint = spot_of(&app, MouseButton::Left, &Action::Key(KeyCode::Char('p')));
+    assert_eq!(drawn_in(&lines, hint), "(p goes there)");
+    click(&mut app, hint.x, hint.y);
+    assert!(
+        matches!(&app.gui.mode, super::state::Mode::Menu(m) if m.title == "go to parent"),
+        "{:?}",
+        app.gui.mode
+    );
+    press(&mut app, KeyCode::Esc);
+    let parent = spot_of(
+        &app,
+        MouseButton::Left,
+        &Action::GoToCommit("bbbbcccc".to_owned()),
+    );
+    assert_eq!(drawn_in(&lines, parent), "bbbbcccc");
+    click(&mut app, parent.x, parent.y);
+    assert_eq!(
+        app.repo_view.as_ref().unwrap().selected,
+        Some(DiffTarget::Commit("bbbbcccc".to_owned()))
+    );
+}

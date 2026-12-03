@@ -65,6 +65,13 @@ pub enum Action {
     Checkout(crate::domain::checkout::Checkout),
     /// Apply, pop or drop the stash git names so.
     Stash(crate::domain::staging::StashAct, String),
+    /// Apply this commit of the repository view to other repositories.
+    Apply(String),
+    /// What this key does in the repository view.
+    Key(ratatui::crossterm::event::KeyCode),
+    /// Give the keys to the repository view's right pane and pick this row
+    /// of it.
+    PaneRow(usize),
 }
 
 /// What a line typed into a [`Prompt`] is for.
@@ -204,6 +211,13 @@ pub fn perform(app: &mut App, action: Action) {
         Action::Stash(act, name) => app.stash_act(act, &name),
         Action::Edit(path) => app.edit_file(&path),
         Action::Checkout(way) => app.check_out(way),
+        Action::Apply(hash) => {
+            app.start_apply(&hash);
+            app.gui.view_cursor.clear();
+            app.gui.pane_focus = false;
+        }
+        Action::Key(code) => super::repo::key(app, super::widgets::plain(code)),
+        Action::PaneRow(index) => super::repo::pick_pane_row(app, index),
     }
 }
 

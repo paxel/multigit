@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - An `x` in the board's filter field clears the filter text with one click, in the window and in the terminal ([mgit-1041](https://github.com/paxel/multigit/issues/121)).
 - In the Kawaii theme the bunnies and cats sit in the compact rows too, in the empty room of a column ([mgit-1040](https://github.com/paxel/multigit/issues/120)).
 - In the terminal, everything on the board that names a key can be clicked, and a click on a column heading sorts by it ([mgit-1043](https://github.com/paxel/multigit/issues/123)).
+- In the terminal's repository view, the tabs, the keys named on top, a commit's files, parents and values and every row's menu take clicks ([mgit-1044](https://github.com/paxel/multigit/issues/124)).
 
 ### Changed
 - In the terminal, the command line, the filter or the output panel stays bright while it has the keys; everything else is dimmed ([mgit-1056](https://github.com/paxel/multigit/issues/136)).

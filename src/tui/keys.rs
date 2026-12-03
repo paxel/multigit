@@ -289,6 +289,11 @@ pub fn on_mouse(app: &mut App, mouse: MouseEvent) {
         return;
     }
     if app.repo_view.is_some() {
+        if let MouseEventKind::Down(button) = mouse.kind
+            && board_click(app, button, mouse.column, mouse.row)
+        {
+            return;
+        }
         let kind = match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => super::repo::MouseAt::Click,
             MouseEventKind::Down(MouseButton::Right) => super::repo::MouseAt::RightClick,
@@ -387,8 +392,8 @@ pub fn on_mouse(app: &mut App, mouse: MouseEvent) {
     }
 }
 
-/// A click on what the board drew to be clicked: the keys it stands for,
-/// or what no key does. `false` when nothing to click lies there.
+/// A click on what the board or the repository view drew to be clicked:
+/// the keys it stands for, or what no key does. `false` when nothing to click lies there.
 fn board_click(app: &mut App, button: MouseButton, column: u16, row: u16) -> bool {
     let keys = match button {
         MouseButton::Left => target_at(&app.gui.targets, column, row),

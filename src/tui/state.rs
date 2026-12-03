@@ -68,6 +68,8 @@ pub struct Tui {
     pub list_area: Rect,
     /// The list's first drawn row.
     pub list_top: usize,
+    /// The repository view's right pane as last drawn, its frame left out.
+    pub pane_area: Rect,
     /// The last click on a board row, for a double click.
     pub last_click: Option<(PathBuf, Instant)>,
     /// The repository view's right pane has the keys.
@@ -130,6 +132,7 @@ impl Default for Tui {
             pane_scroll: 0,
             list_area: Rect::default(),
             list_top: 0,
+            pane_area: Rect::default(),
             last_click: None,
             pane_focus: false,
             pane_cursor: 0,

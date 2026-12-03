@@ -4,15 +4,16 @@
 use super::App;
 use super::actions::Action;
 use super::actions::copy;
+use super::board::{Part, cols, record, width_of};
 use super::commits::PaneRow;
 use super::state::Mode;
-use super::widgets::{Item, Menu};
+use super::widgets::{Item, Menu, plain};
 use crate::app::{RepoView, TextOf};
 use crate::domain::details::{ChangeKind, DiffTarget, LineKind, RepoTab, file_lines, file_rows};
 use crate::domain::naming::title;
 use crate::domain::staging::{FileAct, FileState, StashAct};
 use ratatui::Frame;
-use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, MouseButton};
 use ratatui::layout::{Constraint, Layout};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -184,6 +185,38 @@ fn check_out_row(app: &mut App, hash: &str) {
         }
         _ => app.gui.mode = Mode::Menu(checkout_menu(app, hash)),
     }
+}
+
+/// "Apply to repositories…" for this commit, as in the window's menus.
+fn apply_item(hash: &str) -> Item {
+    Item::new(
+        "Apply to repositories\u{2026}",
+        Action::Apply(hash.to_owned()),
+    )
+}
+
+/// The commit of a Commits or Reflog tab row.
+fn listed_commit(app: &App, row: &ViewRow) -> Option<String> {
+    let Pick::Select(DiffTarget::Commit(hash)) = &row.pick else {
+        return None;
+    };
+    app.repo_view
+        .as_ref()
+        .filter(|v| matches!(v.tab, RepoTab::Commits | RepoTab::Reflog))
+        .map(|_| hash.clone())
+}
+
+/// The menu of a Commits or Reflog row: what `a`, `c` and `p` do there.
+fn commit_menu(hash: &str) -> Menu {
+    let short: String = hash.chars().take(10).collect();
+    Menu::new(
+        short,
+        vec![
+            apply_item(hash),
+            Item::new("Copy\u{2026}", Action::Key(KeyCode::Char('c'))),
+            Item::new("Go to parent\u{2026}", Action::Key(KeyCode::Char('p'))),
+        ],
+    )
 }
 
 /// The menu of a stash: apply, pop, drop.
@@ -377,6 +410,14 @@ fn pane_lines(view: &RepoView) -> Vec<PaneRow> {
     lines.into_iter().map(PaneRow::text).collect()
 }
 
+/// Give the right pane the keys and pick this row of it, as Tab, moving
+/// there and Enter do.
+pub fn pick_pane_row(app: &mut App, index: usize) {
+    app.gui.pane_focus = true;
+    app.gui.pane_cursor = index;
+    pane_key(app, plain(KeyCode::Enter));
+}
+
 /// A key while the right pane has the keys: move, and fold a commit's
 /// file.
 fn pane_key(app: &mut App, key: KeyEvent) {
@@ -551,38 +592,91 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Constraint::Length(1),
     ])
     .areas(frame.area());
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled(title(&view.repo), Style::new().add_modifier(Modifier::BOLD)),
-            Span::styled(format!("  {}", view.repo.display()), dim()),
-            Span::styled(
-                app.view_detached()
-                    .map(|d| format!("  {d}"))
-                    .unwrap_or_default(),
-                Style::new().fg(Color::Yellow),
-            ),
-            Span::styled("   Tab pane  r refresh  y copy all  Esc close", dim()),
-        ])),
-        head,
-    );
+    // Under a menu or a box the view takes no click.
+    let live = app.gui.mode == Mode::Board
+        && app.confirm.is_none()
+        && app.commit_dialog.is_none()
+        && !app.gui.help;
+    let focused = app.gui.pane_focus;
+    let mut head_spans = vec![
+        Span::styled(title(&view.repo), Style::new().add_modifier(Modifier::BOLD)),
+        Span::styled(format!("  {}", view.repo.display()), dim()),
+        Span::styled(
+            app.view_detached()
+                .map(|d| format!("  {d}"))
+                .unwrap_or_default(),
+            Style::new().fg(Color::Yellow),
+        ),
+        Span::raw(" "),
+    ];
+    // What each key does now: with the keys in the pane Tab and Esc give
+    // them back.
+    let mut hints = vec![
+        ("r refresh", KeyCode::Char('r')),
+        (
+            if view.tree { "` flat" } else { "` tree" },
+            KeyCode::Char('`'),
+        ),
+    ];
+    if view.tab == RepoTab::Files {
+        hints.push(("c commit", KeyCode::Char('c')));
+    }
+    hints.extend([
+        (if focused { "Esc list" } else { "Esc close" }, KeyCode::Esc),
+        (if focused { "Tab list" } else { "Tab pane" }, KeyCode::Tab),
+        ("y copy all", KeyCode::Char('y')),
+    ]);
+    let mut head_parts = Vec::new();
+    for (label, code) in hints {
+        head_spans.push(Span::raw("  "));
+        head_parts.push(Part::key(
+            0,
+            width_of(&head_spans),
+            cols(label),
+            plain(code),
+        ));
+        head_spans.push(Span::styled(label, dim()));
+    }
+    frame.render_widget(Paragraph::new(Line::from(head_spans)), head);
     let mut tab_spans = Vec::new();
+    let mut tab_parts = Vec::new();
     let nav = |enabled: bool, text: &str| {
         Span::styled(text.to_owned(), if enabled { Style::new() } else { dim() })
     };
+    tab_parts.push(Part::key(0, 0, cols("[ back"), plain(KeyCode::Char('['))));
     tab_spans.push(nav(view.trail.can_back(), "[ back"));
     tab_spans.push(Span::raw("  "));
+    tab_parts.push(Part::key(
+        0,
+        width_of(&tab_spans),
+        cols("] forward"),
+        plain(KeyCode::Char(']')),
+    ));
     tab_spans.push(nav(view.trail.can_forward(), "] forward"));
     tab_spans.push(Span::raw("   "));
-    for (key, tab) in (1..).zip(RepoTab::ALL) {
+    for (key, tab) in (1u32..).zip(RepoTab::ALL) {
         let style = if tab == view.tab {
             Style::new().add_modifier(Modifier::REVERSED)
         } else {
             Style::new()
         };
-        tab_spans.push(Span::styled(format!(" {key} {} ", tab.label()), style));
+        let label = format!(" {key} {} ", tab.label());
+        if let Some(digit) = char::from_digit(key, 10) {
+            tab_parts.push(Part::key(
+                0,
+                width_of(&tab_spans),
+                cols(&label),
+                plain(KeyCode::Char(digit)),
+            ));
+        }
+        tab_spans.push(Span::styled(label, style));
         tab_spans.push(Span::raw(" "));
     }
     frame.render_widget(Paragraph::new(Line::from(tab_spans)), tabs);
+    if live {
+        record(&mut app.gui, head, head_parts);
+        record(&mut app.gui, tabs, tab_parts);
+    }
     // The graph needs room for lanes, names and titles.
     let share = if view.tab == RepoTab::Graph { 60 } else { 40 };
     let [list_area, pane_area] = Layout::horizontal([
@@ -628,7 +722,6 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     app.gui.list_top = top;
     let pane = pane_rows(&view);
     let room = usize::from(pane_area.height.saturating_sub(1));
-    let focused = app.gui.pane_focus;
     let cursor_at = app.gui.pane_cursor.min(pane.len().saturating_sub(1));
     // With the keys the pane follows its cursor.
     if focused {
@@ -640,6 +733,29 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
     let scroll = app.gui.pane_scroll.min(pane.len().saturating_sub(room));
     app.gui.pane_scroll = scroll;
+    // What a click in the pane does: a file's or folder's row folds, a
+    // value copies, a parent is gone to.
+    let mut pane_parts = Vec::new();
+    for (line, (i, row)) in (0u16..).zip(pane.iter().enumerate().skip(scroll).take(room)) {
+        if row.file.is_some() || row.folder.is_some() {
+            pane_parts.push(Part::act(
+                line,
+                0,
+                usize::from(pane_area.width),
+                MouseButton::Left,
+                Action::PaneRow(i),
+            ));
+        }
+        for (from, width, action) in &row.clicks {
+            pane_parts.push(Part::act(
+                line,
+                *from,
+                *width,
+                MouseButton::Left,
+                action.clone(),
+            ));
+        }
+    }
     let shown: Vec<Line> = pane
         .into_iter()
         .enumerate()
@@ -660,7 +776,12 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         dim()
     };
     let block = Block::new().borders(Borders::TOP).border_style(border);
+    let inner = block.inner(pane_area);
     frame.render_widget(Paragraph::new(shown).block(block), pane_area);
+    app.gui.pane_area = inner;
+    if live {
+        record(&mut app.gui, inner, pane_parts);
+    }
     let toast = app
         .toasts
         .last()
@@ -672,49 +793,82 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     );
 }
 
-/// A click in the list picks its row; the wheel scrolls the list, or the
-/// pane under the pointer.
+/// A click in the list picks its row and a right click opens its menu;
+/// the wheel scrolls the list or the pane, whichever lies under the
+/// pointer.
 pub fn mouse(app: &mut App, column: u16, row: u16, kind: MouseAt) {
     let area = app.gui.list_area;
-    let in_list = column >= area.x
-        && column < area.x.saturating_add(area.width)
-        && row >= area.y
-        && row < area.y.saturating_add(area.height);
+    let in_list = area.contains((column, row).into());
+    let in_pane = app.gui.pane_area.contains((column, row).into());
     let all = rows(app);
     let at = cursor(app, all.len());
     let last = all.len().saturating_sub(1);
-    match (kind, in_list) {
-        (MouseAt::Click, true) => {
-            let index = app.gui.list_top + usize::from(row.saturating_sub(area.y));
+    let index = app.gui.list_top + usize::from(row.saturating_sub(area.y));
+    match kind {
+        MouseAt::Click if in_list => {
             if let Some(entry) = all.get(index) {
+                app.gui.pane_focus = false;
                 set_cursor(app, index);
                 pick(app, entry);
             }
         }
-        (MouseAt::RightClick, true) => {
-            let index = app.gui.list_top + usize::from(row.saturating_sub(area.y));
-            if let Some(name) = all.get(index).and_then(|r| stash_name(app, r)) {
+        MouseAt::RightClick if in_list => {
+            let Some(entry) = all.get(index) else {
+                return;
+            };
+            app.gui.pane_focus = false;
+            if let Some(name) = stash_name(app, entry) {
                 set_cursor(app, index);
                 app.gui.mode = Mode::Menu(stash_menu(&name));
                 return;
             }
-            if let Some(hash) = all.get(index).and_then(|r| graph_commit(app, r)) {
+            if let Some(hash) = graph_commit(app, entry) {
                 set_cursor(app, index);
-                app.gui.mode = Mode::Menu(checkout_menu(app, &hash));
+                let mut items = checkout_menu(app, &hash).items;
+                items.push(apply_item(&hash));
+                app.gui.mode = Mode::Menu(Menu::new("check out", items));
                 return;
             }
-            if let Some(path) = all.get(index).filter(|_| files_tab(app)).and_then(row_path) {
+            if let Some(hash) = listed_commit(app, entry) {
+                set_cursor(app, index);
+                // Copy and the parents are those of the picked commit.
+                let picked = app.repo_view.as_ref().and_then(|v| v.selected.as_ref())
+                    == Some(&DiffTarget::Commit(hash.clone()));
+                if !picked {
+                    pick(app, entry);
+                }
+                app.gui.mode = Mode::Menu(commit_menu(&hash));
+                return;
+            }
+            if files_tab(app)
+                && let Some(path) = row_path(entry)
+            {
                 set_cursor(app, index);
                 let editable = app.can_edit(&path);
                 app.gui.mode = Mode::Menu(file_menu(&path, false, editable));
             }
         }
-        (MouseAt::RightClick, false) => {}
-        (MouseAt::Down, true) => set_cursor(app, at.saturating_add(3).min(last)),
-        (MouseAt::Up, true) => set_cursor(app, at.saturating_sub(3)),
-        (MouseAt::Down, false) => app.gui.pane_scroll = app.gui.pane_scroll.saturating_add(3),
-        (MouseAt::Up, false) => app.gui.pane_scroll = app.gui.pane_scroll.saturating_sub(3),
-        (MouseAt::Click, false) => {}
+        MouseAt::Down if in_list => {
+            set_cursor(app, at.saturating_add(3).min(last));
+            read_on(app, last);
+        }
+        MouseAt::Up if in_list => set_cursor(app, at.saturating_sub(3)),
+        MouseAt::Down | MouseAt::Up if in_pane => {
+            let down = kind == MouseAt::Down;
+            // With the keys the pane follows its cursor, so that moves.
+            let (place, end) = if app.gui.pane_focus {
+                let rows = app.repo_view.as_ref().map_or(0, |v| pane_rows(v).len());
+                (&mut app.gui.pane_cursor, rows.saturating_sub(1))
+            } else {
+                (&mut app.gui.pane_scroll, usize::MAX)
+            };
+            *place = if down {
+                place.saturating_add(3).min(end)
+            } else {
+                place.saturating_sub(3)
+            };
+        }
+        _ => {}
     }
 }
 

@@ -286,6 +286,19 @@ pub fn on_mouse(app: &mut App, mouse: MouseEvent) {
         return;
     }
     if app.settings_open {
+        // The page has one cursor and no scrolling of its own: the wheel
+        // moves the cursor, as the keys do.
+        let keys = match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                target_at(&app.gui.targets, mouse.column, mouse.row).unwrap_or_default()
+            }
+            MouseEventKind::ScrollDown => vec![plain(KeyCode::Down); 3],
+            MouseEventKind::ScrollUp => vec![plain(KeyCode::Up); 3],
+            _ => Vec::new(),
+        };
+        for key in keys {
+            on_key(app, key);
+        }
         return;
     }
     if app.repo_view.is_some() {

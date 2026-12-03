@@ -444,6 +444,14 @@ click lists the remotes to track, and a click on a PR or CI chip copies its
 link. While the output panel has the keys, a click on the board gives them
 back to the board first, as Tab does.
 
+Settings and About (`S`) take the mouse too. A click on a row puts the
+cursor there. On the row with the cursor a click on ◀ or ▶ changes the value,
+and a click on a checkbox, on **Add button**, a preset, an unhide, a link or
+**Back** does what Enter does there. The keys named in the bottom line can be
+clicked: `j`, `k`, `←`, `→`, Enter and Esc, and for a card button its label,
+git arguments, move and remove. The wheel moves the cursor. While a prompt
+is open over the page, only its Enter and Esc take a click.
+
 `+` asks for the folder instead of a folder dialog: `~` is the home folder,
 a relative path starts where multigit was started, and Tab completes a
 folder's name. It is added and scanned as with **+** in the window.

@@ -4,14 +4,15 @@
 
 use super::App;
 use super::actions::{Action, Prompt, PromptFor, copy};
+use super::board::{cols, width_of};
 use super::state::Mode;
-use super::widgets::{Input, Item, Menu};
+use super::widgets::{Input, Item, Menu, Target, plain};
 use crate::app::SettingsPage;
 use crate::domain::about;
 use crate::domain::config::{ButtonDef, Theme, button_presets};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
@@ -44,6 +45,9 @@ pub enum Row {
     License(String),
     Back,
 }
+
+/// The columns a setting's name takes before its value.
+const NAME_WIDTH: usize = 30;
 
 fn dim() -> Style {
     Style::new().fg(Color::DarkGray)
@@ -120,7 +124,7 @@ pub fn line(app: &App, row: &Row) -> Line<'static> {
     let config = &app.config;
     let value = |name: &str, value: String| {
         Line::from(vec![
-            Span::raw(format!("{name:<30}")),
+            Span::raw(format!("{name:<NAME_WIDTH$}")),
             Span::styled(
                 format!("\u{25c0} {value} \u{25b6}"),
                 Style::new().fg(Color::Cyan),
@@ -158,7 +162,7 @@ pub fn line(app: &App, row: &Row) -> Line<'static> {
             Line::raw(format!("{mark} Tab inserts a single completion directly"))
         }
         Row::Editor => Line::from(vec![
-            Span::raw(format!("{:<30}", "Editor command")),
+            Span::raw(format!("{:<NAME_WIDTH$}", "Editor command")),
             Span::styled(
                 if config.editor.is_empty() {
                     "$VISUAL, $EDITOR or vi".to_owned()
@@ -188,6 +192,88 @@ pub fn line(app: &App, row: &Row) -> Line<'static> {
         Row::License(text) => Line::raw(text.clone()),
         Row::Back => Line::raw("Back"),
     }
+}
+
+/// What the row offers to a click while the cursor is on it: the column
+/// it starts at, its width, and the key the click stands for. A card
+/// button's keys are in the hint line.
+fn offers(app: &App, row: &Row) -> Vec<(usize, usize, KeyCode)> {
+    let width = line(app, row).width();
+    match row {
+        Row::Heading(_) | Row::Note(_) | Row::Button(_) | Row::License(_) => Vec::new(),
+        // The arrows around the value, each with the blank beside it.
+        Row::FetchInterval
+        | Row::Concurrency
+        | Row::ScanDepth
+        | Row::Theme
+        | Row::ChipsInterval => vec![
+            (NAME_WIDTH, 2, KeyCode::Left),
+            (width.saturating_sub(2), 2, KeyCode::Right),
+        ],
+        _ => vec![(0, width, KeyCode::Enter)],
+    }
+}
+
+/// The hint line in pieces, each with the key a click on it stands for.
+fn hint(page: SettingsPage, row: Option<&Row>) -> Vec<(&'static str, Option<KeyCode>)> {
+    let arrows = [
+        ("\u{2190}", Some(KeyCode::Left)),
+        ("/", None),
+        ("\u{2192}", Some(KeyCode::Right)),
+    ];
+    let rows = [
+        ("j", Some(KeyCode::Char('j'))),
+        ("/", None),
+        ("k", Some(KeyCode::Char('k'))),
+    ];
+    let mut parts = Vec::new();
+    match (page, row) {
+        (SettingsPage::Settings, Some(Row::Button(_))) => {
+            parts.push(("Enter: label", Some(KeyCode::Enter)));
+            parts.push(("  ", None));
+            parts.push(("a: git arguments", Some(KeyCode::Char('a'))));
+            parts.push(("  ", None));
+            parts.extend(arrows);
+            parts.push((": move  ", None));
+            parts.push(("d: remove", Some(KeyCode::Char('d'))));
+            parts.push(("  ", None));
+            parts.push(("Esc: close", Some(KeyCode::Esc)));
+        }
+        (SettingsPage::Settings, _) => {
+            parts.extend(rows);
+            parts.push((": row  ", None));
+            parts.extend(arrows);
+            parts.push((": change  ", None));
+            parts.push(("Enter: do", Some(KeyCode::Enter)));
+            parts.push(("  ", None));
+            parts.push(("Esc: close", Some(KeyCode::Esc)));
+        }
+        (SettingsPage::About, _) => {
+            parts.push(("Enter", Some(KeyCode::Enter)));
+            parts.push((" on a link copies it: there is no browser here  ", None));
+            parts.push(("Esc: back", Some(KeyCode::Esc)));
+        }
+        (SettingsPage::Licenses, _) => {
+            parts.extend(rows);
+            parts.push((": scroll  ", None));
+            parts.push(("Esc: back", Some(KeyCode::Esc)));
+        }
+    }
+    parts
+}
+
+/// The part of the line `line` of `area` from column `from` on, as far as
+/// it lies in `area`, as something to click.
+fn target(area: Rect, line: u16, from: usize, width: usize, keys: Vec<KeyEvent>) -> Option<Target> {
+    let cell = |n: usize| u16::try_from(n).unwrap_or(u16::MAX);
+    let at = Rect {
+        x: area.x.saturating_add(cell(from)),
+        y: area.y.saturating_add(line),
+        width: cell(width),
+        height: 1,
+    }
+    .intersection(area);
+    (!at.is_empty()).then_some(Target { area: at, keys })
 }
 
 /// Step a value by one in direction `up`.
@@ -382,14 +468,16 @@ pub fn key(app: &mut App, key: KeyEvent) {
     }
 }
 
-/// Draw the open page over the whole screen.
-pub fn draw(frame: &mut Frame, app: &App) {
+/// Draw the open page over the whole screen, and record what takes a
+/// click: a row the keys that move the cursor there, the cursor's row what
+/// it offers, the hint line the keys it names.
+pub fn draw(frame: &mut Frame, app: &mut App) {
     let title = match app.settings_page {
         SettingsPage::Settings => " Settings ",
         SettingsPage::About => " About multigit ",
         SettingsPage::Licenses => " Open-source licenses ",
     };
-    let [body, hint] =
+    let [body, hint_area] =
         Layout::vertical([Constraint::Min(3), Constraint::Length(1)]).areas(frame.area());
     let block = Block::bordered().title(title);
     let inner = block.inner(body);
@@ -397,32 +485,45 @@ pub fn draw(frame: &mut Frame, app: &App) {
     let at = cursor(app, &rows);
     let height = usize::from(inner.height);
     let top = at.saturating_sub(height.saturating_sub(1));
-    let lines: Vec<Line> = rows
-        .iter()
-        .enumerate()
-        .skip(top)
-        .take(height)
-        .map(|(i, row)| {
-            let line = line(app, row);
-            if i == at {
-                line.patch_style(Style::new().add_modifier(Modifier::REVERSED))
-            } else {
-                line
+    let mut targets = Vec::new();
+    let mut lines = Vec::new();
+    for (y, (i, row)) in (0u16..).zip(rows.iter().enumerate().skip(top).take(height)) {
+        let line = line(app, row);
+        if i == at {
+            for (from, width, code) in offers(app, row) {
+                targets.extend(target(inner, y, from, width, vec![plain(code)]));
             }
-        })
-        .collect();
+            lines.push(line.patch_style(Style::new().add_modifier(Modifier::REVERSED)));
+            continue;
+        }
+        lines.push(line);
+        if !active(row) {
+            continue;
+        }
+        let (code, between) = if i > at {
+            (KeyCode::Down, rows.get(at + 1..=i))
+        } else {
+            (KeyCode::Up, rows.get(i..at))
+        };
+        let steps = between.map_or(0, |rows| rows.iter().filter(|row| active(row)).count());
+        let keys = vec![plain(code); steps];
+        targets.extend(target(inner, y, 0, usize::from(inner.width), keys));
+    }
     frame.render_widget(Paragraph::new(lines).block(block), body);
-    let text = match (app.settings_page, rows.get(at)) {
-        (SettingsPage::Settings, Some(Row::Button(_))) => {
-            "Enter: label  a: git arguments  \u{2190}/\u{2192}: move  d: remove  Esc: close"
+    let line = match app.toasts.last() {
+        Some(toast) => Line::styled(toast.text.clone(), dim()),
+        None => {
+            let mut spans = Vec::new();
+            for (text, code) in hint(app.settings_page, rows.get(at)) {
+                if let Some(code) = code {
+                    let from = width_of(&spans);
+                    targets.extend(target(hint_area, 0, from, cols(text), vec![plain(code)]));
+                }
+                spans.push(Span::styled(text, dim()));
+            }
+            Line::from(spans)
         }
-        (SettingsPage::Settings, _) => "j/k: row  \u{2190}/\u{2192}: change  Enter: do  Esc: close",
-        (SettingsPage::About, _) => {
-            "Enter on a link copies it: there is no browser here  Esc: back"
-        }
-        (SettingsPage::Licenses, _) => "j/k: scroll  Esc: back",
     };
-    let toast = app.toasts.last().map(|t| t.text.clone());
-    let line = Line::styled(toast.unwrap_or_else(|| text.to_owned()), dim());
-    frame.render_widget(Paragraph::new(line), hint);
+    frame.render_widget(Paragraph::new(line), hint_area);
+    app.gui.targets.extend(targets);
 }

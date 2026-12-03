@@ -3215,3 +3215,127 @@ fn clicks_in_the_commit_pane_copy_values_go_to_parents_and_unfold_files() {
         Some(DiffTarget::Commit("bbbbcccc".to_owned()))
     );
 }
+
+/// The Settings row the cursor is on.
+fn settings_at(app: &App) -> super::settings::Row {
+    let rows = super::settings::rows(app);
+    rows[super::settings::cursor(app, &rows)].clone()
+}
+
+/// Draw the Settings, and click this column of the first row that is `row`.
+fn click_settings_row(app: &mut App, row: &super::settings::Row, column: u16) {
+    screen(app, 100, 40);
+    let rows = super::settings::rows(app);
+    let at = rows.iter().position(|r| r == row).unwrap();
+    click(app, 1 + column, 1 + u16::try_from(at).unwrap());
+}
+
+#[test]
+fn a_click_selects_a_settings_row_and_does_what_the_selected_row_offers() {
+    use super::settings::Row;
+    let mut app = board_app();
+    press(&mut app, KeyCode::Char('S'));
+    let before = app.config.concurrency;
+    let right = 33 + u16::try_from(before.to_string().len()).unwrap();
+    click_settings_row(&mut app, &Row::Concurrency, right);
+    assert_eq!(settings_at(&app), Row::Concurrency);
+    assert_eq!(app.config.concurrency, before, "the first click selects");
+    click_settings_row(&mut app, &Row::Concurrency, 2);
+    assert_eq!(app.config.concurrency, before, "the name is no key");
+    click_settings_row(&mut app, &Row::Concurrency, right);
+    assert_eq!(app.config.concurrency, before + 1);
+    click_settings_row(&mut app, &Row::Concurrency, 30);
+    assert_eq!(app.config.concurrency, before);
+    let single = app.config.auto_insert_single_match;
+    click_settings_row(&mut app, &Row::SingleMatch, 1);
+    assert_eq!(settings_at(&app), Row::SingleMatch);
+    assert_eq!(app.config.auto_insert_single_match, single);
+    click_settings_row(&mut app, &Row::SingleMatch, 70);
+    assert_eq!(app.config.auto_insert_single_match, single, "beside it");
+    click_settings_row(&mut app, &Row::SingleMatch, 1);
+    assert_ne!(app.config.auto_insert_single_match, single);
+    let count = app.config.buttons.len();
+    click_settings_row(&mut app, &Row::AddButton, 4);
+    assert_eq!(settings_at(&app), Row::AddButton);
+    click_settings_row(&mut app, &Row::AddButton, 4);
+    assert_eq!(app.config.buttons.len(), count + 1);
+    // The cursor is on the new button now; its keys are in the hint line.
+    assert_eq!(settings_at(&app), Row::Button(count));
+    click_label(&mut app, "\u{2190}");
+    assert_eq!(app.config.buttons[count - 1].label, "new", "moved up");
+    click_label(&mut app, "d: remove");
+    assert_eq!(app.config.buttons.len(), count);
+    assert!(app.config.buttons.iter().all(|b| b.label != "new"));
+    click_label(&mut app, "Esc: close");
+    assert!(!app.settings_open);
+}
+
+#[test]
+fn the_wheel_moves_the_settings_cursor_and_not_the_board() {
+    use super::settings::Row;
+    let mut app = board_app();
+    press(&mut app, KeyCode::Char('S'));
+    screen(&mut app, 100, 40);
+    let selected = app.gui.selected.clone();
+    assert_eq!(settings_at(&app), Row::FetchInterval);
+    wheel(&mut app, true, 5, 5);
+    assert_eq!(settings_at(&app), Row::Theme);
+    wheel(&mut app, false, 5, 5);
+    assert_eq!(settings_at(&app), Row::FetchInterval);
+    assert_eq!(app.gui.selected, selected);
+    assert!(app.settings_open);
+}
+
+#[test]
+fn about_takes_clicks_where_it_has_keys() {
+    use super::settings::Row;
+    use crate::app::SettingsPage;
+    let mut app = board_app();
+    press(&mut app, KeyCode::Char('S'));
+    click_settings_row(&mut app, &Row::About, 2);
+    assert_eq!(app.settings_page, SettingsPage::Settings, "selected only");
+    click_settings_row(&mut app, &Row::About, 2);
+    assert_eq!(app.settings_page, SettingsPage::About);
+    let link = settings_at(&app);
+    let Row::Link(_, target) = link.clone() else {
+        panic!("the cursor starts on the first link");
+    };
+    // The heading above the links is no key.
+    screen(&mut app, 100, 40);
+    click(&mut app, 3, 1);
+    assert_eq!(settings_at(&app), link);
+    assert!(app.gui.copies.is_empty());
+    click_settings_row(&mut app, &link, 2);
+    assert_eq!(app.gui.copies, vec![target]);
+    click_settings_row(&mut app, &Row::Licenses, 2);
+    click_settings_row(&mut app, &Row::Licenses, 2);
+    assert_eq!(app.settings_page, SettingsPage::Licenses);
+    click_settings_row(&mut app, &Row::Back, 1);
+    assert_eq!(app.settings_page, SettingsPage::About);
+    // The copy's toast stands where the keys are named.
+    app.toasts.clear();
+    click_label(&mut app, "Esc: back");
+    assert_eq!(app.settings_page, SettingsPage::Settings);
+    assert!(app.settings_open);
+}
+
+#[test]
+fn a_prompt_over_the_settings_takes_the_mouse() {
+    use super::settings::Row;
+    use super::state::Mode;
+    let mut app = board_app();
+    press(&mut app, KeyCode::Char('S'));
+    settings_to(&mut app, Row::Editor);
+    press(&mut app, KeyCode::Enter);
+    assert!(matches!(app.gui.mode, Mode::Prompt(_)));
+    // A row of the page under the prompt.
+    screen(&mut app, 100, 30);
+    click(&mut app, 3, 2);
+    wheel(&mut app, true, 3, 2);
+    assert!(matches!(app.gui.mode, Mode::Prompt(_)));
+    assert_eq!(settings_at(&app), Row::Editor);
+    click_label(&mut app, "Esc: cancel");
+    assert_eq!(app.gui.mode, Mode::Board);
+    assert!(app.settings_open);
+    assert_eq!(settings_at(&app), Row::Editor);
+}

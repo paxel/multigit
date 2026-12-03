@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [0.8.0]
 
+### Fixed
+- The window's Graph tab draws its lines unbroken from commit to commit, without gaps between the rows ([mgit-1055](https://github.com/paxel/multigit/issues/135)).
+
 ### Internal
 - egui and eframe 0.35 → 0.37.0, egui_kittest and epaint_default_fonts 0.35 → 0.37.0, rfd 0.17.2 → 0.18.0, symphonia 0.5.5 → 0.6.1, toml 0.9.12 → 1.2.3 ([mgit-1038](https://github.com/paxel/multigit/issues/115)).
 - wgpu 29 → 30 and the other indirect crates to their newest compatible releases; the licence list of the About page regenerated ([mgit-1038](https://github.com/paxel/multigit/issues/115)).

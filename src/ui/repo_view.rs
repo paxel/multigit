@@ -576,9 +576,8 @@ fn commit_list(ui: &mut Ui, details: &Details, view: &RepoView, act: &mut Option
     });
 }
 
-/// How wide a lane of the graph is, and how high a row.
+/// How wide a lane of the graph is.
 const LANE: f32 = 14.0;
-const GRAPH_ROW: f32 = 22.0;
 
 /// The color of a lane: neighbours far apart on the color wheel.
 fn lane_color(ui: &Ui, lane: usize) -> Color32 {
@@ -654,21 +653,27 @@ fn graph_list(ui: &mut Ui, details: &Details, view: &RepoView, act: &mut Option<
         ui.weak("no commits yet");
         return;
     }
-    egui::ScrollArea::both()
-        .id_salt(RepoTab::Graph)
-        .auto_shrink([false, false])
-        .show_rows(ui, GRAPH_ROW, rows.len(), |ui, shown| {
-            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-            for entry in rows.get(shown).unwrap_or_default() {
-                ui.horizontal(|ui| {
-                    ui.set_height(GRAPH_ROW);
-                    let size = egui::vec2(lanes as f32 * LANE, GRAPH_ROW);
-                    let (gutter, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-                    graph_lines(ui, gutter, entry);
-                    graph_row_text(ui, view, entry, &ways, act);
-                });
-            }
-        });
+    // A row is as high as one of the Commits tab with the space below it,
+    // and nothing lies between two rows: the lines of one meet the next's.
+    let pitch = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        egui::ScrollArea::both()
+            .id_salt(RepoTab::Graph)
+            .auto_shrink([false, false])
+            .show_rows(ui, pitch, rows.len(), |ui, shown| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                for entry in rows.get(shown).unwrap_or_default() {
+                    ui.horizontal(|ui| {
+                        ui.set_height(pitch);
+                        let size = egui::vec2(lanes as f32 * LANE, pitch);
+                        let (gutter, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                        graph_lines(ui, gutter, entry);
+                        graph_row_text(ui, view, entry, &ways, act);
+                    });
+                }
+            });
+    });
 }
 
 /// The lines above the graph: old remote branches left out, and a history

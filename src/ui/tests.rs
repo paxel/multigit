@@ -1742,6 +1742,33 @@ fn the_graph_tab_draws_named_commits_folds_plain_runs_and_picks_a_commit() {
 }
 
 #[test]
+fn the_graph_rows_touch_and_are_as_far_apart_as_the_rows_of_the_commit_list() {
+    let mut h = repo_view_app();
+    h.state_mut().open_repo_view(std::path::Path::new("/repo"));
+    settle(&mut h, |a| a.repo_view.as_ref().unwrap().details.is_some());
+    h.run();
+    h.get_by_label("Graph").click();
+    h.run();
+    settle(&mut h, |a| a.repo_view.as_ref().unwrap().graph.is_some());
+    h.run();
+    h.get_by_label("2 commits").click();
+    h.run();
+    // A row of the commit list and the space below it.
+    let style = h.ctx.global_style();
+    let pitch = style.spacing.interact_size.y + style.spacing.item_spacing.y;
+    // Each row is that high, which is the height its lines are drawn over,
+    // so the lines of a row end where those of the next begin.
+    let middles: Vec<f32> = ["Tip of main", "Plain one", "Plain two", "Work on the side"]
+        .iter()
+        .map(|title| h.get_by_label(title).rect().center().y)
+        .collect();
+    for pair in middles.windows(2) {
+        let apart = pair[1] - pair[0];
+        assert!((apart - pitch).abs() < 0.5, "{apart} is not {pitch}");
+    }
+}
+
+#[test]
 fn the_commit_list_reads_its_next_page_when_its_end_comes_into_view() {
     use crate::domain::details::Details;
     let backend = Arc::new(FakeBackend::default());

@@ -363,6 +363,10 @@ Plain keys act on the board; `?` shows them all:
 | ?                 | Show or hide the keys                                  |
 | q, Ctrl+C         | Quit                                                   |
 
+While the command line, the filter field or the output panel has the keys,
+it stays bright and everything else is dimmed; with the keys on the table
+nothing is dimmed.
+
 The mark keys work like the toolbar's buttons: the pressed one shows
 reversed, struck through when a second press marked the other rows. A click
 on a row selects and marks it.

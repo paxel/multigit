@@ -148,8 +148,11 @@ fn draw_board(frame: &mut Frame, app: &mut App) {
         Constraint::Length(1),
     ])
     .areas(frame.area());
-    let (lines, filter_end) = toolbar_lines(app);
+    let (lines, filter_start, filter_end) = toolbar_lines(app);
     frame.render_widget(Paragraph::new(lines), top);
+    let filter_start = top
+        .x
+        .saturating_add(u16::try_from(filter_start).unwrap_or(u16::MAX));
     let filter_end = top
         .x
         .saturating_add(u16::try_from(filter_end).unwrap_or(u16::MAX));
@@ -187,12 +190,34 @@ fn draw_board(frame: &mut Frame, app: &mut App) {
     } else {
         app.gui.output_area = Rect::default();
     }
+    // What has the keys stays bright, the rest steps back. Before the
+    // command line is drawn: its popup lies over the dimmed table.
+    let lit = match app.gui.mode {
+        Mode::Command => Some(command),
+        Mode::Output => Some(out),
+        Mode::Filter => Some(
+            Rect {
+                x: filter_start,
+                y: top.y,
+                width: filter_end.saturating_sub(filter_start),
+                height: 1,
+            }
+            .intersection(top),
+        ),
+        _ => None,
+    };
+    if let Some(lit) = lit {
+        let all = frame.area();
+        let buffer = frame.buffer_mut();
+        buffer.set_style(all, Style::new().add_modifier(Modifier::DIM));
+        buffer.set_style(lit, Style::new().remove_modifier(Modifier::DIM));
+    }
     draw_cli(frame, app, command);
 }
 
-/// The two toolbar lines, and the width of the first up to the end of the
-/// filter text.
-fn toolbar_lines(app: &App) -> (Vec<Line<'static>>, usize) {
+/// The two toolbar lines, and where in the first the filter field (its `/`
+/// and text) starts and ends.
+fn toolbar_lines(app: &App) -> (Vec<Line<'static>>, usize, usize) {
     let shown = app.shown_cards().len();
     let all = app.cards.len();
     let count = if shown == all {
@@ -213,13 +238,16 @@ fn toolbar_lines(app: &App) -> (Vec<Line<'static>>, usize) {
     }
     first.push(Span::styled(format!("  sort: {}", app.sort.label()), dim()));
     let filtering = app.gui.mode == Mode::Filter;
+    let mut filter_start = 0;
     if filtering || !app.filter.is_empty() {
         let style = if filtering {
             Style::new().add_modifier(Modifier::UNDERLINED)
         } else {
             Style::new()
         };
-        first.push(Span::raw("  /"));
+        first.push(Span::raw("  "));
+        filter_start = Line::from(first.clone()).width();
+        first.push(Span::raw("/"));
         first.push(Span::styled(app.filter.clone(), style));
     }
     let filter_end = Line::from(first.clone()).width();
@@ -239,7 +267,11 @@ fn toolbar_lines(app: &App) -> (Vec<Line<'static>>, usize) {
         second.push(filter_button(app, key, by));
         second.push(Span::raw(" "));
     }
-    (vec![Line::from(first), Line::from(second)], filter_end)
+    (
+        vec![Line::from(first), Line::from(second)],
+        filter_start,
+        filter_end,
+    )
 }
 
 /// A filter button: its key, name and the number of cards it shows,

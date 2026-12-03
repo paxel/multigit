@@ -2156,3 +2156,101 @@ fn o_checks_out_the_one_branch_of_a_graph_row_and_a_right_click_lists_the_ways()
     assert_eq!(menu.title, "check out");
     assert!(menu.shown().len() > 1, "main and the commit");
 }
+
+/// The drawn cells, to look at their styles.
+fn drawn(app: &mut App, width: u16, height: u16) -> ratatui::buffer::Buffer {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal.draw(|frame| board::draw(frame, app)).unwrap();
+    terminal.backend().buffer().clone()
+}
+
+fn is_dim(buffer: &ratatui::buffer::Buffer, x: u16, y: u16) -> bool {
+    buffer[(x, y)]
+        .modifier
+        .contains(ratatui::style::Modifier::DIM)
+}
+
+/// Whether every cell of the line is dimmed.
+fn line_is_dim(buffer: &ratatui::buffer::Buffer, y: u16) -> bool {
+    (0..buffer.area.width).all(|x| is_dim(buffer, x, y))
+}
+
+/// Whether no cell of the line is dimmed.
+fn line_is_bright(buffer: &ratatui::buffer::Buffer, y: u16) -> bool {
+    (0..buffer.area.width).all(|x| !is_dim(buffer, x, y))
+}
+
+/// The line of the screen that shows the text.
+fn line_of(buffer: &ratatui::buffer::Buffer, text: &str) -> u16 {
+    (0..buffer.area.height)
+        .find(|&y| {
+            (0..buffer.area.width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+                .contains(text)
+        })
+        .unwrap()
+}
+
+#[test]
+fn with_the_keys_on_the_table_nothing_is_dimmed() {
+    let mut app = board_app();
+    let buffer = drawn(&mut app, 100, 24);
+    assert!((0..24).all(|y| line_is_bright(&buffer, y)));
+}
+
+#[test]
+fn the_command_line_dims_everything_else_while_it_has_the_keys() {
+    let mut app = board_app();
+    press(&mut app, KeyCode::Char(':'));
+    assert_eq!(app.gui.mode, super::state::Mode::Command);
+    let buffer = drawn(&mut app, 100, 24);
+    assert!(line_is_bright(&buffer, 22), "the command line");
+    assert!(line_is_dim(&buffer, 0), "the toolbar");
+    assert!(line_is_dim(&buffer, line_of(&buffer, "alpha")), "the table");
+    assert!(line_is_dim(&buffer, 23), "the status line");
+    // Back on the board everything is bright again.
+    press(&mut app, KeyCode::Esc);
+    let buffer = drawn(&mut app, 100, 24);
+    assert!((0..24).all(|y| line_is_bright(&buffer, y)));
+}
+
+#[test]
+fn the_filter_dims_everything_but_its_text_while_it_has_the_keys() {
+    let mut app = board_app();
+    press(&mut app, KeyCode::Char('/'));
+    type_line(&mut app, "al");
+    assert_eq!(app.gui.mode, super::state::Mode::Filter);
+    let buffer = drawn(&mut app, 100, 24);
+    // The x stands one column after the filter text.
+    let (x, y) = app.gui.filter_clear_at.unwrap();
+    assert_eq!(y, 0);
+    for (at, symbol) in [(x - 4, "/"), (x - 3, "a"), (x - 2, "l")] {
+        assert_eq!(buffer[(at, 0)].symbol(), symbol);
+        assert!(!is_dim(&buffer, at, 0), "{symbol} is bright");
+    }
+    assert!(is_dim(&buffer, 0, 0), "the rest of the toolbar");
+    assert!(is_dim(&buffer, x - 5, 0), "left of the filter");
+    assert!(is_dim(&buffer, x, 0), "the x");
+    assert!(line_is_dim(&buffer, 1), "the buttons");
+    assert!(line_is_dim(&buffer, line_of(&buffer, "alpha")), "the table");
+    assert!(line_is_dim(&buffer, 22), "the command line");
+}
+
+#[test]
+fn the_output_panel_dims_everything_else_while_it_has_the_keys() {
+    let (mut app, _) = ran_status();
+    drawn(&mut app, 100, 40);
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.gui.mode, super::state::Mode::Output);
+    let buffer = drawn(&mut app, 100, 40);
+    let panel = app.gui.output_area;
+    assert!(panel.height > 0);
+    // The panel with its title line above the output.
+    for y in panel.y - 1..panel.y + panel.height {
+        assert!(line_is_bright(&buffer, y), "line {y} of the panel");
+    }
+    assert!(line_is_dim(&buffer, 0), "the toolbar");
+    assert!(line_is_dim(&buffer, line_of(&buffer, "alpha")), "the table");
+    assert!(line_is_dim(&buffer, 38), "the command line");
+}

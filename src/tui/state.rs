@@ -4,7 +4,7 @@ use super::App;
 use super::actions::Prompt;
 use super::cli::Cli;
 use super::favorites::Form;
-use super::widgets::{Menu, Target};
+use super::widgets::{Menu, Spot, Target};
 use crate::domain::details::RepoTab;
 use ratatui::layout::Rect;
 use std::collections::{HashMap, HashSet};
@@ -38,6 +38,10 @@ pub struct Tui {
     /// What was drawn to be clicked, in drawing order; each frame starts
     /// with none, and so does each dialog over what lies under it.
     pub targets: Vec<Target>,
+    /// What the board drew to take a right click, as `targets`.
+    pub right_targets: Vec<Target>,
+    /// What the board drew to be clicked that no key does.
+    pub spots: Vec<Spot>,
     /// The command line.
     pub cli: Cli,
     /// The folded sections of the output panel: run and repository.
@@ -112,6 +116,8 @@ impl Default for Tui {
             mode: Mode::Board,
             menu_rows: Vec::new(),
             targets: Vec::new(),
+            right_targets: Vec::new(),
+            spots: Vec::new(),
             cli: Cli::default(),
             folded: HashSet::new(),
             output_cursor: None,

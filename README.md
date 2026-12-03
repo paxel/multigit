@@ -414,6 +414,20 @@ filter field or the command line has the keys, only what it shows itself
 takes a click: its Enter and Esc, the filter's `x`, and a row of the
 completion or history list, which accepts that row.
 
+On the board, whatever names a key takes a click that does what the key
+does: in the toolbar the sort, the filter field (`/ filter` while it is
+empty), `? keys` and `q quit`, the mark keys `a d b p` (a right click marks
+the other rows, as Alt with the key) and the filter buttons `[A] [D] [B]
+[P]`; under the table the card buttons `1` … `9`; **Ctrl+S applies** and
+**Esc cancels** while a commit waits for the marked rows; and in the output
+panel's title Tab, `o`, `e` and `C`. A click on a column heading sorts by
+that column: **repository** by name, **branch**, **tag**, **tree** dirty
+first and **sync** behind first. Under the table a click on a favorite's
+chip shows only its rows, a click on the remote copies its URL and a right
+click lists the remotes to track, and a click on a PR or CI chip copies its
+link. While the output panel has the keys, a click on the board gives them
+back to the board first, as Tab does.
+
 `+` asks for the folder instead of a folder dialog: `~` is the home folder,
 a relative path starts where multigit was started, and Tab completes a
 folder's name. It is added and scanned as with **+** in the window.

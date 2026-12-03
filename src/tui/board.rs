@@ -2,19 +2,21 @@
 //! the selected row under it, and a status line.
 
 use super::App;
+use super::actions::Action;
 use super::cli;
 use super::output;
-use super::state::{Mode, selected_index};
-use super::widgets::{Input, Menu, Target, button, plain};
+use super::state::{Mode, Tui, selected_index};
+use super::widgets::{Input, Menu, Spot, Target, button, plain};
 use crate::app::{Card, MarkBy};
+use crate::domain::board::SortKey;
 use crate::domain::command::{Job, display};
 use crate::domain::naming::title;
 use crate::domain::remote::short_url;
 use crate::domain::repo::Snapshot;
 use crate::domain::status::{Head, RepoState, Upstream};
 use ratatui::Frame;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton};
+use ratatui::layout::{Constraint, Flex, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState};
@@ -82,6 +84,8 @@ pub const HELP: &[(&str, &str)] = &[
         "run in the marked rows / back to the board",
     ),
     ("a box's keys", "a click on their labels too"),
+    ("what names a key", "a click on it does what the key does"),
+    ("a column's heading", "a click sorts by that column"),
     ("?", "show or hide this help (the wheel too)"),
     ("q", "quit"),
 ];
@@ -89,6 +93,8 @@ pub const HELP: &[(&str, &str)] = &[
 /// Draw everything.
 pub fn draw(frame: &mut Frame, app: &mut App) {
     app.gui.targets.clear();
+    app.gui.right_targets.clear();
+    app.gui.spots.clear();
     if app.settings_open {
         super::settings::draw(frame, app);
     } else if app.repo_view.is_some() {
@@ -118,6 +124,84 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
     if app.is_kawaii() {
         super::kawaii::tint(frame.buffer_mut());
+    }
+}
+
+/// A part of a drawn line that takes a click: its line, the column it
+/// starts at and its width, the button, and what the click does.
+pub struct Part {
+    line: u16,
+    from: usize,
+    width: usize,
+    button: MouseButton,
+    does: Does,
+}
+
+/// What a click does: the keys it stands for, or what no key does.
+pub enum Does {
+    Keys(Vec<KeyEvent>),
+    Act(Action),
+}
+
+impl Part {
+    /// A left click that is this key.
+    fn key(line: u16, from: usize, width: usize, key: KeyEvent) -> Self {
+        Self {
+            line,
+            from,
+            width,
+            button: MouseButton::Left,
+            does: Does::Keys(vec![key]),
+        }
+    }
+
+    fn act(line: u16, from: usize, width: usize, button: MouseButton, action: Action) -> Self {
+        Self {
+            line,
+            from,
+            width,
+            button,
+            does: Does::Act(action),
+        }
+    }
+}
+
+/// The columns these spans take.
+fn width_of(spans: &[Span]) -> usize {
+    spans.iter().map(Span::width).sum()
+}
+
+/// The columns this text takes.
+fn cols(text: &str) -> usize {
+    Span::raw(text).width()
+}
+
+/// Record the parts of the lines drawn in `area` as things to click, as
+/// far as they lie in it.
+fn record(gui: &mut Tui, area: Rect, parts: Vec<Part>) {
+    let cell = |n: usize| u16::try_from(n).unwrap_or(u16::MAX);
+    for part in parts {
+        let at = Rect {
+            x: area.x.saturating_add(cell(part.from)),
+            y: area.y.saturating_add(part.line),
+            width: cell(part.width),
+            height: 1,
+        }
+        .intersection(area);
+        if at.is_empty() {
+            continue;
+        }
+        match (part.does, part.button) {
+            (Does::Keys(keys), MouseButton::Right) => {
+                gui.right_targets.push(Target { area: at, keys });
+            }
+            (Does::Keys(keys), _) => gui.targets.push(Target { area: at, keys }),
+            (Does::Act(action), button) => gui.spots.push(Spot {
+                area: at,
+                button,
+                action,
+            }),
+        }
     }
 }
 
@@ -152,8 +236,9 @@ fn draw_board(frame: &mut Frame, app: &mut App) {
         Constraint::Length(1),
     ])
     .areas(frame.area());
-    let (lines, filter_start, filter_end) = toolbar_lines(app);
+    let (lines, filter_start, filter_end, parts) = toolbar_lines(app);
     frame.render_widget(Paragraph::new(lines), top);
+    record(&mut app.gui, top, parts);
     let filter_start = top
         .x
         .saturating_add(u16::try_from(filter_start).unwrap_or(u16::MAX));
@@ -170,13 +255,6 @@ fn draw_board(frame: &mut Frame, app: &mut App) {
     } else {
         Some((filter_end.saturating_add(1), top.y))
     };
-    if let (Mode::Filter, Some((x, y))) = (&app.gui.mode, app.gui.filter_clear_at) {
-        // While the field has the keys the x is its Ctrl+U.
-        app.gui.targets.push(Target {
-            area: Rect::new(x, y, 1, 1),
-            keys: vec![KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL)],
-        });
-    }
     // The field's key to click, after the x; drawn once the rest is dimmed.
     let filter_keys = Rect {
         x: filter_end.saturating_add(4),
@@ -186,13 +264,26 @@ fn draw_board(frame: &mut Frame, app: &mut App) {
     }
     .intersection(top);
     if let Some(apply) = &app.apply {
-        let bar = Line::from(vec![
+        let mut bar = vec![
             Span::styled("Apply ", Style::new().add_modifier(Modifier::BOLD)),
             Span::styled(apply.title.clone(), Style::new().fg(Color::Yellow)),
             Span::raw(format!(" from {} to the marked rows", title(&apply.source))),
-            Span::styled("   Ctrl+S applies  Esc cancels", dim()),
-        ]);
-        frame.render_widget(Paragraph::new(bar), apply_line);
+            Span::raw(" "),
+        ];
+        let mut parts = Vec::new();
+        for (label, key) in [
+            (
+                "Ctrl+S applies",
+                KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
+            ),
+            ("Esc cancels", plain(KeyCode::Esc)),
+        ] {
+            bar.push(Span::raw("  "));
+            parts.push(Part::key(0, width_of(&bar), cols(label), key));
+            bar.push(Span::styled(label, dim()));
+        }
+        frame.render_widget(Paragraph::new(Line::from(bar)), apply_line);
+        record(&mut app.gui, apply_line, parts);
     }
     if favorites > 0 {
         let (line, at) = super::favorites::line(app);
@@ -231,7 +322,21 @@ fn draw_board(frame: &mut Frame, app: &mut App) {
         buffer.set_style(all, Style::new().add_modifier(Modifier::DIM));
         buffer.set_style(lit, Style::new().remove_modifier(Modifier::DIM));
     }
+    if !matches!(app.gui.mode, Mode::Board | Mode::Output) {
+        // Without the keys the board takes no click; what has them records
+        // its own things to click.
+        app.gui.targets.clear();
+        app.gui.right_targets.clear();
+        app.gui.spots.clear();
+    }
     if app.gui.mode == Mode::Filter {
+        if let Some((x, y)) = app.gui.filter_clear_at {
+            // While the field has the keys the x is its Ctrl+U.
+            app.gui.targets.push(Target {
+                area: Rect::new(x, y, 1, 1),
+                keys: vec![KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL)],
+            });
+        }
         button(
             frame,
             &mut app.gui.targets,
@@ -243,9 +348,11 @@ fn draw_board(frame: &mut Frame, app: &mut App) {
     draw_cli(frame, app, command);
 }
 
-/// The two toolbar lines, and where in the first the filter field (its `/`
-/// and text) starts and ends.
-fn toolbar_lines(app: &App) -> (Vec<Line<'static>>, usize, usize) {
+/// The two toolbar lines, where in the first the filter field (its `/`
+/// and text) starts and ends, and what of them takes a click.
+fn toolbar_lines(app: &App) -> (Vec<Line<'static>>, usize, usize, Vec<Part>) {
+    let key = |c: char| plain(KeyCode::Char(c));
+    let mut parts = Vec::new();
     let shown = app.shown_cards().len();
     let all = app.cards.len();
     let count = if shown == all {
@@ -264,7 +371,10 @@ fn toolbar_lines(app: &App) -> (Vec<Line<'static>>, usize, usize) {
             Style::new().fg(Color::Cyan),
         ));
     }
-    first.push(Span::styled(format!("  sort: {}", app.sort.label()), dim()));
+    let sort = format!("sort: {}", app.sort.label());
+    first.push(Span::raw("  "));
+    parts.push(Part::key(0, width_of(&first), cols(&sort), key('s')));
+    first.push(Span::styled(sort, dim()));
     let filtering = app.gui.mode == Mode::Filter;
     let mut filter_start = 0;
     if filtering || !app.filter.is_empty() {
@@ -277,28 +387,56 @@ fn toolbar_lines(app: &App) -> (Vec<Line<'static>>, usize, usize) {
         filter_start = Line::from(first.clone()).width();
         first.push(Span::raw("/"));
         first.push(Span::styled(app.filter.clone(), style));
+        // A click on the field goes into it.
+        let width = width_of(&first).saturating_sub(filter_start);
+        parts.push(Part::key(0, filter_start, width, key('/')));
     }
     let filter_end = Line::from(first.clone()).width();
     if !app.filter.is_empty() {
         // A click on it clears the filter.
         first.push(Span::styled(" x", dim()));
     } else if !filtering {
-        first.push(Span::styled("   ? keys  q quit", dim()));
+        first.push(Span::raw(" "));
+        for (hint, c) in [("/ filter", '/'), ("? keys", '?'), ("q quit", 'q')] {
+            first.push(Span::raw("  "));
+            parts.push(Part::key(0, width_of(&first), cols(hint), key(c)));
+            first.push(Span::styled(hint, dim()));
+        }
     }
-    let mut second = vec![Span::styled("mark a d b p  filter ", dim())];
-    for (key, by) in [
+    let mut second = vec![Span::styled("mark", dim())];
+    for c in ['a', 'd', 'b', 'p'] {
+        second.push(Span::raw(" "));
+        let from = width_of(&second);
+        parts.push(Part::key(1, from, 1, key(c)));
+        // A right click marks the other rows, as Alt with the key.
+        parts.push(Part {
+            button: MouseButton::Right,
+            ..Part::key(
+                1,
+                from,
+                1,
+                KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT),
+            )
+        });
+        second.push(Span::styled(c.to_string(), dim()));
+    }
+    second.push(Span::styled("  filter ", dim()));
+    for (c, by) in [
         ('A', MarkBy::All),
         ('D', MarkBy::Dirty),
         ('B', MarkBy::Behind),
         ('P', MarkBy::Ahead),
     ] {
-        second.push(filter_button(app, key, by));
+        let button = filter_button(app, c, by);
+        parts.push(Part::key(1, width_of(&second), button.width(), key(c)));
+        second.push(button);
         second.push(Span::raw(" "));
     }
     (
         vec![Line::from(first), Line::from(second)],
         filter_start,
         filter_end,
+        parts,
     )
 }
 
@@ -462,10 +600,26 @@ fn draw_table(frame: &mut Frame, app: &mut App, area: Rect) {
         Constraint::Length(13),
         Constraint::Length(7),
     ];
+    // What a click on a heading sorts by; nothing sorts by the last command.
+    let mut sorts = vec![
+        Some(SortKey::Name),
+        Some(SortKey::Branch),
+        Some(SortKey::Tag),
+        Some(SortKey::DirtyFirst),
+        Some(SortKey::BehindFirst),
+        None,
+    ];
     if kawaii {
         names.insert(0, "");
         widths.insert(0, Constraint::Length(KAWAII_WIDTH));
+        sorts.insert(0, None);
     }
+    // The columns as the table lays them out.
+    let heading = Rect { height: 1, ..area }.intersection(area);
+    let columns = Layout::horizontal(widths.clone())
+        .flex(Flex::Start)
+        .spacing(1)
+        .split(heading);
     let header = Row::new(names).style(dim());
     let table = Table::new(rows, widths)
         .header(header)
@@ -478,6 +632,17 @@ fn draw_table(frame: &mut Frame, app: &mut App, area: Rect) {
         frame.render_widget(empty, area);
     } else {
         frame.render_stateful_widget(table, area, &mut state);
+        for (column, sort) in columns.iter().zip(sorts) {
+            if let Some(sort) = sort
+                && !column.is_empty()
+            {
+                app.gui.spots.push(Spot {
+                    area: *column,
+                    button: MouseButton::Left,
+                    action: Action::Sort(sort),
+                });
+            }
+        }
     }
     app.gui.offset = state.offset();
     app.gui.table = area;
@@ -492,8 +657,10 @@ fn draw_table(frame: &mut Frame, app: &mut App, area: Rect) {
         .collect();
 }
 
-/// The full card of a repository, as lines.
-pub fn detail_lines(app: &App, card: &Card) -> Vec<Line<'static>> {
+/// The full card of a repository, as lines, and what of them takes a
+/// click.
+pub fn detail_lines(app: &App, card: &Card) -> (Vec<Line<'static>>, Vec<Part>) {
+    let mut parts = Vec::new();
     let mut first = vec![
         Span::styled(title(&card.path), Style::new().add_modifier(Modifier::BOLD)),
         Span::styled(format!("  {}", card.path.display()), dim()),
@@ -501,29 +668,40 @@ pub fn detail_lines(app: &App, card: &Card) -> Vec<Line<'static>> {
     for index in crate::domain::favorites::favorites_of(&app.config.favorites, &card.path) {
         if let Some(favorite) = app.config.favorites.get(index) {
             first.push(Span::raw(" "));
-            first.push(super::favorites::chip(
-                favorite,
-                app.active_favorite == Some(index),
+            let chip = super::favorites::chip(favorite, app.active_favorite == Some(index));
+            // As a click on it in the line of favorites.
+            parts.push(Part::act(
+                0,
+                width_of(&first),
+                chip.width(),
+                MouseButton::Left,
+                Action::ToggleFavorite(index),
             ));
+            first.push(chip);
         }
     }
     // The card buttons with their keys.
-    for (key, button) in (1..=9).zip(&app.config.buttons) {
-        first.push(Span::styled(
-            format!("  {key}"),
-            Style::new().fg(Color::Cyan),
+    for (key, button) in ('1'..='9').zip(&app.config.buttons) {
+        first.push(Span::raw("  "));
+        let label = format!(" {}", button.label);
+        parts.push(Part::key(
+            0,
+            width_of(&first),
+            cols(&label).saturating_add(1),
+            plain(KeyCode::Char(key)),
         ));
-        first.push(Span::raw(format!(" {}", button.label)));
+        first.push(Span::styled(key.to_string(), Style::new().fg(Color::Cyan)));
+        first.push(Span::raw(label));
     }
     let mut lines = vec![Line::from(first)];
     let snap = match &card.probe {
         None => {
             lines.push(Line::styled("loading", dim()));
-            return lines;
+            return (lines, parts);
         }
         Some(Err(e)) => {
             lines.push(Line::styled(e.to_string(), bad()));
-            return lines;
+            return (lines, parts);
         }
         Some(Ok(snap)) => snap,
     };
@@ -554,24 +732,54 @@ pub fn detail_lines(app: &App, card: &Card) -> Vec<Line<'static>> {
         status.push(Span::styled(format!("   last command: {last}"), style));
     }
     lines.push(Line::from(status));
+    // What the row's menu does with the remote and the chips: a click
+    // copies the URL or the link, a right click lists the remotes to track.
+    let line = u16::try_from(lines.len()).unwrap_or(u16::MAX);
     let mut remote = vec![label("remote")];
+    let from = width_of(&remote);
     match snap.remote() {
-        Some(r) => remote.push(Span::raw(short_url(&r.url))),
+        Some(r) => {
+            let url = short_url(&r.url);
+            parts.push(Part::act(
+                line,
+                from,
+                cols(&url),
+                MouseButton::Left,
+                Action::Copy(r.url.clone()),
+            ));
+            remote.push(Span::raw(url));
+        }
         None if snap.remotes.is_empty() => remote.push(Span::styled("no remote", dim())),
         None => remote.push(Span::styled("no remote for this branch", dim())),
     }
     if let Some(push) = snap.push_remote() {
         remote.push(Span::styled(format!("  push: {}", push.name), warn()));
     }
+    parts.push(Part::act(
+        line,
+        from,
+        width_of(&remote).saturating_sub(from),
+        MouseButton::Right,
+        Action::Remotes(card.path.clone()),
+    ));
     for chip in &card.chips {
         remote.push(Span::raw("  "));
+        if let Some(url) = &chip.url {
+            parts.push(Part::act(
+                line,
+                width_of(&remote),
+                cols(&chip.text),
+                MouseButton::Left,
+                Action::Copy(url.clone()),
+            ));
+        }
         remote.push(Span::styled(chip.text.clone(), light_style(chip.light)));
     }
     lines.push(Line::from(remote));
     if let Some(error) = &card.fetch_error {
         lines.push(Line::styled(error.card_text(), bad()));
     }
-    lines
+    (lines, parts)
 }
 
 /// The color of a PR or CI chip's light.
@@ -585,14 +793,16 @@ fn light_style(light: crate::domain::services::Light) -> Style {
     }
 }
 
-fn draw_detail(frame: &mut Frame, app: &App, area: Rect) {
+fn draw_detail(frame: &mut Frame, app: &mut App, area: Rect) {
     let block = Block::new().borders(Borders::TOP).border_style(dim());
     let selected = selected_index(app).and_then(|i| app.shown_cards().into_iter().nth(i));
-    let lines = match selected {
+    let (lines, parts) = match selected {
         Some(card) => detail_lines(app, card),
-        None => Vec::new(),
+        None => (Vec::new(), Vec::new()),
     };
+    let inner = block.inner(area);
     frame.render_widget(Paragraph::new(lines).block(block), area);
+    record(&mut app.gui, inner, parts);
 }
 
 fn status_line(app: &App) -> Line<'static> {
@@ -916,11 +1126,28 @@ fn draw_confirm(frame: &mut Frame, app: &mut App) {
 
 fn draw_output(frame: &mut Frame, app: &mut App, area: Rect) {
     let focused = app.gui.mode == Mode::Output;
-    let hint = if focused {
-        " output  Tab: board  e/E: pager  C: clear "
+    // The title names the panel's keys; a click on one is that key.
+    let keys: &[(&str, KeyCode)] = if focused {
+        &[
+            ("Tab: board", KeyCode::Tab),
+            ("e/E: pager", KeyCode::Char('e')),
+            ("C: clear", KeyCode::Char('C')),
+        ]
     } else {
-        " output  Tab: focus  o: hide "
+        &[
+            ("Tab: focus", KeyCode::Tab),
+            ("o: hide", KeyCode::Char('o')),
+        ]
     };
+    let mut hint = " output".to_owned();
+    let mut parts = Vec::new();
+    for &(label, key) in keys {
+        hint.push_str("  ");
+        parts.push(Part::key(0, cols(&hint), cols(label), plain(key)));
+        hint.push_str(label);
+    }
+    hint.push(' ');
+    record(&mut app.gui, area, parts);
     let border = if focused {
         Style::new().fg(Color::Cyan)
     } else {

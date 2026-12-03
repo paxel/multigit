@@ -2590,3 +2590,333 @@ fn a_click_on_a_row_of_the_completion_list_accepts_it() {
     assert!(app.gui.cli.popup.is_none());
     assert_eq!(app.gui.mode, super::state::Mode::Command);
 }
+
+/// Click the right button on this cell.
+fn right_click(app: &mut App, column: u16, row: u16) {
+    keys::on_mouse(
+        app,
+        mouse_event(MouseEventKind::Down(MouseButton::Right), column, row),
+    );
+}
+
+/// Where the board drew what does this on a click of this button.
+fn spot_of(
+    app: &App,
+    button: MouseButton,
+    action: &super::actions::Action,
+) -> ratatui::layout::Rect {
+    app.gui
+        .spots
+        .iter()
+        .find(|spot| spot.button == button && spot.action == *action)
+        .map(|spot| spot.area)
+        .unwrap_or_else(|| panic!("nothing to click does {action:?}"))
+}
+
+/// What the screen shows in this area of one line.
+fn drawn_in(lines: &[String], area: ratatui::layout::Rect) -> String {
+    lines[usize::from(area.y)]
+        .chars()
+        .skip(usize::from(area.x))
+        .take(usize::from(area.width))
+        .collect()
+}
+
+/// The column where this line shows the text; the line is plain ASCII up
+/// to there.
+fn column_of(line: &str, text: &str) -> u16 {
+    let at = line
+        .find(text)
+        .unwrap_or_else(|| panic!("{text} is not in {line}"));
+    u16::try_from(at).unwrap()
+}
+
+#[test]
+fn the_toolbar_takes_clicks_on_what_names_a_key() {
+    use crate::app::MarkBy;
+    use crate::domain::board::SortKey;
+    let mut app = board_app();
+    app.cards[1].probe = Some(Ok(snapshot(
+        Counts {
+            untracked: 1,
+            ..Counts::default()
+        },
+        Upstream::None,
+        &["main"],
+    )));
+    click_label(&mut app, "sort: name");
+    assert!(matches!(app.gui.mode, super::state::Mode::Menu(_)));
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.sort, SortKey::Path);
+    // The mark keys; a right click marks the other rows.
+    click_label(&mut app, "d");
+    assert_eq!(app.marked_repos(), vec![PathBuf::from("/repos/beta")]);
+    let alt_key = |app: &App, c: char| {
+        let keys = vec![KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT)];
+        app.gui
+            .right_targets
+            .iter()
+            .find(|target| target.keys == keys)
+            .map(|target| target.area)
+            .unwrap_or_else(|| panic!("no right click on {c}"))
+    };
+    let lines = screen(&mut app, 100, 30);
+    let area = alt_key(&app, 'd');
+    assert_eq!(drawn_in(&lines, area), "d");
+    right_click(&mut app, area.x, area.y);
+    assert_eq!(
+        app.marked_repos(),
+        vec![PathBuf::from("/repos/alpha"), PathBuf::from("/repos/gamma")]
+    );
+    click_label(&mut app, "a");
+    assert_eq!(app.marked_repos().len(), 3);
+    let area = alt_key(&app, 'a');
+    right_click(&mut app, area.x, area.y);
+    assert!(app.marked_repos().is_empty());
+    // The filter buttons.
+    click_label(&mut app, "[D] dirty (1)");
+    assert_eq!(app.status_filter, Some(MarkBy::Dirty));
+    press(&mut app, KeyCode::Char('A'));
+    assert_eq!(app.status_filter, None);
+    // The filter field, empty and with text.
+    click_label(&mut app, "/ filter");
+    assert_eq!(app.gui.mode, super::state::Mode::Filter);
+    type_line(&mut app, "al");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.gui.mode, super::state::Mode::Board);
+    click_label(&mut app, "/al");
+    assert_eq!(app.gui.mode, super::state::Mode::Filter);
+    press(&mut app, KeyCode::Enter);
+    app.filter.clear();
+    // The key hints; a right click on them is nothing.
+    let lines = screen(&mut app, 100, 30);
+    right_click(&mut app, column_of(&lines[0], "q quit"), 0);
+    assert!(!app.gui.quit);
+    assert_eq!(app.gui.mode, super::state::Mode::Board);
+    click_label(&mut app, "? keys");
+    assert!(app.gui.help);
+    press(&mut app, KeyCode::Esc);
+    click_label(&mut app, "q quit");
+    assert!(app.gui.quit);
+}
+
+#[test]
+fn a_click_on_a_column_heading_sorts_by_that_column() {
+    use crate::domain::board::SortKey;
+    for kawaii in [false, true] {
+        let mut app = board_app();
+        if kawaii {
+            app.config.theme = crate::domain::config::Theme::Kawaii;
+        }
+        let lines = screen(&mut app, 110, 24);
+        let y = app.gui.table.y;
+        let header = &lines[usize::from(y)];
+        for (name, sort) in [
+            ("branch", SortKey::Branch),
+            ("tag", SortKey::Tag),
+            ("tree", SortKey::DirtyFirst),
+            ("sync", SortKey::BehindFirst),
+            ("repository", SortKey::Name),
+        ] {
+            click(&mut app, column_of(header, name), y);
+            assert_eq!(app.sort, sort, "{name}, kawaii: {kawaii}");
+        }
+        click(&mut app, column_of(header, "repository"), y);
+        assert_eq!(app.sort, SortKey::Name, "a second click changes nothing");
+        // Nothing sorts by the last command.
+        click(&mut app, column_of(header, "last"), y);
+        assert_eq!(app.sort, SortKey::Name);
+        assert_eq!(app.gui.mode, super::state::Mode::Board);
+        assert!(app.marked.is_empty());
+    }
+    // An empty board has no headings.
+    let mut app = app();
+    screen(&mut app, 100, 24);
+    assert!(app.gui.spots.is_empty());
+}
+
+#[test]
+fn the_detail_strip_takes_clicks_on_buttons_favorites_remote_and_chips() {
+    use super::actions::Action;
+    use crate::domain::services::{Light, ServiceChip};
+    let backend = Arc::new(FakeBackend::default());
+    let mut app = app_on_front::<Tui>(backend.clone(), Arc::new(FakeDesktop::default()), None);
+    app.cards
+        .push(card("alpha", Counts::default(), Upstream::None));
+    let mut snap = snapshot(Counts::default(), Upstream::None, &["main"]);
+    snap.remotes = vec![crate::domain::remote::Remote {
+        name: "origin".into(),
+        url: "git@github.com:o/r.git".into(),
+    }];
+    app.cards[0].probe = Some(Ok(snap));
+    app.cards[0].chips = vec![
+        ServiceChip {
+            text: "PR #12".into(),
+            light: Light::Green,
+            url: Some("https://github.com/o/r/pull/12".into()),
+            hint: String::new(),
+        },
+        ServiceChip {
+            text: "CI".into(),
+            light: Light::Grey,
+            url: None,
+            hint: String::new(),
+        },
+    ];
+    app.config
+        .favorites
+        .push(crate::domain::favorites::Favorite {
+            name: "web".to_owned(),
+            color: "blue".to_owned(),
+            emoji: None,
+            repos: vec![PathBuf::from("/repos/alpha")],
+        });
+    // The favorite's chip, as the one in the line of favorites.
+    let lines = screen(&mut app, 100, 30);
+    let chip = spot_of(&app, MouseButton::Left, &Action::ToggleFavorite(0));
+    assert!(drawn_in(&lines, chip).contains("web"));
+    click(&mut app, chip.x, chip.y);
+    assert_eq!(app.active_favorite, Some(0));
+    click(&mut app, chip.x, chip.y);
+    assert_eq!(app.active_favorite, None);
+    // The remote and the chip with a link copy, as in the row's menu.
+    let url = "git@github.com:o/r.git".to_owned();
+    let remote = spot_of(&app, MouseButton::Left, &Action::Copy(url.clone()));
+    assert_eq!(drawn_in(&lines, remote), "ssh github.com/o/r");
+    click(&mut app, remote.x, remote.y);
+    let link = "https://github.com/o/r/pull/12".to_owned();
+    let pr = spot_of(&app, MouseButton::Left, &Action::Copy(link.clone()));
+    assert_eq!(drawn_in(&lines, pr), "PR #12");
+    click(&mut app, pr.x + pr.width - 1, pr.y);
+    assert_eq!(app.gui.copies, vec![url, link]);
+    let copying = app
+        .gui
+        .spots
+        .iter()
+        .filter(|spot| matches!(spot.action, Action::Copy(_)))
+        .count();
+    assert_eq!(copying, 2, "a chip without a link takes no click");
+    // A right click on the remote lists the remotes to track.
+    right_click(&mut app, remote.x, remote.y);
+    assert!(matches!(app.gui.mode, super::state::Mode::Menu(_)));
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.gui.mode, super::state::Mode::Board);
+    // A card button runs on the row.
+    let first = app.config.buttons[0].clone();
+    click_label(&mut app, &format!("1 {}", first.label));
+    crate::app::tests::settle(&mut app, |_| backend.runs.lock().unwrap().len() == 1);
+    assert_eq!(
+        backend.runs.lock().unwrap()[0].0,
+        PathBuf::from("/repos/alpha")
+    );
+}
+
+/// A board that is about to apply a commit of alpha to the marked beta.
+fn applying() -> (App, Arc<FakeBackend>) {
+    let (mut app, backend) = repo_app();
+    app.cards
+        .push(card("beta", Counts::default(), Upstream::None));
+    open_view(&mut app);
+    press(&mut app, KeyCode::Enter);
+    settle_diff(&mut app);
+    press(&mut app, KeyCode::Char('a'));
+    assert!(app.apply.is_some());
+    app.marked.insert(PathBuf::from("/repos/beta"));
+    (app, backend)
+}
+
+#[test]
+fn the_apply_bar_applies_and_cancels_on_a_click() {
+    let (mut app, backend) = applying();
+    click_label(&mut app, "Esc cancels");
+    assert!(app.apply.is_none());
+    assert!(backend.runs.lock().unwrap().is_empty());
+    let (mut app, backend) = applying();
+    click_label(&mut app, "Ctrl+S applies");
+    assert!(app.apply.is_none());
+    crate::app::tests::settle(&mut app, |_| !backend.runs.lock().unwrap().is_empty());
+    let (dir, args) = backend.runs.lock().unwrap()[0].clone();
+    assert_eq!(dir, PathBuf::from("/repos/beta"));
+    assert_eq!(args[0], "apply");
+}
+
+#[test]
+fn the_output_title_takes_clicks_and_a_click_on_the_board_takes_the_keys_back() {
+    use super::state::Mode;
+    let (mut app, desktop) = ran_status();
+    let alpha = PathBuf::from("/repos/alpha");
+    // A click on a row gives the keys back to the board and marks.
+    click_label(&mut app, "Tab: focus");
+    assert_eq!(app.gui.mode, Mode::Output);
+    screen(&mut app, 100, 30);
+    let (y, _) = app.gui.rows_at[0].clone();
+    click(&mut app, 1, y);
+    assert_eq!(app.gui.mode, Mode::Board);
+    assert!(!app.marked.contains(&alpha), "the click unmarked the row");
+    // So does a click on what names a key, which then acts.
+    click_label(&mut app, "Tab: focus");
+    click_label(&mut app, "? keys");
+    assert_eq!(app.gui.mode, Mode::Board);
+    assert!(app.gui.help);
+    press(&mut app, KeyCode::Esc);
+    // The wheel and a click in the panel leave the keys where they are.
+    click_label(&mut app, "Tab: focus");
+    keys::on_mouse(&mut app, mouse_event(MouseEventKind::ScrollDown, 1, y));
+    assert_eq!(app.gui.mode, Mode::Output);
+    let panel = app.gui.output_area;
+    click(&mut app, panel.x, panel.y);
+    assert_eq!(app.gui.mode, Mode::Output);
+    click_label(&mut app, "e/E: pager");
+    assert_eq!(desktop.files.lock().unwrap().len(), 1);
+    assert_eq!(app.gui.mode, Mode::Output);
+    click_label(&mut app, "Tab: board");
+    assert_eq!(app.gui.mode, Mode::Board);
+    // Hide, and clear from the focused panel.
+    click_label(&mut app, "o: hide");
+    assert!(app.config.output_hidden);
+    press(&mut app, KeyCode::Char('o'));
+    click_label(&mut app, "Tab: focus");
+    click_label(&mut app, "C: clear");
+    assert!(app.log.is_empty());
+    assert_eq!(app.gui.mode, Mode::Output, "the key went to the panel");
+}
+
+#[test]
+fn the_board_takes_no_click_while_the_filter_or_the_command_line_has_the_keys() {
+    use crate::domain::board::SortKey;
+    let mut app = board_app();
+    app.cards[1].probe = Some(Ok(snapshot(
+        Counts {
+            untracked: 1,
+            ..Counts::default()
+        },
+        Upstream::None,
+        &["main"],
+    )));
+    press(&mut app, KeyCode::Char('/'));
+    let lines = screen(&mut app, 100, 30);
+    assert!(app.gui.spots.is_empty());
+    assert!(app.gui.right_targets.is_empty());
+    assert_eq!(app.gui.targets.len(), 1, "only the field's own key");
+    let header = app.gui.table.y;
+    let dirty = column_of(&lines[1], "[D]");
+    let branch = column_of(&lines[usize::from(header)], "branch");
+    click(&mut app, dirty, 1);
+    click(&mut app, branch, header);
+    assert!(app.filter.is_empty(), "nothing was typed");
+    assert_eq!(app.status_filter, None);
+    assert_eq!(app.sort, SortKey::Name);
+    assert_eq!(app.gui.mode, super::state::Mode::Filter);
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Char(':'));
+    screen(&mut app, 100, 30);
+    assert!(app.gui.spots.is_empty());
+    assert!(app.gui.right_targets.is_empty());
+    click(&mut app, dirty, 1);
+    click(&mut app, branch, header);
+    assert!(app.gui.cli.input.text.is_empty(), "nothing was typed");
+    assert_eq!(app.status_filter, None);
+    assert_eq!(app.sort, SortKey::Name);
+    assert_eq!(app.gui.mode, super::state::Mode::Command);
+}

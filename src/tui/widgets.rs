@@ -3,7 +3,7 @@
 
 use super::actions::Action;
 use ratatui::Frame;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton};
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
@@ -14,6 +14,15 @@ use ratatui::text::Span;
 pub struct Target {
     pub area: Rect,
     pub keys: Vec<KeyEvent>,
+}
+
+/// Something drawn whose click is no key: the button it takes, and what the
+/// click does.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Spot {
+    pub area: Rect,
+    pub button: MouseButton,
+    pub action: Action,
 }
 
 /// The key without modifiers.

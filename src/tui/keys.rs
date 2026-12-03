@@ -299,6 +299,24 @@ pub fn on_mouse(app: &mut App, mouse: MouseEvent) {
         super::repo::mouse(app, mouse.column, mouse.row, kind);
         return;
     }
+    if let MouseEventKind::Down(button) = mouse.kind {
+        // The panel with its title line.
+        let lines = app.gui.output_area;
+        let panel = ratatui::layout::Rect {
+            y: lines.y.saturating_sub(1),
+            height: lines.height.saturating_add(1),
+            ..lines
+        };
+        let on_panel = !app.config.output_hidden && contains(panel, mouse.column, mouse.row);
+        if app.gui.mode == Mode::Output && !on_panel {
+            // A click on the board takes the keys back from the panel
+            // first, as Tab does, and then acts.
+            on_key(app, plain(KeyCode::Tab));
+        }
+        if board_click(app, button, mouse.column, mouse.row) {
+            return;
+        }
+    }
     if !app.config.output_hidden && contains(app.gui.output_area, mouse.column, mouse.row) {
         output_mouse(app, mouse);
         return;
@@ -366,6 +384,36 @@ pub fn on_mouse(app: &mut App, mouse: MouseEvent) {
             }
         }
         _ => {}
+    }
+}
+
+/// A click on what the board drew to be clicked: the keys it stands for,
+/// or what no key does. `false` when nothing to click lies there.
+fn board_click(app: &mut App, button: MouseButton, column: u16, row: u16) -> bool {
+    let keys = match button {
+        MouseButton::Left => target_at(&app.gui.targets, column, row),
+        MouseButton::Right => target_at(&app.gui.right_targets, column, row),
+        MouseButton::Middle => None,
+    };
+    if let Some(keys) = keys {
+        for key in keys {
+            on_key(app, key);
+        }
+        return true;
+    }
+    let action = app
+        .gui
+        .spots
+        .iter()
+        .rev()
+        .find(|spot| spot.button == button && spot.area.contains((column, row).into()))
+        .map(|spot| spot.action.clone());
+    match action {
+        Some(action) => {
+            perform(app, action);
+            true
+        }
+        None => false,
     }
 }
 

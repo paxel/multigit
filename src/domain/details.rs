@@ -159,6 +159,8 @@ pub struct LogEntry {
     pub merge: bool,
     /// It has no parent: the first commit of the repository.
     pub root: bool,
+    /// Its first parent.
+    pub parent: Option<String>,
 }
 
 /// How long ago `time` was at `now`, in a few characters: "now", "12m",
@@ -648,12 +650,14 @@ pub fn parse_log(output: &str) -> Vec<LogEntry> {
                 subject: String::new(),
                 merge: false,
                 root: false,
+                parent: None,
             };
             // The subject may have tabs of its own: the parents are what
             // follows the last one.
             let rest = fields.next().unwrap_or_default();
             let (subject, parents) = rest.rsplit_once('\t').unwrap_or((rest, ""));
             subject.clone_into(&mut entry.subject);
+            entry.parent = parents.split_whitespace().next().map(str::to_owned);
             let parents = parents.split_whitespace().count();
             entry.merge = parents > 1;
             entry.root = parents == 0;
@@ -943,6 +947,13 @@ mod tests {
         // No parent makes the first commit of the repository.
         assert!(!commits[0].root && !commits[1].root);
         assert!(parse_log("aaaa\taa\tAda\t1\tthen\t\tfirst\t\n")[0].root);
+        // The first parent is kept.
+        assert_eq!(commits[0].parent.as_deref(), Some("0000"));
+        assert_eq!(commits[1].parent.as_deref(), Some("aaaa"));
+        assert_eq!(
+            parse_log("aaaa\taa\tAda\t1\tthen\t\tfirst\t\n")[0].parent,
+            None
+        );
         // Of the names on a commit only the tags are kept.
         assert!(commits[0].tags.is_empty());
         assert_eq!(commits[1].tags, ["v1", "v0.9"]);

@@ -170,6 +170,21 @@ neither, and the first commit of the repository is reworded but not dropped.
 They are offered while a branch is checked out and no rebase or merge is in
 progress; git's output is in the output panel.
 
+**Fixup into parent…** in the same menu puts the changes of the commit into
+the commit below it, so the two become one. Before it runs, a question asks
+which message the melded commit keeps, with both subjects shown: **Keep**
+and the parent's subject, **Keep** and the subject of this commit, or
+**Both, edit…**, which opens the commit box, headed **Meld** and the two
+short hashes, with the parent's message, a blank line and this commit's;
+committing melds with what the box holds. The parent's message is first.
+The melded commit keeps the parent's author and date. The
+commits that follow are rebased as after a drop, uncommitted changes put
+aside and brought back. When the parent is already on the upstream branch,
+the question and the box say that this needs a force push. It is not
+offered on a merge commit, on a commit whose parent is a merge, on the
+first commit of the repository, or while the parent is not read into the
+list yet; otherwise when Reword and Drop are.
+
 While the repository is in a rebase, merge, revert, cherry-pick or `git am`
 that stopped on a conflict, whoever started it, the heading of the view says
 so (`rebase stopped`) and offers **Continue**, **Skip** (not for a merge)
@@ -456,6 +471,10 @@ merge commit.
 `W` on a commit of the Commits tab rewords it in the commit box and `D`
 drops it after asking, as in the window; not on a merge commit, and `D` not
 on the first commit of the repository.
+`F` on a commit of the Commits tab melds it into its parent: a menu asks
+which message is kept, as in the window, the parent's first, so Enter twice
+is a plain fixup; not on a merge commit or on top of one, and not on the
+first commit of the repository.
 While a rebase, merge, revert, cherry-pick or `git am` is stopped, the line
 on top says so and `C` continues it, `S` skips the commit (not in a merge)
 and `X` aborts it after asking; `d` and the right click on a file in
@@ -482,8 +501,8 @@ commit (one on `(p goes there)` lists the parents), and a click on the hash, the
 branch or tag name copies it. A right click on a row of Commits or Reflog
 offers **Apply to repositories…**, **Copy…** and **Go to parent…**, as `a`,
 `c` and `p` do, and on the newest commit of Commits **Amend…**, as `A`
-does, and on a commit of Commits that is no merge **Revert**, **Reword…**
-and **Drop…**, as `V`, `W` and `D` do;
+does, and on a commit of Commits that is no merge **Revert**, **Reword…**,
+**Drop…** and **Fixup into parent…**, as `V`, `W`, `D` and `F` do;
 the menu of a Graph row has **Apply to repositories…** too, and all
 three have **Reset to here…**, as `R` does.
 The wheel scrolls the list or the right side, whichever lies under the

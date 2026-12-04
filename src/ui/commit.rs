@@ -2,8 +2,12 @@
 //! the subject.
 
 use crate::domain::commit_message::{sends, subject_parts};
+use crate::domain::rewrite::MeldKeep;
 use crate::ui::app::App;
 use egui::{Key, Modifiers, Ui};
+
+/// What stands over the three messages a meld can keep.
+pub const MELD_HEADING: &str = "Fixup into parent, keep";
 
 /// What the hint in the box says.
 pub const SEND_HINT: &str = "Ctrl+Enter commits";
@@ -113,6 +117,37 @@ impl App {
             self.send_commit();
         } else if cancel {
             self.cancel_commit();
+        }
+    }
+
+    /// The question which message a meld keeps, when it is open: the
+    /// warning when the parent is on the upstream branch, and the three
+    /// entries.
+    pub(super) fn meld_window(&mut self, ui: &Ui) {
+        let Some(ask) = &self.meld else {
+            return;
+        };
+        let (mut picked, mut cancel) = (None, false);
+        egui::Modal::new(egui::Id::unique("meld-question")).show(ui.ctx(), |ui| {
+            ui.set_width(420.0);
+            ui.heading(ask.title());
+            if let Some(warning) = &ask.warning {
+                ui.colored_label(ui.visuals().warn_fg_color, warning);
+            }
+            ui.weak(MELD_HEADING);
+            for (keep, label) in MeldKeep::ALL.into_iter().zip(ask.labels()) {
+                if ui.button(label).clicked() {
+                    picked = Some(keep);
+                }
+            }
+            ui.separator();
+            cancel |= ui.button("Cancel").clicked();
+            cancel |= ui.input(|i| i.key_pressed(Key::Escape));
+        });
+        if let Some(keep) = picked {
+            self.meld_with(keep);
+        } else if cancel {
+            self.cancel_meld();
         }
     }
 

@@ -19,6 +19,8 @@ pub enum Job {
         source: std::path::PathBuf,
         hash: String,
     },
+    /// Commit `hash` melded into its parent, with the message in `file`.
+    Meld { hash: String, file: String },
 }
 
 /// The text after a leading `!`, trimmed; `None` for a git line.

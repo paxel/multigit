@@ -8,10 +8,10 @@ use super::board::{Part, cols, record, width_of};
 use super::commits::PaneRow;
 use super::state::Mode;
 use super::widgets::{Item, Menu, plain};
-use crate::app::{RepoView, TextOf};
+use crate::app::{MeldAsk, RepoView, TextOf};
 use crate::domain::details::{ChangeKind, DiffTarget, LineKind, RepoTab, file_lines, file_rows};
 use crate::domain::naming::title;
-use crate::domain::rewrite::{ResetMode, RewriteAct};
+use crate::domain::rewrite::{MeldKeep, ResetMode, RewriteAct};
 use crate::domain::staging::{FileAct, FileState, StashAct};
 use crate::domain::status::RepoState;
 use crate::domain::stopped::{Side, StopAct, stop_acts, stopped_text};
@@ -276,6 +276,67 @@ fn rewrite_commit(app: &App, row: &ViewRow, act: RewriteAct) -> Option<String> {
     app.can_rewrite_commit(act, hash).then(|| hash.clone())
 }
 
+/// The commit of a Commits row, when it can be melded into its parent.
+fn meld_commit(app: &App, row: &ViewRow) -> Option<String> {
+    let Pick::Select(DiffTarget::Commit(hash)) = &row.pick else {
+        return None;
+    };
+    app.can_meld(hash).then(|| hash.clone())
+}
+
+/// The question which message a meld keeps, as a menu: the warning when
+/// there is one, greyed, then the three entries.
+pub fn meld_menu(ask: &MeldAsk) -> Menu {
+    let mut items: Vec<Item> = ask.warning.iter().map(Item::disabled).collect();
+    let offset = items.len();
+    items.extend(
+        ask.labels()
+            .into_iter()
+            .map(|label| Item::new(label, Action::Nothing)),
+    );
+    let mut menu = Menu::new(ask.title(), items);
+    menu.selected = offset + ask.selected;
+    menu
+}
+
+/// A key in the question of a meld: up and down, Enter picks, Esc closes.
+pub fn meld_key(app: &mut App, key: KeyEvent) {
+    let Some(ask) = &mut app.meld else {
+        return;
+    };
+    let last = MeldKeep::ALL.len().saturating_sub(1);
+    match key.code {
+        KeyCode::Char('j') | KeyCode::Down => ask.selected = (ask.selected + 1).min(last),
+        KeyCode::Char('k') | KeyCode::Up => ask.selected = ask.selected.saturating_sub(1),
+        KeyCode::Enter => {
+            if let Some(keep) = MeldKeep::ALL.get(ask.selected).copied() {
+                app.meld_with(keep);
+            }
+        }
+        KeyCode::Esc => app.cancel_meld(),
+        _ => {}
+    }
+}
+
+/// A click while the question of a meld is open: on an entry it picks it,
+/// beside the menu it closes it.
+pub fn meld_click(app: &mut App, row: u16) {
+    let Some(ask) = &app.meld else {
+        return;
+    };
+    let offset = usize::from(ask.warning.is_some());
+    let hit = app.gui.menu_rows.iter().find(|(y, _)| *y == row);
+    match hit {
+        Some(&(_, index)) => {
+            let keep = index.checked_sub(offset).and_then(|i| MeldKeep::ALL.get(i));
+            if let Some(keep) = keep.copied() {
+                app.meld_with(keep);
+            }
+        }
+        None => app.cancel_meld(),
+    }
+}
+
 /// What the menu of a commit offers besides what every commit has.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Offered {
@@ -283,17 +344,19 @@ struct Offered {
     revert: bool,
     reword: bool,
     drop: bool,
+    meld: bool,
     reset: bool,
 }
 
 /// The menu of a Commits or Reflog row: what `a`, `c` and `p` do there,
-/// and of what is offered what `A`, `V`, `W`, `D` and `R` do.
+/// and of what is offered what `A`, `V`, `W`, `D`, `F` and `R` do.
 fn commit_menu(hash: &str, offered: Offered) -> Menu {
     let Offered {
         amend,
         revert,
         reword,
         drop,
+        meld,
         reset,
     } = offered;
     let short: String = hash.chars().take(10).collect();
@@ -313,6 +376,12 @@ fn commit_menu(hash: &str, offered: Offered) -> Menu {
     }
     if drop {
         items.push(Item::new("Drop\u{2026}", Action::Key(KeyCode::Char('D'))));
+    }
+    if meld {
+        items.push(Item::new(
+            "Fixup into parent\u{2026}",
+            Action::Key(KeyCode::Char('F')),
+        ));
     }
     if reset {
         items.push(reset_item());
@@ -656,6 +725,13 @@ fn list_key(app: &mut App, key: KeyEvent) {
                 app.start_rewrite(RewriteAct::Drop, &hash);
             }
         }
+        KeyCode::Char('F') => {
+            if let Some(hash) = all.get(at).and_then(|row| meld_commit(app, row)) {
+                // The commit box of "Both, edit…" starts at its end.
+                app.gui.commit_cursor = usize::MAX;
+                app.start_meld(&hash);
+            }
+        }
         // Nothing happens while no operation is stopped.
         KeyCode::Char('C') => app.stop_act(StopAct::Continue),
         KeyCode::Char('S') => app.stop_act(StopAct::Skip),
@@ -738,6 +814,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     // Under a menu or a box the view takes no click.
     let live = app.gui.mode == Mode::Board
         && app.confirm.is_none()
+        && app.meld.is_none()
         && app.commit_dialog.is_none()
         && !app.gui.help;
     let focused = app.gui.pane_focus;
@@ -1003,6 +1080,7 @@ pub fn mouse(app: &mut App, column: u16, row: u16, kind: MouseAt) {
                     revert: revert_commit(app, entry).is_some(),
                     reword: rewrite_commit(app, entry, RewriteAct::Reword).is_some(),
                     drop: rewrite_commit(app, entry, RewriteAct::Drop).is_some(),
+                    meld: meld_commit(app, entry).is_some(),
                     reset: reset_commit(app, entry).is_some(),
                 };
                 app.gui.mode = Mode::Menu(commit_menu(&hash, offered));

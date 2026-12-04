@@ -55,6 +55,10 @@ pub fn on_key(app: &mut App, key: KeyEvent) {
         }
         return;
     }
+    if app.meld.is_some() {
+        super::repo::meld_key(app, key);
+        return;
+    }
     if app.commit_dialog.is_some() {
         super::commit::key(app, key);
         return;
@@ -260,6 +264,12 @@ pub fn on_mouse(app: &mut App, mouse: MouseEvent) {
     // In the order of `on_key`: what has the keys takes the mouse.
     if app.gui.help || app.confirm.is_some() || app.commit_dialog.is_some() {
         dialog_mouse(app, mouse);
+        return;
+    }
+    if app.meld.is_some() {
+        if let MouseEventKind::Down(_) = mouse.kind {
+            super::repo::meld_click(app, mouse.row);
+        }
         return;
     }
     if let Mode::Menu(menu) = &mut app.gui.mode {

@@ -7,6 +7,7 @@ pub mod desktop;
 pub mod details;
 pub mod git;
 pub mod launcher;
+pub mod meld;
 pub mod probe;
 pub mod scan;
 pub mod services;

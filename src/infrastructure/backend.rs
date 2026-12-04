@@ -5,7 +5,7 @@ use crate::domain::details::{Details, DiffTarget, LOG_PAGE, LogEntry};
 use crate::domain::graph::GraphData;
 use crate::domain::output::ProcessOutput;
 use crate::domain::repo::{ProbeError, Snapshot};
-use crate::domain::rewrite::on_upstream_args;
+use crate::domain::rewrite::{MeldFacts, on_upstream_args};
 use crate::domain::services::{ChipQuery, ServiceChip};
 use crate::infrastructure::details;
 use crate::infrastructure::git::GitRunner;
@@ -151,6 +151,14 @@ impl Backend for GitBackend {
 
     fn chips(&self, query: &ChipQuery) -> Vec<ServiceChip> {
         self.chips.read(query)
+    }
+
+    fn meld(&self, dir: &Path, hash: &str, file: &str) -> io::Result<ProcessOutput> {
+        crate::infrastructure::meld::meld(&self.runner, dir, hash, file)
+    }
+
+    fn meld_facts(&self, dir: &Path, hash: &str, parent: &str) -> Option<MeldFacts> {
+        crate::infrastructure::meld::meld_facts(&self.runner, dir, hash, parent)
     }
 
     /// A branch without an upstream makes git fail: the commit is on none.

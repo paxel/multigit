@@ -27,8 +27,9 @@ use crate::domain::output::{OutputLog, ProcessOutput, SectionState};
 use crate::domain::remote::host_and_path;
 use crate::domain::repo::{FetchError, ProbeError, Snapshot};
 use crate::domain::rewrite::{
-    ResetMode, RewriteAct, can_rewrite, commit_args, drop_args, drop_question, hard_reset_question,
-    on_upstream, revert_args, reword_note, reword_steps, reword_title, upstream_warning,
+    MELDING, MeldFacts, MeldKeep, ResetMode, RewriteAct, can_rewrite, commit_args, drop_args,
+    drop_question, hard_reset_question, meld_both, meld_line, meld_parent, meld_title, on_upstream,
+    revert_args, reword_note, reword_steps, reword_title, upstream_warning,
 };
 use crate::domain::services::{ChipQuery, ServiceChip};
 use crate::domain::songs::{STYLES, styles_on};
@@ -147,6 +148,9 @@ pub struct CommitDialog {
     pub amend: bool,
     /// The commit with this hash gets the message; nothing is committed.
     pub reword: Option<String>,
+    /// The first commit is melded into the second, its parent, and the
+    /// melded commit gets the message; nothing else is committed.
+    pub meld: Option<(String, String)>,
     /// What is said over the box: the commit is already on the upstream
     /// branch.
     pub warning: Option<String>,
@@ -159,11 +163,45 @@ pub struct CommitDialog {
 impl CommitDialog {
     /// What stands over the box.
     pub fn title(&self) -> String {
+        if let Some((hash, parent)) = &self.meld {
+            return meld_title(hash, parent);
+        }
         match &self.reword {
             Some(hash) => reword_title(hash),
             None if self.amend => "Amend the last commit".to_owned(),
             None => "Commit".to_owned(),
         }
+    }
+}
+
+/// The question which message the commit keeps that a commit and its
+/// parent are melded into.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MeldAsk {
+    /// The full hash of the commit, and of its parent.
+    pub hash: String,
+    pub parent: String,
+    /// The subject of the commit, and of its parent.
+    pub subject: String,
+    pub parent_subject: String,
+    /// The whole message of the commit, and of its parent.
+    pub message: String,
+    pub parent_message: String,
+    /// What is said when the parent is already on the upstream branch.
+    pub warning: Option<String>,
+    /// The entry the keys are on, counted in [`MeldKeep::ALL`].
+    pub selected: usize,
+}
+
+impl MeldAsk {
+    /// What stands over the question.
+    pub fn title(&self) -> String {
+        meld_title(&self.hash, &self.parent)
+    }
+
+    /// The entries, in their order.
+    pub fn labels(&self) -> [String; 3] {
+        MeldKeep::ALL.map(|keep| keep.label(&self.parent_subject, &self.subject))
     }
 }
 
@@ -257,6 +295,9 @@ pub struct RepoView {
     pub amend_wanted: bool,
     /// The commit that waits to be reworded or dropped.
     pub rewrite_wanted: Option<RewriteWanted>,
+    /// The commit that waits to be melded into its parent, by its hash,
+    /// until git said what the question about the message needs.
+    pub meld_wanted: Option<String>,
 }
 
 impl RepoView {
@@ -540,6 +581,8 @@ pub struct App<G = ()> {
     view_runs: HashMap<u64, AfterRun>,
     /// The open commit dialog of the repository view.
     pub commit_dialog: Option<CommitDialog>,
+    /// The open question which message a meld keeps.
+    pub meld: Option<MeldAsk>,
     /// The window's question for the message of a stash.
     pub stash_prompt: Option<StashPrompt>,
     /// The board picks the repositories a commit goes to.
@@ -627,6 +670,7 @@ impl<G: Default> App<G> {
             confirm: None,
             view_runs: HashMap::new(),
             commit_dialog: None,
+            meld: None,
             stash_prompt: None,
             apply: None,
             settings_open: false,
@@ -964,12 +1008,14 @@ impl<G: Default> App<G> {
             diff: None,
             amend_wanted: false,
             rewrite_wanted: None,
+            meld_wanted: None,
         });
         self.engine.load_details(repo.to_path_buf(), 0);
     }
 
     pub fn close_repo_view(&mut self) {
         self.repo_view = None;
+        self.meld = None;
     }
 
     /// Read the lists of the open view again.
@@ -1911,9 +1957,29 @@ impl<G: Default> App<G> {
             return;
         }
         let (amend, reword) = (dialog.amend, dialog.reword.clone());
+        let meld = dialog.meld.clone();
         let mut message = finish(&dialog.text);
         if message.is_empty() {
             self.set_commit_error("Write a message first.");
+            return;
+        }
+        if let Some((hash, parent)) = meld {
+            // A try that left a rebase stopped is not sent again.
+            let run = if self.meld_into(&hash).is_some_and(|p| p.hash == parent) {
+                self.run_meld(&hash, &message)
+            } else {
+                Err("These commits cannot be melded now.".to_owned())
+            };
+            match run {
+                Ok(run) => {
+                    self.view_runs.insert(run, AfterRun::Commit);
+                    if let Some(dialog) = &mut self.commit_dialog {
+                        dialog.running = Some(run);
+                        dialog.error = None;
+                    }
+                }
+                Err(error) => self.set_commit_error(&error),
+            }
             return;
         }
         // Where the reworded commit is: (the newest, the first). A try
@@ -2316,6 +2382,142 @@ impl<G: Default> App<G> {
         }
     }
 
+    /// The parent of the commit `hash` of the Commits tab, when the commit
+    /// can be melded into it: the branch can be rewritten, neither of the
+    /// two is a merge, and the parent is among the commits that were read.
+    fn meld_into(&self, hash: &str) -> Option<&LogEntry> {
+        let view = self.repo_view.as_ref()?;
+        let Some(Ok(details)) = &view.details else {
+            return None;
+        };
+        if view.tab != RepoTab::Commits || !self.can_reset() {
+            return None;
+        }
+        meld_parent(&details.commits, hash)
+    }
+
+    /// Whether the commit `hash` of the Commits tab can be melded into its
+    /// parent.
+    pub fn can_meld(&self, hash: &str) -> bool {
+        self.meld_into(hash).is_some()
+    }
+
+    /// "Fixup into parent…" on a commit of the Commits tab. git is asked
+    /// for both messages and whether the parent is on the upstream branch;
+    /// then the question which message is kept opens.
+    pub fn start_meld(&mut self, hash: &str) {
+        let Some(parent) = self.meld_into(hash).map(|p| p.hash.clone()) else {
+            return;
+        };
+        let Some(view) = &mut self.repo_view else {
+            return;
+        };
+        view.meld_wanted = Some(hash.to_owned());
+        self.engine
+            .load_meld(view.repo.clone(), hash.to_owned(), parent);
+    }
+
+    /// git answered what a meld waits for: ask which message is kept.
+    fn meld_read(&mut self, repo: &Path, hash: &str, facts: Option<MeldFacts>) {
+        // An answer nobody waits for any more is dropped.
+        let Some(view) = self.repo_view.as_mut().filter(|v| v.repo == repo) else {
+            return;
+        };
+        if view.meld_wanted.as_deref() != Some(hash) {
+            return;
+        }
+        view.meld_wanted = None;
+        // The repository may have changed while git was asked.
+        let Some(parent) = self.meld_into(hash).cloned() else {
+            return;
+        };
+        let Some(facts) = facts else {
+            self.toast("Cannot meld: the commits cannot be read");
+            return;
+        };
+        let subject = match self.repo_view.as_ref().and_then(|v| v.details.as_ref()) {
+            Some(Ok(details)) => details.commits.iter().find(|c| c.hash == hash),
+            _ => None,
+        }
+        .map(|c| c.subject.clone())
+        .unwrap_or_default();
+        let warning = facts.pushed.then(|| {
+            let tracking = self
+                .view_snapshot()
+                .and_then(|s| s.status.tracking.as_deref());
+            upstream_warning(tracking, MELDING)
+        });
+        self.meld = Some(MeldAsk {
+            hash: hash.to_owned(),
+            parent: parent.hash,
+            subject,
+            parent_subject: parent.subject,
+            message: facts.message,
+            parent_message: facts.parent_message,
+            warning,
+            selected: 0,
+        });
+    }
+
+    /// An entry of the question of a meld was picked: with one of the two
+    /// messages the meld runs at once; for both the commit box opens with
+    /// them, and committing runs it.
+    pub fn meld_with(&mut self, keep: MeldKeep) {
+        let Some(ask) = self.meld.take() else {
+            return;
+        };
+        if self
+            .meld_into(&ask.hash)
+            .is_none_or(|p| p.hash != ask.parent)
+        {
+            return;
+        }
+        let message = match keep {
+            MeldKeep::Parent => &ask.parent_message,
+            MeldKeep::This => &ask.message,
+            MeldKeep::Both => {
+                self.commit_dialog = Some(CommitDialog {
+                    text: meld_both(&ask.parent_message, &ask.message),
+                    meld: Some((ask.hash, ask.parent)),
+                    warning: ask.warning,
+                    ..CommitDialog::default()
+                });
+                return;
+            }
+        };
+        if let Err(error) = self.run_meld(&ask.hash, message) {
+            self.toast(error);
+        }
+    }
+
+    /// Esc in the question of a meld: nothing is melded.
+    pub fn cancel_meld(&mut self) {
+        self.meld = None;
+    }
+
+    /// Meld the commit `hash` of the open view's repository into its
+    /// parent with `message`, in the output panel like any command. The
+    /// view is read again when it ends.
+    fn run_meld(&mut self, hash: &str, message: &str) -> Result<u64, String> {
+        let Some(repo) = self.repo_view.as_ref().map(|v| v.repo.clone()) else {
+            return Err("No repository is open.".to_owned());
+        };
+        // git takes the file as it is: the message ends with its line.
+        let text = format!("{}\n", message.trim_end());
+        let file = write_scratch_file(&self.scratch, "commit-message.txt", &text)
+            .map_err(|e| format!("Cannot write the message: {e}"))?;
+        let id = self
+            .log
+            .start(&meld_line(hash), std::slice::from_ref(&repo));
+        let job = Job::Meld {
+            hash: hash.to_owned(),
+            file: file.to_string_lossy().into_owned(),
+        };
+        self.engine.run_command(id, &repo, job);
+        self.view_runs.insert(id, AfterRun::Refresh);
+        Ok(id)
+    }
+
     /// What the repository of the open view is in the middle of: a rebase,
     /// a merge or the like; `Normal` when nothing is, or nothing was read.
     pub fn view_state(&self) -> RepoState {
@@ -2635,6 +2837,7 @@ impl<G: Default> App<G> {
                     self.rewrite_when_read();
                 }
             }
+            Event::MeldRead { repo, hash, facts } => self.meld_read(&repo, &hash, facts),
         }
     }
 
@@ -2825,6 +3028,7 @@ pub(crate) mod tests {
             subject: format!("Commit number {i}"),
             merge: false,
             root: false,
+            parent: None,
         }
     }
 
@@ -2848,6 +3052,27 @@ pub(crate) mod tests {
 
         fn on_upstream(&self, _dir: &Path, hash: &str) -> bool {
             self.pushed.lock().unwrap().iter().any(|h| h == hash)
+        }
+
+        /// A meld is recorded with the runs, as `meld <hash> <file>`.
+        fn meld(&self, dir: &Path, hash: &str, file: &str) -> io::Result<ProcessOutput> {
+            let args = vec!["meld".to_owned(), hash.to_owned(), file.to_owned()];
+            self.runs.lock().unwrap().push((dir.to_path_buf(), args));
+            Ok(ProcessOutput {
+                exit_code: Some(0),
+                stdout: String::new(),
+                stderr: String::new(),
+            })
+        }
+
+        /// Every commit has a message of two paragraphs that name it.
+        fn meld_facts(&self, _dir: &Path, hash: &str, parent: &str) -> Option<MeldFacts> {
+            let message = |hash: &str| format!("Subject of {hash}\n\nBody of {hash}.");
+            Some(MeldFacts {
+                pushed: self.pushed.lock().unwrap().iter().any(|h| h == parent),
+                parent_message: message(parent),
+                message: message(hash),
+            })
         }
 
         fn apply_commit(&self, dir: &Path, source: &Path, hash: &str) -> io::Result<ProcessOutput> {
@@ -4713,6 +4938,204 @@ pub(crate) mod tests {
         );
         assert_eq!(dialog.running, None);
         assert_eq!(runs().len(), 6);
+    }
+
+    #[test]
+    fn a_commit_is_melded_into_its_parent_with_the_message_that_was_picked() {
+        use crate::domain::details::{RepoTab, parse_log};
+        let backend = Arc::new(FakeBackend::default());
+        *backend.details.lock().unwrap() = Some(Details {
+            commits: parse_log(
+                "aaaa1111\taaaa111\tAda\t6\tthen\t\tNewest\tbbbb2222\n\
+                 bbbb2222\tbbbb222\tAda\t5\tthen\t\tOn the merge\tcccc3333\n\
+                 cccc3333\tcccc333\tAda\t4\tthen\t\tMerge side\tdddd4444 9999aaaa\n\
+                 dddd4444\tdddd444\tAda\t3\tthen\t\tFix a typo\teeee5555\n\
+                 eeee5555\teeee555\tAda\t2\tthen\t\tAdd the thing\tffff6666\n\
+                 ffff6666\tffff666\tAda\t1\tthen\t\tLast that was read\t00001111\n",
+            ),
+            ..Details::default()
+        });
+        // What git says is on the upstream branch.
+        *backend.pushed.lock().unwrap() = vec!["eeee5555".into(), "ffff6666".into()];
+        let mut app = app_with(backend.clone(), None);
+        app.cards = vec![Card::new(PathBuf::from("/x/a"))];
+        let runs = || -> Vec<Vec<String>> {
+            let runs = backend.runs.lock().unwrap();
+            runs.iter().map(|r| r.1.clone()).collect()
+        };
+        // The card is read again after every command, and what was read
+        // before may still be on its way: set anew before each act.
+        let read_as = |app: &mut App, snap: Snapshot| {
+            *backend.snapshot.lock().unwrap() = Some(snap.clone());
+            app.cards[0].probe = Some(Ok(snap));
+        };
+        let on_main = || {
+            let upstream = Upstream::Tracking {
+                ahead: 4,
+                behind: 0,
+            };
+            let mut snap = snapshot(Counts::default(), upstream, &["main"]);
+            snap.status.tracking = Some("origin/main".into());
+            snap
+        };
+        let waits = |app: &App| app.repo_view.as_ref().unwrap().meld_wanted.is_some();
+
+        // Without an open view there is nothing to meld.
+        read_as(&mut app, on_main());
+        assert!(!app.can_meld("aaaa1111"));
+        app.start_meld("aaaa1111");
+
+        app.open_repo_view(Path::new("/x/a"));
+        settle(&mut app, |a| {
+            a.repo_view.as_ref().unwrap().details.is_some()
+        });
+
+        // Only in the Commits tab, and not in a rebase.
+        read_as(&mut app, on_main());
+        app.switch_repo_tab(RepoTab::Reflog);
+        assert!(!app.can_meld("aaaa1111"));
+        app.start_meld("aaaa1111");
+        assert!(!waits(&app));
+        app.switch_repo_tab(RepoTab::Commits);
+        let mut rebasing = on_main();
+        rebasing.state = RepoState::Rebasing;
+        read_as(&mut app, rebasing.clone());
+        assert!(!app.can_meld("aaaa1111"));
+        app.start_meld("aaaa1111");
+        assert!(!waits(&app));
+
+        // Not into a merge, not a merge, not when the parent was not read
+        // yet, and not what is not listed.
+        read_as(&mut app, on_main());
+        assert!(app.can_meld("aaaa1111"));
+        assert!(!app.can_meld("bbbb2222"));
+        assert!(!app.can_meld("cccc3333"));
+        assert!(app.can_meld("dddd4444"));
+        assert!(app.can_meld("eeee5555"));
+        assert!(!app.can_meld("ffff6666"));
+        assert!(!app.can_meld("12345678"));
+        app.start_meld("bbbb2222");
+        app.start_meld("ffff6666");
+        assert!(!waits(&app));
+
+        // The question opens once git answered, on the parent's message;
+        // the parent is not pushed, so nothing warns.
+        app.start_meld("aaaa1111");
+        assert!(app.meld.is_none(), "git has not answered yet");
+        settle(&mut app, |a| a.meld.is_some());
+        assert!(!waits(&app));
+        let ask = app.meld.clone().unwrap();
+        assert_eq!(ask.title(), "Meld aaaa111 into bbbb222");
+        assert_eq!(
+            ask.labels(),
+            [
+                "Keep \"On the merge\"",
+                "Keep \"Newest\"",
+                "Both, edit\u{2026}"
+            ]
+        );
+        assert_eq!((ask.selected, ask.warning.as_deref()), (0, None));
+        assert!(runs().is_empty(), "nothing ran yet");
+        // Esc melds nothing.
+        app.cancel_meld();
+        assert!(app.meld.is_none());
+        app.meld_with(MeldKeep::Parent);
+        assert!(runs().is_empty());
+
+        // The parent's message makes a plain fixup, at once.
+        app.start_meld("aaaa1111");
+        settle(&mut app, |a| a.meld.is_some());
+        app.meld_with(MeldKeep::Parent);
+        assert!(app.meld.is_none() && app.commit_dialog.is_none());
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 1);
+        let ran = runs();
+        assert_eq!(ran[0][..2], ["meld", "aaaa1111"]);
+        assert_eq!(
+            std::fs::read_to_string(&ran[0][2]).unwrap(),
+            "Subject of bbbb2222\n\nBody of bbbb2222.\n"
+        );
+        assert_eq!(
+            app.log.last().unwrap().command,
+            "commit-tree aaaa111^{tree} && git rebase --autostash --rebase-merges \
+             --onto <melded> aaaa111"
+        );
+
+        // The commit's own message; a parent on the upstream branch warns.
+        read_as(&mut app, on_main());
+        app.start_meld("dddd4444");
+        settle(&mut app, |a| a.meld.is_some());
+        let warning = "This commit is already on origin/main; melding it needs a force push.";
+        assert_eq!(app.meld.as_ref().unwrap().warning.as_deref(), Some(warning));
+        app.meld_with(MeldKeep::This);
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 2);
+        let ran = runs();
+        assert_eq!(ran[1][..2], ["meld", "dddd4444"]);
+        assert_eq!(
+            std::fs::read_to_string(&ran[1][2]).unwrap(),
+            "Subject of dddd4444\n\nBody of dddd4444.\n"
+        );
+
+        // Both: the commit box with the parent's message, a blank line and
+        // the commit's; committing melds with what was written.
+        read_as(&mut app, on_main());
+        app.start_meld("dddd4444");
+        settle(&mut app, |a| a.meld.is_some());
+        app.meld_with(MeldKeep::Both);
+        assert!(app.meld.is_none());
+        let dialog = app.commit_dialog.clone().unwrap();
+        assert_eq!(dialog.title(), "Meld dddd444 into eeee555");
+        assert_eq!(
+            dialog.meld,
+            Some(("dddd4444".to_owned(), "eeee5555".to_owned()))
+        );
+        assert_eq!(
+            dialog.text,
+            "Subject of eeee5555\n\nBody of eeee5555.\n\n\
+             Subject of dddd4444\n\nBody of dddd4444."
+        );
+        assert_eq!(dialog.warning.as_deref(), Some(warning));
+        assert_eq!(runs().len(), 2, "nothing ran yet");
+        // An empty message is not sent.
+        app.commit_dialog.as_mut().unwrap().text = "  \n".into();
+        app.send_commit();
+        let dialog = app.commit_dialog.clone().unwrap();
+        assert_eq!(dialog.error.as_deref(), Some("Write a message first."));
+        app.commit_dialog.as_mut().unwrap().text = "Add the thing, rightly".into();
+        app.send_commit();
+        assert!(app.commit_dialog.as_ref().unwrap().running.is_some());
+        settle(&mut app, |a| a.commit_dialog.is_none());
+        let ran = runs();
+        assert_eq!(ran.len(), 3);
+        assert_eq!(ran[2][..2], ["meld", "dddd4444"]);
+        assert_eq!(
+            std::fs::read_to_string(&ran[2][2]).unwrap(),
+            "Add the thing, rightly\n"
+        );
+
+        // A message that cannot be sent any more says so and runs nothing.
+        read_as(&mut app, on_main());
+        app.start_meld("dddd4444");
+        settle(&mut app, |a| a.meld.is_some());
+        app.meld_with(MeldKeep::Both);
+        read_as(&mut app, rebasing);
+        app.send_commit();
+        let dialog = app.commit_dialog.clone().unwrap();
+        assert_eq!(
+            dialog.error.as_deref(),
+            Some("These commits cannot be melded now.")
+        );
+        assert_eq!(dialog.running, None);
+        app.cancel_commit();
+
+        // A question that is answered after the repository changed melds
+        // nothing, and closing the view closes the question.
+        app.meld = Some(ask.clone());
+        app.meld_with(MeldKeep::Parent);
+        assert!(app.meld.is_none());
+        app.meld = Some(ask);
+        app.close_repo_view();
+        assert!(app.meld.is_none());
+        assert_eq!(runs().len(), 3);
     }
 
     #[test]

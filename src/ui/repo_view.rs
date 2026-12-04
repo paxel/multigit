@@ -10,7 +10,7 @@ use crate::domain::details::{
 };
 use crate::domain::graph::{GraphData, GraphRow, LabelKind, RowKind, graph_rows, labels};
 use crate::domain::naming::title;
-use crate::domain::rewrite::{ResetMode, RewriteAct};
+use crate::domain::rewrite::{ResetMode, RewriteAct, meld_parent};
 use crate::domain::staging::{FileAct, FileState, Staged, StashAct, files_of, staged};
 use crate::domain::status::RepoState;
 use crate::domain::stopped::{Side, StopAct, stop_acts, stopped_text};
@@ -52,6 +52,8 @@ enum Act {
     Revert(String),
     /// Reword or drop this commit.
     Rewrite(RewriteAct, String),
+    /// Meld this commit into its parent, after asking for the message.
+    Meld(String),
     /// Apply, pop or drop the stash git names so.
     Stash(StashAct, String),
     /// Stage the file or folder at this path, or unstage it when it is
@@ -163,6 +165,7 @@ impl App {
             }
             // Esc in a question or dialog over the view is theirs.
             let over = self.confirm.is_some()
+                || self.meld.is_some()
                 || self.commit_dialog.is_some()
                 || self.stash_prompt.is_some();
             if !over && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -188,6 +191,7 @@ impl App {
             Some(Act::Reset(mode, hash)) => self.reset_to(mode, &hash),
             Some(Act::Revert(hash)) => self.revert(&hash),
             Some(Act::Rewrite(rewrite, hash)) => self.start_rewrite(rewrite, &hash),
+            Some(Act::Meld(hash)) => self.start_meld(&hash),
             Some(Act::Stash(stash_act, name)) => self.stash_act(stash_act, &name),
             Some(Act::Stage(path)) => self.toggle_staged(&path),
             Some(Act::File(file_act, path)) => self.file_act(file_act, &path),
@@ -200,6 +204,7 @@ impl App {
             Some(Act::Copy(text, at)) => self.copy(ui, text, at),
             None => {}
         }
+        self.meld_window(ui);
         self.commit_dialog_window(ui);
         self.stash_prompt_window(ui);
     }
@@ -585,8 +590,9 @@ fn now() -> i64 {
 /// the short hash and the title, and the age at the right edge. With
 /// `amend` its menu offers to amend it, with `reset` to reset the branch
 /// to it and, unless it is a merge, to revert, reword and drop it (the
-/// first commit of the repository is not dropped): all are offered while
-/// the branch can be rewritten.
+/// first commit of the repository is not dropped) and to meld it into its
+/// parent (when that is listed and no merge): all are offered while the
+/// branch can be rewritten.
 fn commit_row(
     ui: &mut Ui,
     view: &RepoView,
@@ -656,6 +662,17 @@ fn commit_row(
                         );
                         if entry.clicked() {
                             *act = Some(Act::Rewrite(RewriteAct::Drop, commit.hash.clone()));
+                        }
+                    }
+                    // Looked up here, where the menu is open, not for every row.
+                    let meld = matches!(&view.details, Some(Ok(details))
+                        if meld_parent(&details.commits, &commit.hash).is_some());
+                    if meld {
+                        let entry = ui.button("Fixup into parent\u{2026}").on_hover_text(
+                            "Put its changes into the commit below it, and choose the message",
+                        );
+                        if entry.clicked() {
+                            *act = Some(Act::Meld(commit.hash.clone()));
                         }
                     }
                 }

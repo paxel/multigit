@@ -47,6 +47,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("  A", "Commits: amend the newest commit"),
     ("  V", "Commits: revert the commit"),
     ("  W / D", "Commits: reword / drop the commit"),
+    ("  F", "Commits: meld the commit into its parent"),
     ("  R", "a commit: reset the branch to it (not in Stash)"),
     (
         "  C / S / X",
@@ -128,6 +129,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
     if app.commit_dialog.is_some() {
         super::commit::draw(frame, app);
+    }
+    if let Some(ask) = &app.meld {
+        app.gui.menu_rows = draw_menu(frame, &super::repo::meld_menu(ask));
     }
     if app.confirm.is_some() {
         draw_confirm(frame, app);
@@ -1100,7 +1104,7 @@ fn draw_confirm(frame: &mut Frame, app: &mut App) {
                 repositories(names.len())
             ),
         ),
-        (None, Job::Git(_) | Job::Steps(_) | Job::Apply { .. }) => (
+        (None, Job::Git(_) | Job::Steps(_) | Job::Apply { .. } | Job::Meld { .. }) => (
             " Destructive command ".to_owned(),
             format!(
                 "Run `{}` in {}? This can discard work.",

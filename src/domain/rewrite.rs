@@ -2,6 +2,7 @@
 //! is asked for, and whether a commit is already on the upstream branch.
 //! Resetting the branch to a commit and reverting one are here too.
 
+use crate::domain::details::LogEntry;
 use crate::domain::status::{Head, RepoState, Upstream};
 
 /// The git setting that makes an interactive rebase take its list of steps
@@ -205,9 +206,279 @@ pub fn reword_steps(hash: &str, file: &str, newest: bool, root: bool) -> Vec<Vec
     vec![note.map(str::to_owned).to_vec(), rebase]
 }
 
+/// Which message the commit keeps that a commit and its parent are melded
+/// into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MeldKeep {
+    /// The parent's: a plain fixup.
+    Parent,
+    /// That of the commit that is melded into its parent.
+    This,
+    /// Both, edited in the commit box.
+    Both,
+}
+
+impl MeldKeep {
+    /// In the order of the menu; the first is what Enter takes.
+    pub const ALL: [Self; 3] = [Self::Parent, Self::This, Self::Both];
+
+    /// As the menu names it, with the subject of the parent and of the
+    /// commit.
+    pub fn label(self, parent_subject: &str, subject: &str) -> String {
+        match self {
+            Self::Parent => format!("Keep \"{parent_subject}\""),
+            Self::This => format!("Keep \"{subject}\""),
+            Self::Both => "Both, edit\u{2026}".to_owned(),
+        }
+    }
+}
+
+/// The parent of the commit `hash` among the listed `commits`, when the
+/// commit can be melded into it: neither of the two is a merge, and the
+/// parent is listed, which it is not at the end of what was read.
+pub fn meld_parent<'a>(commits: &'a [LogEntry], hash: &str) -> Option<&'a LogEntry> {
+    let commit = commits.iter().find(|c| c.hash == hash && !c.merge)?;
+    let parent = commit.parent.as_deref()?;
+    commits.iter().find(|c| c.hash == parent && !c.merge)
+}
+
+/// The deed, for the warning before a commit is melded into a parent that
+/// is on the upstream branch.
+pub const MELDING: &str = "melding";
+
+/// What git said about a commit and its parent before they are melded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MeldFacts {
+    /// The parent is on the upstream branch.
+    pub pushed: bool,
+    /// The whole message of the parent.
+    pub parent_message: String,
+    /// The whole message of the commit.
+    pub message: String,
+}
+
+/// What stands over the menu and the commit box while the commit `hash`
+/// is melded into its parent `parent`.
+pub fn meld_title(hash: &str, parent: &str) -> String {
+    format!("Meld {} into {}", short(hash), short(parent))
+}
+
+/// Both messages for the commit box: the parent's, a blank line, the
+/// commit's.
+pub fn meld_both(parent_message: &str, message: &str) -> String {
+    format!("{}\n\n{}", parent_message.trim_end(), message.trim_end())
+}
+
+/// A meld as the output panel names it: the two git commands it is made
+/// of, the new commit unnamed.
+pub fn meld_line(hash: &str) -> String {
+    let short = short(hash);
+    format!(
+        "commit-tree {short}^{{tree}} && git rebase --autostash --rebase-merges --onto <melded> {short}"
+    )
+}
+
+/// The query for the whole message of the commit `hash`.
+pub fn message_args(hash: &str) -> Vec<String> {
+    ["log", "-1", "--format=%B", hash]
+        .map(str::to_owned)
+        .to_vec()
+}
+
+/// The query for the parent of the commit `hash`, as
+/// [`parse_meld_parent`] reads it: its own parents, then who wrote it,
+/// with which address and when, each on a line.
+pub fn meld_parent_args(hash: &str) -> Vec<String> {
+    vec![
+        "show".to_owned(),
+        "-s".to_owned(),
+        "--date=raw".to_owned(),
+        "--format=%P%n%an%n%ae%n%ad".to_owned(),
+        format!("{hash}^"),
+    ]
+}
+
+/// The commit another one is melded into: what the melded commit takes
+/// from it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MeldParent {
+    /// Its parents; none for the first commit of the repository.
+    pub parents: Vec<String>,
+    pub author: String,
+    pub email: String,
+    /// When it was written, as git takes it back: seconds and time zone.
+    pub date: String,
+}
+
+/// The parent in the output of the [`meld_parent_args`] query.
+pub fn parse_meld_parent(output: &str) -> Option<MeldParent> {
+    let mut lines = output.lines();
+    let parents = lines
+        .next()?
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    let author = lines.next()?.to_owned();
+    let email = lines.next()?.to_owned();
+    let date = lines.next().filter(|d| !d.trim().is_empty())?.to_owned();
+    Some(MeldParent {
+        parents,
+        author,
+        email,
+        date,
+    })
+}
+
+/// The git command that writes the melded commit: the files as they are
+/// after the commit `hash`, on the `parents` of its parent, with the
+/// message in `file`. It prints the hash of the new commit and moves
+/// nothing.
+pub fn meld_commit_args(hash: &str, parents: &[String], file: &str) -> Vec<String> {
+    let mut args = vec!["commit-tree".to_owned(), format!("{hash}^{{tree}}")];
+    for parent in parents {
+        args.extend(["-p".to_owned(), parent.clone()]);
+    }
+    args.extend(["-F".to_owned(), file.to_owned()]);
+    args
+}
+
+/// The git command that puts the branch on the melded commit `melded`:
+/// the commits after `hash` follow it, as after a drop.
+pub fn meld_rebase_args(melded: &str, hash: &str) -> Vec<String> {
+    [
+        "rebase",
+        "--autostash",
+        "--rebase-merges",
+        "--onto",
+        melded,
+        hash,
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_meld_offers_the_parents_message_first_then_the_commits_then_both() {
+        let labels: Vec<String> = MeldKeep::ALL
+            .iter()
+            .map(|keep| keep.label("Add the thing", "Fix a typo"))
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "Keep \"Add the thing\"",
+                "Keep \"Fix a typo\"",
+                "Both, edit\u{2026}"
+            ]
+        );
+        assert_eq!(MeldKeep::ALL[0], MeldKeep::Parent);
+        assert_eq!(
+            meld_title("abc1234def5678", "fed9876cba4321"),
+            "Meld abc1234 into fed9876"
+        );
+        assert_eq!(
+            meld_both("Add the thing\n\nWith a body.\n", "Fix a typo\n"),
+            "Add the thing\n\nWith a body.\n\nFix a typo"
+        );
+        assert_eq!(
+            upstream_warning(Some("origin/main"), MELDING),
+            "This commit is already on origin/main; melding it needs a force push."
+        );
+        assert_eq!(
+            meld_line("abc1234def5678"),
+            "commit-tree abc1234^{tree} && git rebase --autostash --rebase-merges \
+             --onto <melded> abc1234"
+        );
+    }
+
+    #[test]
+    fn a_commit_is_melded_into_a_listed_parent_and_merges_are_left_out() {
+        let commits = crate::domain::details::parse_log(
+            "aaaa\taa\tAda\t5\tthen\t\tNewest\tbbbb\n\
+             bbbb\tbb\tAda\t4\tthen\t\tMerge side\tcccc 9999\n\
+             cccc\tcc\tAda\t3\tthen\t\tFix a typo\tdddd\n\
+             dddd\tdd\tAda\t2\tthen\t\tAdd the thing\teeee\n\
+             eeee\tee\tAda\t1\tthen\t\tFirst\t\n",
+        );
+        let parent = |hash: &str| meld_parent(&commits, hash).map(|c| c.subject.as_str());
+        // Not into a merge, and a merge into nothing.
+        assert_eq!(parent("aaaa"), None);
+        assert_eq!(parent("bbbb"), None);
+        assert_eq!(parent("cccc"), Some("Add the thing"));
+        assert_eq!(parent("dddd"), Some("First"));
+        // The first commit of the repository has no parent.
+        assert_eq!(parent("eeee"), None);
+        assert_eq!(parent("ffff"), None);
+        // A parent that was not read yet is not there to meld into.
+        assert_eq!(
+            meld_parent(commits.get(..3).unwrap(), "cccc").map(|c| c.hash.as_str()),
+            None
+        );
+    }
+
+    #[test]
+    fn a_meld_is_a_commit_of_the_later_files_on_the_parents_parents_and_a_rebase() {
+        assert_eq!(
+            message_args("abc1234def"),
+            ["log", "-1", "--format=%B", "abc1234def"]
+        );
+        assert_eq!(
+            meld_parent_args("abc1234def"),
+            [
+                "show",
+                "-s",
+                "--date=raw",
+                "--format=%P%n%an%n%ae%n%ad",
+                "abc1234def^"
+            ]
+        );
+        let parent = parse_meld_parent("1111 2222\nAda L\nada@x\n1577948400 +0300\n").unwrap();
+        assert_eq!(parent.parents, ["1111", "2222"]);
+        assert_eq!(
+            (parent.author.as_str(), parent.email.as_str()),
+            ("Ada L", "ada@x")
+        );
+        assert_eq!(parent.date, "1577948400 +0300");
+        // The first commit of the repository has no parents.
+        let root = parse_meld_parent("\nAda\nada@x\n1 +0000\n").unwrap();
+        assert!(root.parents.is_empty());
+        assert_eq!(root.author, "Ada");
+        assert_eq!(parse_meld_parent(""), None);
+        assert_eq!(parse_meld_parent("1111\nAda\nada@x\n"), None);
+
+        assert_eq!(
+            meld_commit_args("abc1234def", &parent.parents, "/tmp/m.txt"),
+            [
+                "commit-tree",
+                "abc1234def^{tree}",
+                "-p",
+                "1111",
+                "-p",
+                "2222",
+                "-F",
+                "/tmp/m.txt"
+            ]
+        );
+        assert_eq!(
+            meld_commit_args("abc1234def", &[], "/tmp/m.txt"),
+            ["commit-tree", "abc1234def^{tree}", "-F", "/tmp/m.txt"]
+        );
+        assert_eq!(
+            meld_rebase_args("fed9876", "abc1234def"),
+            [
+                "rebase",
+                "--autostash",
+                "--rebase-merges",
+                "--onto",
+                "fed9876",
+                "abc1234def"
+            ]
+        );
+    }
 
     #[test]
     fn a_commit_is_asked_for_on_the_upstream_branch_by_its_hash() {

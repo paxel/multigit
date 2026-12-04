@@ -945,7 +945,7 @@ impl App {
                     repositories(names.len())
                 ),
             ),
-            (None, Job::Git(_) | Job::Steps(_) | Job::Apply { .. }) => (
+            (None, Job::Git(_) | Job::Steps(_) | Job::Apply { .. } | Job::Meld { .. }) => (
                 "Destructive command",
                 format!(
                     "Run `{}` in {}? This can discard work.",

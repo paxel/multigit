@@ -2995,6 +2995,119 @@ fn reword_and_drop_in_the_menu_of_a_commit_open_the_box_and_ask_first() {
     assert!(h.query_by_label("Drop\u{2026}").is_none());
 }
 
+#[test]
+fn fixup_into_parent_in_the_menu_of_a_commit_asks_for_the_message_and_melds() {
+    use crate::domain::details::{Details, RepoTab, parse_log};
+    let backend = Arc::new(FakeBackend::default());
+    *backend.details.lock().unwrap() = Some(Details {
+        commits: parse_log(
+            "aaaabbbb\taaaabbb\tAda Lovelace\t1700000000\t2023-11-14 22:13\t\tFix a typo\tbbbb1111\n\
+             bbbb1111\tbbbb111\tAda Lovelace\t1650000000\t2022-04-15 05:20\t\tFix the thing\tccccdddd\n\
+             ccccdddd\tccccddd\tAda Lovelace\t1600000000\t2020-09-13 12:26\t\tMerge side\teeee0000 ffff1111\n\
+             eeee0000\teeee000\tAda Lovelace\t1500000000\t2017-07-14 02:40\t\tOlder one\t99990000\n\
+             99990000\t9999000\tAda Lovelace\t1400000000\t2014-05-13 16:53\t\tFirst\t\n",
+        ),
+        ..Details::default()
+    });
+    // What git says is on the upstream branch.
+    *backend.pushed.lock().unwrap() = vec!["99990000".into()];
+    let mut h = harness(marked_app(backend.clone(), &[]));
+    h.run();
+    view_open(&mut h);
+    h.state_mut().switch_repo_tab(RepoTab::Commits);
+    h.run();
+    // The window fetches in the background too: that is not what was
+    // clicked.
+    let clicked = || -> Vec<Vec<String>> {
+        let runs = backend.runs.lock().unwrap();
+        runs.iter()
+            .map(|run| run.1.clone())
+            .filter(|args| args.first().is_some_and(|a| a != "fetch"))
+            .collect()
+    };
+    let fixup = "Fixup into parent\u{2026}";
+    let warning = "This commit is already on the upstream branch; melding it needs a force push.";
+    // The question of the row with this label, once git answered.
+    let ask = |h: &mut Harness<'static, App>, row: &str| {
+        h.get_by_label(row).click_secondary();
+        h.run();
+        h.get_by_label(fixup).click();
+        h.run();
+        settle(h, |a| a.meld.is_some());
+        h.run();
+    };
+
+    // The question shows both subjects, the parent's first; the parent is
+    // not pushed, so nothing warns. The parent's message makes a fixup.
+    ask(&mut h, "AL aaaabbb Fix a typo");
+    h.get_by_label("Meld aaaabbb into bbbb111");
+    h.get_by_label(crate::ui::commit::MELD_HEADING);
+    button(&h, "Keep \"Fix a typo\"");
+    button(&h, "Both, edit\u{2026}");
+    assert!(h.query_by_label_contains("force push").is_none());
+    assert!(clicked().is_empty(), "nothing ran yet");
+    button(&h, "Keep \"Fix the thing\"").click();
+    h.run();
+    assert!(h.state().meld.is_none());
+    settle(&mut h, |_| !clicked().is_empty());
+    h.run();
+    let ran = clicked();
+    assert_eq!(ran[0][..2], ["meld", "aaaabbbb"]);
+    assert_eq!(
+        std::fs::read_to_string(&ran[0][2]).unwrap(),
+        "Subject of bbbb1111\n\nBody of bbbb1111.\n"
+    );
+
+    // A parent on the upstream branch warns, in the question and in the
+    // commit box that "Both, edit…" opens with both messages.
+    ask(&mut h, "AL eeee000 Older one");
+    h.get_by_label("Meld eeee000 into 9999000");
+    h.get_by_label(warning);
+    button(&h, "Both, edit\u{2026}").click();
+    h.run();
+    assert!(h.state().meld.is_none());
+    h.get_by_label("Meld eeee000 into 9999000");
+    h.get_by_label(warning);
+    let dialog = h.state().commit_dialog.clone().unwrap();
+    assert_eq!(
+        dialog.text,
+        "Subject of 99990000\n\nBody of 99990000.\n\n\
+         Subject of eeee0000\n\nBody of eeee0000."
+    );
+    assert_eq!(clicked().len(), 1, "nothing ran yet");
+    h.state_mut().commit_dialog.as_mut().unwrap().text = "First, with more".into();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
+    h.run();
+    settle(&mut h, |a| a.commit_dialog.is_none());
+    h.run();
+    let ran = clicked();
+    assert_eq!(ran.len(), 2, "{ran:?}");
+    assert_eq!(ran[1][..2], ["meld", "eeee0000"]);
+    assert_eq!(
+        std::fs::read_to_string(&ran[1][2]).unwrap(),
+        "First, with more\n"
+    );
+
+    // Cancel and Esc meld nothing, and Esc leaves the view open.
+    ask(&mut h, "AL eeee000 Older one");
+    button(&h, "Cancel").click();
+    h.run();
+    assert!(h.state().meld.is_none());
+    ask(&mut h, "AL eeee000 Older one");
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(h.state().meld.is_none());
+    assert!(h.state().repo_view.is_some());
+    assert_eq!(clicked().len(), 2);
+
+    // A merge has the rest of the menu, and is not melded.
+    h.get_by_label("AL ccccddd Merge side").click_secondary();
+    h.run();
+    h.get_by_label("Apply to repositories\u{2026}");
+    h.get_by_label("Reset to here");
+    assert!(h.query_by_label(fixup).is_none());
+}
+
 /// A harness whose board shows these repositories, all read, as compact rows.
 fn rows_harness(paths: &[&str], change: impl Fn(&mut App)) -> Harness<'static, App> {
     let backend = Arc::new(FakeBackend::default());

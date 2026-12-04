@@ -3658,11 +3658,12 @@ fn shift_w_rewords_and_shift_d_drops_the_commit_of_the_row_after_asking() {
     menu_of(&mut app, "Older one");
     let offered = labels(&app);
     assert_eq!(
-        offered[offered.len() - 4..],
+        offered[offered.len() - 5..],
         [
             "Revert",
             "Reword\u{2026}",
             "Drop\u{2026}",
+            "Fixup into parent\u{2026}",
             "Reset to here\u{2026}"
         ]
     );
@@ -3726,6 +3727,205 @@ fn shift_w_rewords_and_shift_d_drops_the_commit_of_the_row_after_asking() {
     press(&mut app, KeyCode::Esc);
     assert!(app.commit_dialog.is_none() && app.confirm.is_none());
     assert_eq!(backend.runs.lock().unwrap().len(), 4);
+}
+
+#[test]
+fn shift_f_melds_the_commit_of_the_row_into_its_parent_with_the_picked_message() {
+    use super::state::Mode;
+    use crate::domain::details::{parse_log, parse_reflog};
+    use crate::domain::status::RepoState;
+    let (mut app, backend) = repo_app();
+    if let Some(details) = backend.details.lock().unwrap().as_mut() {
+        details.commits = parse_log(
+            "aaaabbbb\taaaabbb\tAda Lovelace\t1700000000\t2023-11-14 22:13\t\tFix a typo\tbbbb1111\n\
+             bbbb1111\tbbbb111\tAda Lovelace\t1650000000\t2022-04-15 05:20\t\tFix the thing\tccccdddd\n\
+             ccccdddd\tccccddd\tAda Lovelace\t1600000000\t2020-09-13 12:26\t\tMerge side\teeee0000 ffff1111\n\
+             eeee0000\teeee000\tAda Lovelace\t1500000000\t2017-07-14 02:40\t\tOlder one\t99990000\n\
+             99990000\t9999000\tAda Lovelace\t1400000000\t2014-05-13 16:53\t\tFirst\t\n",
+        );
+        details.reflog = parse_reflog("aaaabbbb\taaaabbb\tHEAD@{0}\tcommit: Fix a typo\n");
+    }
+    // What git says is on the upstream branch.
+    *backend.pushed.lock().unwrap() = vec!["99990000".into()];
+    // The card is read again after every command, and what was read before
+    // may still be on its way: the state is set anew before each step.
+    let in_state = |app: &mut App, state: RepoState| {
+        let upstream = Upstream::Tracking {
+            ahead: 4,
+            behind: 0,
+        };
+        let mut snap = snapshot(Counts::default(), upstream, &["main"]);
+        snap.status.tracking = Some("origin/main".into());
+        snap.state = state;
+        *backend.snapshot.lock().unwrap() = Some(snap.clone());
+        app.cards[0].probe = Some(Ok(snap));
+    };
+    let ran = |at: usize| backend.runs.lock().unwrap()[at].1.clone();
+    let labels = |app: &App| -> Vec<String> {
+        let Mode::Menu(menu) = &app.gui.mode else {
+            panic!("no menu is open");
+        };
+        menu.shown().iter().map(|i| i.label.clone()).collect()
+    };
+    let fixup = "Fixup into parent\u{2026}".to_owned();
+    let waits = |app: &App| app.repo_view.as_ref().unwrap().meld_wanted.is_some();
+    let asked = |app: &mut App| crate::app::tests::settle(app, |a| a.meld.is_some());
+    // The menu of the row with this text.
+    let menu_of = |app: &mut App, text: &str| {
+        screen(app, 120, 30);
+        let list = app.gui.list_area;
+        let row = u16::try_from(row_of(app, text)).unwrap();
+        right_click(app, list.x + 1, list.y + row);
+    };
+    // The line of the screen that shows this text.
+    let line_of = |lines: &[String], text: &str| {
+        let at = lines.iter().position(|line| line.contains(text));
+        u16::try_from(at.unwrap_or_else(|| panic!("no line with {text}"))).unwrap()
+    };
+    let warning = "This commit is already on origin/main; melding it needs a force push.";
+
+    // In a rebase nothing is melded: no key, no entry.
+    in_state(&mut app, RepoState::Rebasing);
+    open_view(&mut app);
+    press(&mut app, KeyCode::Char('2'));
+    press(&mut app, KeyCode::Char('F'));
+    assert!(!waits(&app));
+    menu_of(&mut app, "Fix a typo");
+    assert!(!labels(&app).contains(&fixup));
+    press(&mut app, KeyCode::Esc);
+
+    // F asks which message is kept, once git answered; the parent's is
+    // first, so Enter makes a plain fixup.
+    in_state(&mut app, RepoState::Normal);
+    put_cursor(&mut app, "Fix a typo");
+    press(&mut app, KeyCode::Char('F'));
+    assert!(app.meld.is_none(), "git has not answered yet");
+    asked(&mut app);
+    let lines = screen(&mut app, 120, 30);
+    assert!(shown(&lines, " Meld aaaabbb into bbbb111 "));
+    assert!(shown(&lines, "Keep \"Fix the thing\""));
+    assert!(shown(&lines, "Keep \"Fix a typo\""));
+    assert!(shown(&lines, "Both, edit\u{2026}"));
+    assert!(!shown(&lines, "needs a force push"));
+    assert!(backend.runs.lock().unwrap().is_empty());
+    press(&mut app, KeyCode::Enter);
+    assert!(app.meld.is_none() && app.commit_dialog.is_none());
+    settle_runs(&mut app, &backend, 1);
+    assert_eq!(ran(0)[..2], ["meld", "aaaabbbb"]);
+    assert_eq!(
+        std::fs::read_to_string(&ran(0)[2]).unwrap(),
+        "Subject of bbbb1111\n\nBody of bbbb1111.\n"
+    );
+
+    // The keys move between the three entries and stop at the ends; the
+    // second keeps the commit's own message.
+    in_state(&mut app, RepoState::Normal);
+    put_cursor(&mut app, "Fix a typo");
+    press(&mut app, KeyCode::Char('F'));
+    asked(&mut app);
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.meld.as_ref().unwrap().selected, 0);
+    for _ in 0..5 {
+        press(&mut app, KeyCode::Char('j'));
+    }
+    assert_eq!(app.meld.as_ref().unwrap().selected, 2);
+    press(&mut app, KeyCode::Char('k'));
+    assert_eq!(app.meld.as_ref().unwrap().selected, 1);
+    // Other keys are not the view's while the question is open.
+    press(&mut app, KeyCode::Char('D'));
+    assert!(app.meld.is_some() && app.confirm.is_none());
+    press(&mut app, KeyCode::Enter);
+    settle_runs(&mut app, &backend, 2);
+    assert_eq!(ran(1)[..2], ["meld", "aaaabbbb"]);
+    assert_eq!(
+        std::fs::read_to_string(&ran(1)[2]).unwrap(),
+        "Subject of aaaabbbb\n\nBody of aaaabbbb.\n"
+    );
+
+    // Esc melds nothing.
+    in_state(&mut app, RepoState::Normal);
+    put_cursor(&mut app, "Fix a typo");
+    press(&mut app, KeyCode::Char('F'));
+    asked(&mut app);
+    press(&mut app, KeyCode::Esc);
+    assert!(app.meld.is_none());
+    assert_eq!(app.gui.mode, Mode::Board);
+    assert!(app.repo_view.is_some());
+
+    // The menu of a row does the same, after Drop; a parent that is on
+    // the upstream branch warns, and the warning takes no click.
+    menu_of(&mut app, "Older one");
+    let offered = labels(&app);
+    assert_eq!(
+        offered[offered.len() - 3..],
+        ["Drop\u{2026}", fixup.as_str(), "Reset to here\u{2026}"]
+    );
+    pick(&mut app, &fixup);
+    asked(&mut app);
+    let lines = screen(&mut app, 120, 30);
+    assert!(shown(&lines, " Meld eeee000 into 9999000 "));
+    assert!(shown(&lines, warning));
+    assert_eq!(app.meld.as_ref().unwrap().selected, 0);
+    click(&mut app, 60, line_of(&lines, warning));
+    assert!(app.meld.is_some());
+    // A click on the third entry opens the commit box with both messages.
+    click(&mut app, 60, line_of(&lines, "Both, edit\u{2026}"));
+    assert!(app.meld.is_none());
+    let dialog = app.commit_dialog.clone().unwrap();
+    assert_eq!(
+        dialog.text,
+        "Subject of 99990000\n\nBody of 99990000.\n\n\
+         Subject of eeee0000\n\nBody of eeee0000."
+    );
+    let lines = screen(&mut app, 120, 30);
+    assert!(shown(&lines, " Meld eeee000 into 9999000 "));
+    assert!(shown(&lines, warning));
+    assert_eq!(backend.runs.lock().unwrap().len(), 2, "nothing ran yet");
+    type_line(&mut app, " Really.");
+    ctrl(&mut app, 's');
+    crate::app::tests::settle(&mut app, |a| a.commit_dialog.is_none());
+    assert_eq!(backend.runs.lock().unwrap().len(), 3);
+    assert_eq!(ran(2)[..2], ["meld", "eeee0000"]);
+    assert_eq!(
+        std::fs::read_to_string(&ran(2)[2]).unwrap(),
+        "Subject of 99990000\n\nBody of 99990000.\n\n\
+         Subject of eeee0000\n\nBody of eeee0000. Really.\n"
+    );
+
+    // A click beside the question closes it.
+    in_state(&mut app, RepoState::Normal);
+    put_cursor(&mut app, "Older one");
+    press(&mut app, KeyCode::Char('F'));
+    asked(&mut app);
+    screen(&mut app, 120, 30);
+    click(&mut app, 0, 0);
+    assert!(app.meld.is_none());
+    assert!(app.repo_view.is_some());
+
+    // A merge is not melded, nothing is melded into one, and the first
+    // commit of the repository has no parent: no key, no entry.
+    for text in ["Merge side", "Fix the thing", "First"] {
+        put_cursor(&mut app, text);
+        press(&mut app, KeyCode::Char('F'));
+        assert!(!waits(&app), "{text}");
+        menu_of(&mut app, text);
+        let offered = labels(&app);
+        assert!(offered.contains(&"Reset to here\u{2026}".to_owned()));
+        assert!(!offered.contains(&fixup), "{text}");
+        press(&mut app, KeyCode::Esc);
+    }
+
+    // Nor is a step of the Reflog, though its commit is one of the branch.
+    press(&mut app, KeyCode::Char('5'));
+    press(&mut app, KeyCode::Char('F'));
+    assert!(!waits(&app));
+    screen(&mut app, 120, 30);
+    let list = app.gui.list_area;
+    right_click(&mut app, list.x + 1, list.y);
+    assert!(!labels(&app).contains(&fixup));
+    press(&mut app, KeyCode::Esc);
+    assert!(app.meld.is_none() && app.commit_dialog.is_none());
+    assert_eq!(backend.runs.lock().unwrap().len(), 3);
 }
 
 #[test]

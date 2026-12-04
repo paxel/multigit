@@ -3268,9 +3268,11 @@ fn a_right_click_on_a_commit_or_a_reflog_step_offers_what_its_keys_do() {
             "Go to parent\u{2026}",
         ];
         // The newest commit of the branch can be amended, a step cannot.
+        // It is the first of the repository too: reworded, not dropped.
         if tab == '2' {
             offered.push("Amend\u{2026}");
             offered.push("Revert");
+            offered.push("Reword\u{2026}");
         }
         offered.push("Reset to here\u{2026}");
         assert_eq!(labels, offered);
@@ -3507,15 +3509,22 @@ fn shift_v_reverts_the_commit_of_the_row_at_once_and_a_merge_is_not_offered() {
     settle_runs(&mut app, &backend, 1);
     assert_eq!(ran(0), "revert --no-edit aaaabbbb");
 
-    // The menu of the row does the same, after Amend and before the reset.
+    // The menu of the row does the same, after Amend and before the
+    // rewrites and the reset.
     in_state(&mut app, RepoState::Normal);
     screen(&mut app, 120, 30);
     let list = app.gui.list_area;
     right_click(&mut app, list.x + 1, list.y);
     let offered = labels(&app);
     assert_eq!(
-        offered[offered.len() - 3..],
-        ["Amend\u{2026}", "Revert", "Reset to here\u{2026}"]
+        offered[offered.len() - 5..],
+        [
+            "Amend\u{2026}",
+            "Revert",
+            "Reword\u{2026}",
+            "Drop\u{2026}",
+            "Reset to here\u{2026}"
+        ]
     );
     pick(&mut app, "Revert");
     assert!(app.confirm.is_none());
@@ -3544,6 +3553,179 @@ fn shift_v_reverts_the_commit_of_the_row_at_once_and_a_merge_is_not_offered() {
     assert!(!labels(&app).contains(&revert));
     press(&mut app, KeyCode::Esc);
     assert_eq!(backend.runs.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn shift_w_rewords_and_shift_d_drops_the_commit_of_the_row_after_asking() {
+    use super::state::Mode;
+    use crate::domain::details::{parse_log, parse_reflog};
+    use crate::domain::status::RepoState;
+    let (mut app, backend) = repo_app();
+    if let Some(details) = backend.details.lock().unwrap().as_mut() {
+        details.commits = parse_log(
+            "aaaabbbb\taaaabbb\tAda Lovelace\t1700000000\t2023-11-14 22:13\t\tFix the thing\tccccdddd\n\
+             ccccdddd\tccccddd\tAda Lovelace\t1600000000\t2020-09-13 12:26\t\tMerge side\teeee0000 ffff1111\n\
+             eeee0000\teeee000\tAda Lovelace\t1500000000\t2017-07-14 02:40\t\tOlder one\t99990000\n\
+             99990000\t9999000\tAda Lovelace\t1400000000\t2014-05-13 16:53\t\tFirst\t\n",
+        );
+        details.reflog = parse_reflog("aaaabbbb\taaaabbb\tHEAD@{0}\tcommit: Fix the thing\n");
+    }
+    // What git says is on the upstream branch.
+    *backend.pushed.lock().unwrap() = vec!["eeee0000".into(), "99990000".into()];
+    // The card is read again after every command, and what was read before
+    // may still be on its way: the state is set anew before each step.
+    let in_state = |app: &mut App, state: RepoState| {
+        let upstream = Upstream::Tracking {
+            ahead: 2,
+            behind: 0,
+        };
+        let mut snap = snapshot(Counts::default(), upstream, &["main"]);
+        snap.status.tracking = Some("origin/main".into());
+        snap.state = state;
+        *backend.snapshot.lock().unwrap() = Some(snap.clone());
+        app.cards[0].probe = Some(Ok(snap));
+    };
+    let ran = |at: usize| backend.runs.lock().unwrap()[at].1.join(" ");
+    let labels = |app: &App| -> Vec<String> {
+        let Mode::Menu(menu) = &app.gui.mode else {
+            panic!("no menu is open");
+        };
+        menu.shown().iter().map(|i| i.label.clone()).collect()
+    };
+    let (reword, drop) = ("Reword\u{2026}".to_owned(), "Drop\u{2026}".to_owned());
+    let waits = |app: &App| app.repo_view.as_ref().unwrap().rewrite_wanted.is_some();
+    // The menu of the row with this text.
+    let menu_of = |app: &mut App, text: &str| {
+        screen(app, 120, 30);
+        let list = app.gui.list_area;
+        let row = u16::try_from(row_of(app, text)).unwrap();
+        right_click(app, list.x + 1, list.y + row);
+    };
+
+    // In a rebase nothing is rewritten: no key, no entry.
+    in_state(&mut app, RepoState::Rebasing);
+    open_view(&mut app);
+    press(&mut app, KeyCode::Char('2'));
+    press(&mut app, KeyCode::Char('W'));
+    press(&mut app, KeyCode::Char('D'));
+    assert!(!waits(&app));
+    menu_of(&mut app, "Fix the thing");
+    assert!(!labels(&app).contains(&reword));
+    assert!(!labels(&app).contains(&drop));
+    press(&mut app, KeyCode::Esc);
+
+    // D asks first, and Enter drops the commit.
+    in_state(&mut app, RepoState::Normal);
+    press(&mut app, KeyCode::Char('D'));
+    assert!(app.confirm.is_none(), "git has not answered yet");
+    crate::app::tests::settle(&mut app, |a| a.confirm.is_some());
+    assert_eq!(
+        app.confirm.clone().unwrap().ask.unwrap().1,
+        "Drop aaaabbb \"Fix the thing\"? The commit is removed from the branch."
+    );
+    assert!(backend.runs.lock().unwrap().is_empty());
+    press(&mut app, KeyCode::Enter);
+    settle_runs(&mut app, &backend, 1);
+    assert_eq!(
+        ran(0),
+        "rebase --autostash --rebase-merges --onto aaaabbbb^ aaaabbbb"
+    );
+
+    // W opens the commit box on the commit; the newest is amended.
+    in_state(&mut app, RepoState::Normal);
+    press(&mut app, KeyCode::Char('W'));
+    crate::app::tests::settle(&mut app, |a| a.commit_dialog.is_some());
+    let lines = screen(&mut app, 120, 30);
+    assert!(shown(&lines, " Reword aaaabbb "));
+    assert!(shown(&lines, "Because it was broken."));
+    assert!(!shown(&lines, "needs a force push"));
+    type_line(&mut app, " Really.");
+    ctrl(&mut app, 's');
+    crate::app::tests::settle(&mut app, |a| a.commit_dialog.is_none());
+    {
+        let runs = backend.runs.lock().unwrap();
+        assert_eq!(runs.len(), 2);
+        let args = &runs[1].1;
+        assert_eq!(args[..4], ["commit", "--amend", "--only", "--file"]);
+        assert_eq!(
+            std::fs::read_to_string(&args[4]).unwrap(),
+            "Fix the thing\n\nBecause it was broken. Really."
+        );
+    }
+
+    // The menu of an older row does the same; a pushed commit warns.
+    in_state(&mut app, RepoState::Normal);
+    menu_of(&mut app, "Older one");
+    let offered = labels(&app);
+    assert_eq!(
+        offered[offered.len() - 4..],
+        [
+            "Revert",
+            "Reword\u{2026}",
+            "Drop\u{2026}",
+            "Reset to here\u{2026}"
+        ]
+    );
+    pick(&mut app, "Drop\u{2026}");
+    crate::app::tests::settle(&mut app, |a| a.confirm.is_some());
+    assert_eq!(
+        app.confirm.clone().unwrap().ask.unwrap().1,
+        "Drop eeee000 \"Older one\"? The commit is removed from the branch. \
+         This commit is already on origin/main; dropping it needs a force push."
+    );
+    press(&mut app, KeyCode::Esc);
+    assert!(app.confirm.is_none());
+    menu_of(&mut app, "Older one");
+    pick(&mut app, "Reword\u{2026}");
+    crate::app::tests::settle(&mut app, |a| a.commit_dialog.is_some());
+    let lines = screen(&mut app, 120, 30);
+    assert!(shown(&lines, " Reword eeee000 "));
+    assert!(shown(
+        &lines,
+        "This commit is already on origin/main; rewording it needs a force push."
+    ));
+    ctrl(&mut app, 's');
+    crate::app::tests::settle(&mut app, |a| a.commit_dialog.is_none());
+    assert_eq!(backend.runs.lock().unwrap().len(), 4);
+    assert!(ran(2).starts_with("commit --only --allow-empty --file "));
+    assert_eq!(
+        ran(3),
+        "-c sequence.editor=true rebase -i --autosquash --autostash --rebase-merges eeee0000^"
+    );
+
+    // A merge is neither reworded nor dropped: no key, no entry.
+    in_state(&mut app, RepoState::Normal);
+    put_cursor(&mut app, "Merge side");
+    press(&mut app, KeyCode::Char('W'));
+    press(&mut app, KeyCode::Char('D'));
+    assert!(!waits(&app));
+    menu_of(&mut app, "Merge side");
+    let offered = labels(&app);
+    assert!(offered.contains(&"Reset to here\u{2026}".to_owned()));
+    assert!(!offered.contains(&reword) && !offered.contains(&drop));
+    press(&mut app, KeyCode::Esc);
+
+    // The first commit of the repository is reworded, but not dropped.
+    put_cursor(&mut app, "First");
+    press(&mut app, KeyCode::Char('D'));
+    assert!(!waits(&app));
+    menu_of(&mut app, "First");
+    let offered = labels(&app);
+    assert!(offered.contains(&reword) && !offered.contains(&drop));
+    press(&mut app, KeyCode::Esc);
+
+    // Nor is a step of the Reflog, though its commit is one of the branch.
+    press(&mut app, KeyCode::Char('5'));
+    press(&mut app, KeyCode::Char('W'));
+    press(&mut app, KeyCode::Char('D'));
+    assert!(!waits(&app));
+    screen(&mut app, 120, 30);
+    let list = app.gui.list_area;
+    right_click(&mut app, list.x + 1, list.y);
+    assert!(!labels(&app).contains(&reword) && !labels(&app).contains(&drop));
+    press(&mut app, KeyCode::Esc);
+    assert!(app.commit_dialog.is_none() && app.confirm.is_none());
+    assert_eq!(backend.runs.lock().unwrap().len(), 4);
 }
 
 #[test]

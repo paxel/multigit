@@ -27,8 +27,8 @@ use crate::domain::output::{OutputLog, ProcessOutput, SectionState};
 use crate::domain::remote::host_and_path;
 use crate::domain::repo::{FetchError, ProbeError, Snapshot};
 use crate::domain::rewrite::{
-    ResetMode, can_rewrite, commit_args, hard_reset_question, on_upstream, revert_args,
-    upstream_warning,
+    ResetMode, RewriteAct, can_rewrite, commit_args, drop_args, drop_question, hard_reset_question,
+    on_upstream, revert_args, reword_note, reword_steps, reword_title, upstream_warning,
 };
 use crate::domain::services::{ChipQuery, ServiceChip};
 use crate::domain::songs::{STYLES, styles_on};
@@ -145,13 +145,37 @@ pub struct CommitDialog {
     pub text: String,
     /// The commit replaces the last one instead of following it.
     pub amend: bool,
-    /// What is said over the box: the last commit is already on the
-    /// upstream branch.
+    /// The commit with this hash gets the message; nothing is committed.
+    pub reword: Option<String>,
+    /// What is said over the box: the commit is already on the upstream
+    /// branch.
     pub warning: Option<String>,
     /// git's error from the last try; the message stays.
     pub error: Option<String>,
     /// The commit runs as this run of the output panel.
     pub running: Option<u64>,
+}
+
+impl CommitDialog {
+    /// What stands over the box.
+    pub fn title(&self) -> String {
+        match &self.reword {
+            Some(hash) => reword_title(hash),
+            None if self.amend => "Amend the last commit".to_owned(),
+            None => "Commit".to_owned(),
+        }
+    }
+}
+
+/// A commit that is to be reworded or dropped once git said whether it is
+/// on the upstream branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RewriteWanted {
+    pub act: RewriteAct,
+    /// The full hash of the commit.
+    pub hash: String,
+    /// Whether it is on the upstream branch; `None` while that is read.
+    pub pushed: Option<bool>,
 }
 
 /// A commit on its way to other repositories: the board shows it in a bar
@@ -231,6 +255,8 @@ pub struct RepoView {
     /// The newest commit is to be amended once it is read: the commit box
     /// opens with its whole message.
     pub amend_wanted: bool,
+    /// The commit that waits to be reworded or dropped.
+    pub rewrite_wanted: Option<RewriteWanted>,
 }
 
 impl RepoView {
@@ -251,6 +277,7 @@ impl RepoView {
         if self.selected.as_ref().is_some_and(|t| !self.holds(t)) {
             self.selected = None;
             self.amend_wanted = false;
+            self.rewrite_wanted = None;
             self.diff = None;
             self.unfolded.clear();
             self.commit_closed.clear();
@@ -936,6 +963,7 @@ impl<G: Default> App<G> {
             loading_commits: false,
             diff: None,
             amend_wanted: false,
+            rewrite_wanted: None,
         });
         self.engine.load_details(repo.to_path_buf(), 0);
     }
@@ -1052,6 +1080,7 @@ impl<G: Default> App<G> {
         }
         view.selected = held.clone();
         view.amend_wanted = false;
+        view.rewrite_wanted = None;
         view.diff = None;
         view.unfolded.clear();
         view.commit_closed.clear();
@@ -1067,6 +1096,7 @@ impl<G: Default> App<G> {
             view.trail.visit(place);
             view.selected = Some(target.clone());
             view.amend_wanted = false;
+            view.rewrite_wanted = None;
             view.diff = None;
             view.unfolded.clear();
             view.commit_closed.clear();
@@ -1880,11 +1910,26 @@ impl<G: Default> App<G> {
         if dialog.running.is_some() {
             return;
         }
-        let amend = dialog.amend;
-        let message = finish(&dialog.text);
+        let (amend, reword) = (dialog.amend, dialog.reword.clone());
+        let mut message = finish(&dialog.text);
         if message.is_empty() {
             self.set_commit_error("Write a message first.");
             return;
+        }
+        // Where the reworded commit is: (the newest, the first). A try
+        // that left a rebase stopped is not sent again.
+        let place = match &reword {
+            None => None,
+            Some(hash) => match self.reword_place(hash) {
+                Some(place) => Some((hash.as_str(), place)),
+                None => {
+                    self.set_commit_error("This commit cannot be reworded now.");
+                    return;
+                }
+            },
+        };
+        if let Some((hash, (false, _))) = place {
+            message = reword_note(hash, &message);
         }
         let file = match write_scratch_file(&self.scratch, "commit-message.txt", &message) {
             Ok(file) => file,
@@ -1893,8 +1938,12 @@ impl<G: Default> App<G> {
                 return;
             }
         };
-        let args = commit_args(&file.to_string_lossy(), amend);
-        let run = self.run_in_view(vec![args]);
+        let file = file.to_string_lossy();
+        let steps = match place {
+            Some((hash, (newest, root))) => reword_steps(hash, &file, newest, root),
+            None => vec![commit_args(&file, amend)],
+        };
+        let run = self.run_in_view(steps);
         if let Some(run) = run {
             self.view_runs.insert(run, AfterRun::Commit);
         }
@@ -2138,6 +2187,132 @@ impl<G: Default> App<G> {
     pub fn revert(&mut self, hash: &str) {
         if self.can_revert(hash) {
             self.run_in_view(vec![revert_args(hash)]);
+        }
+    }
+
+    /// Whether the commit `hash` of the Commits tab can be reworded or
+    /// dropped: the branch can be rewritten and the commit is no merge.
+    /// The first commit of the repository is reworded, but not dropped.
+    pub fn can_rewrite_commit(&self, act: RewriteAct, hash: &str) -> bool {
+        let Some(view) = &self.repo_view else {
+            return false;
+        };
+        let Some(Ok(details)) = &view.details else {
+            return false;
+        };
+        view.tab == RepoTab::Commits
+            && self.can_reset()
+            && details
+                .commits
+                .iter()
+                .any(|c| c.hash == hash && !c.merge && (act == RewriteAct::Reword || !c.root))
+    }
+
+    /// Where the commit `hash` that can be reworded is: whether it is the
+    /// newest of the branch, and whether the first of the repository.
+    fn reword_place(&self, hash: &str) -> Option<(bool, bool)> {
+        if !self.can_rewrite_commit(RewriteAct::Reword, hash) {
+            return None;
+        }
+        let Some(Ok(details)) = &self.repo_view.as_ref()?.details else {
+            return None;
+        };
+        let at = details.commits.iter().position(|c| c.hash == hash)?;
+        let root = details.commits.get(at).is_some_and(|c| c.root);
+        Some((at == 0, root))
+    }
+
+    /// "Reword…" or "Drop…" on a commit of the Commits tab. git is asked
+    /// whether the commit is on the upstream branch; then the commit box
+    /// opens with the commit's message, or the question before the drop
+    /// is asked. A commit to reword is picked, so its message is read.
+    pub fn start_rewrite(&mut self, act: RewriteAct, hash: &str) {
+        if !self.can_rewrite_commit(act, hash) {
+            return;
+        }
+        let target = DiffTarget::Commit(hash.to_owned());
+        if act == RewriteAct::Reword
+            && self.repo_view.as_ref().and_then(|v| v.selected.as_ref()) != Some(&target)
+        {
+            self.select_in_repo_view(target);
+        }
+        let Some(view) = &mut self.repo_view else {
+            return;
+        };
+        view.rewrite_wanted = Some(RewriteWanted {
+            act,
+            hash: hash.to_owned(),
+            pushed: None,
+        });
+        self.engine
+            .load_on_upstream(view.repo.clone(), hash.to_owned());
+    }
+
+    /// Something a rewrite waits for was read: when all is there, open the
+    /// commit box on the commit to reword, or ask before the drop.
+    fn rewrite_when_read(&mut self) {
+        let Some(view) = &self.repo_view else {
+            return;
+        };
+        let Some(wanted) = &view.rewrite_wanted else {
+            return;
+        };
+        let Some(pushed) = wanted.pushed else {
+            return;
+        };
+        let (act, hash) = (wanted.act, wanted.hash.clone());
+        let message = if act == RewriteAct::Reword {
+            match &view.diff {
+                None => return,
+                Some(Ok(raw)) => parse_commit(raw).map(|c| c.message),
+                Some(Err(_)) => None,
+            }
+        } else {
+            None
+        };
+        let subject = match &view.details {
+            Some(Ok(details)) => details.commits.iter().find(|c| c.hash == hash),
+            _ => None,
+        }
+        .map(|c| c.subject.clone());
+        let repo = view.repo.clone();
+        if let Some(view) = &mut self.repo_view {
+            view.rewrite_wanted = None;
+        }
+        // The repository may have changed while git was asked.
+        if !self.can_rewrite_commit(act, &hash) {
+            return;
+        }
+        let warning = pushed.then(|| {
+            let tracking = self
+                .view_snapshot()
+                .and_then(|s| s.status.tracking.as_deref());
+            upstream_warning(tracking, act.doing())
+        });
+        match act {
+            RewriteAct::Reword => {
+                let Some(text) = message else {
+                    self.toast("Cannot reword: the commit cannot be read");
+                    return;
+                };
+                self.commit_dialog = Some(CommitDialog {
+                    text,
+                    reword: Some(hash),
+                    warning,
+                    ..CommitDialog::default()
+                });
+            }
+            RewriteAct::Drop => {
+                let step = drop_args(&hash);
+                let subject = subject.unwrap_or_default();
+                self.confirm = Some(PendingRun {
+                    command: steps_line(std::slice::from_ref(&step)),
+                    job: Job::Steps(vec![step]),
+                    repos: vec![repo],
+                    ask: Some(drop_question(&hash, &subject, warning.as_deref())),
+                    commit_after: false,
+                });
+            }
         }
     }
 
@@ -2439,11 +2614,25 @@ impl<G: Default> App<G> {
                 if view.selected.as_ref() == Some(&target) {
                     view.diff = Some(result);
                     self.amend_when_read();
+                    self.rewrite_when_read();
                 } else if let DiffTarget::CommitFile { hash, path } = target
                     && view.selected == Some(DiffTarget::Commit(hash))
                     && let Some(slot) = view.unfolded.get_mut(&path)
                 {
                     *slot = Some(result);
+                }
+            }
+            Event::OnUpstream { repo, hash, on } => {
+                // An answer nobody waits for any more is dropped.
+                let wanted = self
+                    .repo_view
+                    .as_mut()
+                    .filter(|v| v.repo == repo)
+                    .and_then(|v| v.rewrite_wanted.as_mut())
+                    .filter(|w| w.hash == hash);
+                if let Some(wanted) = wanted {
+                    wanted.pushed = Some(on);
+                    self.rewrite_when_read();
                 }
             }
         }
@@ -2593,6 +2782,8 @@ pub(crate) mod tests {
         pub snapshot: Mutex<Option<Snapshot>>,
         /// What the chips were read for.
         pub chip_reads: Mutex<Vec<ChipQuery>>,
+        /// The commits that are on the upstream branch, by hash.
+        pub pushed: Mutex<Vec<String>>,
     }
 
     pub fn snapshot(counts: Counts, upstream: Upstream, branches: &[&str]) -> Snapshot {
@@ -2633,6 +2824,7 @@ pub(crate) mod tests {
             },
             subject: format!("Commit number {i}"),
             merge: false,
+            root: false,
         }
     }
 
@@ -2652,6 +2844,10 @@ pub(crate) mod tests {
                 url: Some("https://example.org/pr".into()),
                 hint: String::new(),
             }]
+        }
+
+        fn on_upstream(&self, _dir: &Path, hash: &str) -> bool {
+            self.pushed.lock().unwrap().iter().any(|h| h == hash)
         }
 
         fn apply_commit(&self, dir: &Path, source: &Path, hash: &str) -> io::Result<ProcessOutput> {
@@ -4307,6 +4503,216 @@ pub(crate) mod tests {
         settle(&mut app, |_| backend.runs.lock().unwrap().len() == 3);
         assert_eq!(runs()[2], "reset --hard aaaa1111bbbb");
         settle(&mut app, |_| *backend.details_read.lock().unwrap() > read);
+    }
+
+    #[test]
+    fn a_commit_is_reworded_or_dropped_once_git_said_whether_it_is_pushed() {
+        use crate::domain::details::{RepoTab, parse_log};
+        use crate::domain::rewrite::RewriteAct::{Drop, Reword};
+        let backend = Arc::new(FakeBackend::default());
+        *backend.details.lock().unwrap() = Some(Details {
+            commits: parse_log(
+                "aaaa1111\taaaa111\tAda\t4\tthen\t\tNewest\tbbbb2222\n\
+                 bbbb2222\tbbbb222\tAda\t3\tthen\t\tMerge side\tcccc3333 eeee5555\n\
+                 cccc3333\tcccc333\tAda\t2\tthen\t\tOlder one\tdddd4444\n\
+                 dddd4444\tdddd444\tAda\t1\tthen\t\tFirst\t\n",
+            ),
+            ..Details::default()
+        });
+        // What git says is on the upstream branch.
+        *backend.pushed.lock().unwrap() = vec!["cccc3333".into(), "dddd4444".into()];
+        let mut app = app_with(backend.clone(), None);
+        app.cards = vec![Card::new(PathBuf::from("/x/a"))];
+        let runs = || -> Vec<Vec<String>> {
+            let runs = backend.runs.lock().unwrap();
+            runs.iter().map(|r| r.1.clone()).collect()
+        };
+        // The card is read again after every command, and what was read
+        // before may still be on its way: set anew before each act.
+        let read_as = |app: &mut App, snap: Snapshot| {
+            *backend.snapshot.lock().unwrap() = Some(snap.clone());
+            app.cards[0].probe = Some(Ok(snap));
+        };
+        let on_main = || {
+            let upstream = Upstream::Tracking {
+                ahead: 2,
+                behind: 0,
+            };
+            let mut snap = snapshot(Counts::default(), upstream, &["main"]);
+            snap.status.tracking = Some("origin/main".into());
+            snap
+        };
+
+        // Without an open view there is nothing to rewrite.
+        read_as(&mut app, on_main());
+        assert!(!app.can_rewrite_commit(Reword, "aaaa1111"));
+        app.start_rewrite(Drop, "aaaa1111");
+
+        app.open_repo_view(Path::new("/x/a"));
+        settle(&mut app, |a| {
+            a.repo_view.as_ref().unwrap().details.is_some()
+        });
+
+        // Only in the Commits tab.
+        read_as(&mut app, on_main());
+        app.switch_repo_tab(RepoTab::Reflog);
+        assert!(!app.can_rewrite_commit(Reword, "aaaa1111"));
+        assert!(!app.can_rewrite_commit(Drop, "aaaa1111"));
+        app.start_rewrite(Reword, "aaaa1111");
+        app.switch_repo_tab(RepoTab::Commits);
+
+        // Not in a rebase.
+        let mut rebasing = on_main();
+        rebasing.state = RepoState::Rebasing;
+        read_as(&mut app, rebasing.clone());
+        assert!(!app.can_rewrite_commit(Reword, "aaaa1111"));
+        app.start_rewrite(Drop, "aaaa1111");
+        assert!(app.repo_view.as_ref().unwrap().rewrite_wanted.is_none());
+
+        // A merge is neither reworded nor dropped; the first commit of the
+        // repository is reworded only; a commit that is not listed neither.
+        read_as(&mut app, on_main());
+        assert!(app.can_rewrite_commit(Reword, "aaaa1111"));
+        assert!(app.can_rewrite_commit(Drop, "aaaa1111"));
+        assert!(!app.can_rewrite_commit(Reword, "bbbb2222"));
+        assert!(!app.can_rewrite_commit(Drop, "bbbb2222"));
+        assert!(app.can_rewrite_commit(Reword, "dddd4444"));
+        assert!(!app.can_rewrite_commit(Drop, "dddd4444"));
+        assert!(!app.can_rewrite_commit(Reword, "ffff6666"));
+        app.start_rewrite(Drop, "dddd4444");
+        app.start_rewrite(Reword, "bbbb2222");
+        assert!(app.repo_view.as_ref().unwrap().rewrite_wanted.is_none());
+        assert!(runs().is_empty());
+
+        // A drop asks first, once git answered; a pushed commit warns.
+        app.start_rewrite(Drop, "cccc3333");
+        assert!(app.confirm.is_none(), "git has not answered yet");
+        settle(&mut app, |a| a.confirm.is_some());
+        let pending = app.confirm.clone().unwrap();
+        assert_eq!(pending.repos, [PathBuf::from("/x/a")]);
+        let (heading, question) = pending.ask.unwrap();
+        assert_eq!(heading, "Drop commit");
+        assert_eq!(
+            question,
+            "Drop cccc333 \"Older one\"? The commit is removed from the branch. \
+             This commit is already on origin/main; dropping it needs a force push."
+        );
+        assert!(app.repo_view.as_ref().unwrap().rewrite_wanted.is_none());
+        assert!(runs().is_empty(), "nothing ran yet");
+        app.confirm_run();
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 1);
+        assert_eq!(
+            runs()[0],
+            [
+                "rebase",
+                "--autostash",
+                "--rebase-merges",
+                "--onto",
+                "cccc3333^",
+                "cccc3333"
+            ]
+        );
+
+        // An unpushed commit is dropped without the warning.
+        read_as(&mut app, on_main());
+        app.start_rewrite(Drop, "aaaa1111");
+        settle(&mut app, |a| a.confirm.is_some());
+        assert_eq!(
+            app.confirm.clone().unwrap().ask.unwrap().1,
+            "Drop aaaa111 \"Newest\"? The commit is removed from the branch."
+        );
+        app.cancel_run();
+        assert_eq!(runs().len(), 1);
+
+        // An older commit is picked and reworded in the commit box, which
+        // has its whole message and warns for a pushed commit.
+        read_as(&mut app, on_main());
+        app.start_rewrite(Reword, "cccc3333");
+        assert!(app.commit_dialog.is_none(), "nothing is read yet");
+        settle(&mut app, |a| a.commit_dialog.is_some());
+        let dialog = app.commit_dialog.clone().unwrap();
+        assert_eq!(dialog.title(), "Reword cccc333");
+        assert_eq!(dialog.reword.as_deref(), Some("cccc3333"));
+        assert!(!dialog.amend);
+        assert_eq!(dialog.text, "Fix the thing\n\nBecause it was broken.");
+        assert_eq!(
+            dialog.warning.as_deref(),
+            Some("This commit is already on origin/main; rewording it needs a force push.")
+        );
+        assert_eq!(
+            app.repo_view.as_ref().unwrap().selected,
+            Some(DiffTarget::Commit("cccc3333".into()))
+        );
+        // Sending writes a commit that carries the message, and a rebase
+        // that needs no editor folds it in.
+        app.commit_dialog.as_mut().unwrap().text = "Older, better".into();
+        app.send_commit();
+        settle(&mut app, |a| a.commit_dialog.is_none());
+        let ran = runs();
+        assert_eq!(ran.len(), 3);
+        assert_eq!(ran[1][..4], ["commit", "--only", "--allow-empty", "--file"]);
+        assert_eq!(
+            std::fs::read_to_string(&ran[1][4]).unwrap(),
+            "amend! cccc3333\n\nOlder, better"
+        );
+        assert_eq!(
+            ran[2],
+            [
+                "-c",
+                "sequence.editor=true",
+                "rebase",
+                "-i",
+                "--autosquash",
+                "--autostash",
+                "--rebase-merges",
+                "cccc3333^"
+            ]
+        );
+
+        // The first commit of the repository is rebased from the root.
+        read_as(&mut app, on_main());
+        app.start_rewrite(Reword, "dddd4444");
+        settle(&mut app, |a| a.commit_dialog.is_some());
+        assert_eq!(
+            app.commit_dialog.as_ref().unwrap().title(),
+            "Reword dddd444"
+        );
+        app.send_commit();
+        settle(&mut app, |a| a.commit_dialog.is_none());
+        let ran = runs();
+        assert_eq!(ran.len(), 5);
+        assert_eq!(ran[4].last().map(String::as_str), Some("--root"));
+
+        // The newest commit is amended, message only, and does not warn.
+        read_as(&mut app, on_main());
+        app.start_rewrite(Reword, "aaaa1111");
+        settle(&mut app, |a| a.commit_dialog.is_some());
+        let dialog = app.commit_dialog.as_mut().unwrap();
+        assert_eq!(dialog.warning, None);
+        dialog.text = "Newest, better".into();
+        app.send_commit();
+        settle(&mut app, |a| a.commit_dialog.is_none());
+        let ran = runs();
+        assert_eq!(ran.len(), 6);
+        assert_eq!(ran[5][..4], ["commit", "--amend", "--only", "--file"]);
+        assert_eq!(
+            std::fs::read_to_string(&ran[5][4]).unwrap(),
+            "Newest, better"
+        );
+
+        // A message that cannot be sent any more says so and runs nothing.
+        read_as(&mut app, on_main());
+        app.start_rewrite(Reword, "cccc3333");
+        settle(&mut app, |a| a.commit_dialog.is_some());
+        read_as(&mut app, rebasing);
+        app.send_commit();
+        let dialog = app.commit_dialog.clone().unwrap();
+        assert_eq!(
+            dialog.error.as_deref(),
+            Some("This commit cannot be reworded now.")
+        );
+        assert_eq!(dialog.running, None);
+        assert_eq!(runs().len(), 6);
     }
 
     #[test]

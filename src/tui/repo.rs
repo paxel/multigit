@@ -11,7 +11,7 @@ use super::widgets::{Item, Menu, plain};
 use crate::app::{RepoView, TextOf};
 use crate::domain::details::{ChangeKind, DiffTarget, LineKind, RepoTab, file_lines, file_rows};
 use crate::domain::naming::title;
-use crate::domain::rewrite::ResetMode;
+use crate::domain::rewrite::{ResetMode, RewriteAct};
 use crate::domain::staging::{FileAct, FileState, StashAct};
 use crate::domain::status::RepoState;
 use crate::domain::stopped::{Side, StopAct, stop_acts, stopped_text};
@@ -268,10 +268,34 @@ fn revert_commit(app: &App, row: &ViewRow) -> Option<String> {
     app.can_revert(hash).then(|| hash.clone())
 }
 
+/// The commit of a Commits row, when it can be reworded or dropped.
+fn rewrite_commit(app: &App, row: &ViewRow, act: RewriteAct) -> Option<String> {
+    let Pick::Select(DiffTarget::Commit(hash)) = &row.pick else {
+        return None;
+    };
+    app.can_rewrite_commit(act, hash).then(|| hash.clone())
+}
+
+/// What the menu of a commit offers besides what every commit has.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Offered {
+    amend: bool,
+    revert: bool,
+    reword: bool,
+    drop: bool,
+    reset: bool,
+}
+
 /// The menu of a Commits or Reflog row: what `a`, `c` and `p` do there,
-/// with `amend` what `A` does, with `revert` what `V` does and with
-/// `reset` what `R` does.
-fn commit_menu(hash: &str, amend: bool, revert: bool, reset: bool) -> Menu {
+/// and of what is offered what `A`, `V`, `W`, `D` and `R` do.
+fn commit_menu(hash: &str, offered: Offered) -> Menu {
+    let Offered {
+        amend,
+        revert,
+        reword,
+        drop,
+        reset,
+    } = offered;
     let short: String = hash.chars().take(10).collect();
     let mut items = vec![
         apply_item(hash),
@@ -283,6 +307,12 @@ fn commit_menu(hash: &str, amend: bool, revert: bool, reset: bool) -> Menu {
     }
     if revert {
         items.push(Item::new("Revert", Action::Key(KeyCode::Char('V'))));
+    }
+    if reword {
+        items.push(Item::new("Reword\u{2026}", Action::Key(KeyCode::Char('W'))));
+    }
+    if drop {
+        items.push(Item::new("Drop\u{2026}", Action::Key(KeyCode::Char('D'))));
     }
     if reset {
         items.push(reset_item());
@@ -611,6 +641,19 @@ fn list_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('V') => {
             if let Some(hash) = all.get(at).and_then(|row| revert_commit(app, row)) {
                 app.revert(&hash);
+            }
+        }
+        KeyCode::Char('W') => {
+            let row = all.get(at);
+            if let Some(hash) = row.and_then(|row| rewrite_commit(app, row, RewriteAct::Reword)) {
+                app.gui.commit_cursor = usize::MAX;
+                app.start_rewrite(RewriteAct::Reword, &hash);
+            }
+        }
+        KeyCode::Char('D') => {
+            let row = all.get(at);
+            if let Some(hash) = row.and_then(|row| rewrite_commit(app, row, RewriteAct::Drop)) {
+                app.start_rewrite(RewriteAct::Drop, &hash);
             }
         }
         // Nothing happens while no operation is stopped.
@@ -955,10 +998,14 @@ pub fn mouse(app: &mut App, column: u16, row: u16, kind: MouseAt) {
                 if !picked {
                     pick(app, entry);
                 }
-                let amend = amendable_row(app, entry);
-                let revert = revert_commit(app, entry).is_some();
-                let reset = reset_commit(app, entry).is_some();
-                app.gui.mode = Mode::Menu(commit_menu(&hash, amend, revert, reset));
+                let offered = Offered {
+                    amend: amendable_row(app, entry),
+                    revert: revert_commit(app, entry).is_some(),
+                    reword: rewrite_commit(app, entry, RewriteAct::Reword).is_some(),
+                    drop: rewrite_commit(app, entry, RewriteAct::Drop).is_some(),
+                    reset: reset_commit(app, entry).is_some(),
+                };
+                app.gui.mode = Mode::Menu(commit_menu(&hash, offered));
                 return;
             }
             if files_tab(app)

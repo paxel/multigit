@@ -156,6 +156,20 @@ aborted as below. A merge commit does not offer it. It is offered while a
 branch is checked out and no rebase or merge is in progress; git's output is
 in the output panel.
 
+**Reword…** and **Drop…** in the right-click menu of a commit in the Commits
+tab rewrite the branch. Reword opens the commit box, headed **Reword** and
+the commit's short hash, with the commit's whole message; committing gives
+the commit the new message and nothing else, what is staged stays out of it.
+Drop removes the commit from the branch, and asks first. Both rebase the
+commits that follow: later merges are made again, uncommitted changes are
+put aside and brought back (a staged change to a file git knows comes back
+unstaged), and a conflict leaves the rebase stopped, to be continued or
+aborted as below. When the commit is already on the upstream branch, the box
+or the question says that this needs a force push. A merge commit offers
+neither, and the first commit of the repository is reworded but not dropped.
+They are offered while a branch is checked out and no rebase or merge is in
+progress; git's output is in the output panel.
+
 While the repository is in a rebase, merge, revert, cherry-pick or `git am`
 that stopped on a conflict, whoever started it, the heading of the view says
 so (`rebase stopped`) and offers **Continue**, **Skip** (not for a merge)
@@ -439,6 +453,9 @@ amends it: the commit box opens with its message, as in the window.
 a menu offers Soft, Mixed and Hard, as in the window, and Hard asks first.
 `V` on a commit of the Commits tab reverts it, as in the window; not on a
 merge commit.
+`W` on a commit of the Commits tab rewords it in the commit box and `D`
+drops it after asking, as in the window; not on a merge commit, and `D` not
+on the first commit of the repository.
 While a rebase, merge, revert, cherry-pick or `git am` is stopped, the line
 on top says so and `C` continues it, `S` skips the commit (not in a merge)
 and `X` aborts it after asking; `d` and the right click on a file in
@@ -465,7 +482,8 @@ commit (one on `(p goes there)` lists the parents), and a click on the hash, the
 branch or tag name copies it. A right click on a row of Commits or Reflog
 offers **Apply to repositories…**, **Copy…** and **Go to parent…**, as `a`,
 `c` and `p` do, and on the newest commit of Commits **Amend…**, as `A`
-does, and on a commit of Commits that is no merge **Revert**, as `V` does;
+does, and on a commit of Commits that is no merge **Revert**, **Reword…**
+and **Drop…**, as `V`, `W` and `D` do;
 the menu of a Graph row has **Apply to repositories…** too, and all
 three have **Reset to here…**, as `R` does.
 The wheel scrolls the list or the right side, whichever lies under the

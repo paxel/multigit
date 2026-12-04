@@ -111,11 +111,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         height,
     };
     frame.render_widget(Clear, area);
-    let block = Block::bordered().title(if dialog.amend {
-        " Amend the last commit "
-    } else {
-        " Commit "
-    });
+    let block = Block::bordered().title(format!(" {} ", dialog.title()));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let mut lines = Vec::new();

@@ -2903,6 +2903,98 @@ fn revert_in_the_menu_of_a_commit_runs_at_once_and_a_merge_does_not_offer_it() {
     assert!(h.query_by_label("Revert").is_none());
 }
 
+#[test]
+fn reword_and_drop_in_the_menu_of_a_commit_open_the_box_and_ask_first() {
+    use crate::domain::details::{Details, RepoTab, parse_log};
+    let backend = Arc::new(FakeBackend::default());
+    *backend.details.lock().unwrap() = Some(Details {
+        commits: parse_log(
+            "aaaabbbb\taaaabbb\tAda Lovelace\t1700000000\t2023-11-14 22:13\t\tFix the thing\tccccdddd\n\
+             ccccdddd\tccccddd\tAda Lovelace\t1600000000\t2020-09-13 12:26\t\tMerge side\teeee0000 ffff1111\n\
+             eeee0000\teeee000\tAda Lovelace\t1500000000\t2017-07-14 02:40\t\tOlder one\t99990000\n\
+             99990000\t9999000\tAda Lovelace\t1400000000\t2014-05-13 16:53\t\tFirst\t\n",
+        ),
+        ..Details::default()
+    });
+    // What git says is on the upstream branch.
+    *backend.pushed.lock().unwrap() = vec!["eeee0000".into(), "99990000".into()];
+    let mut h = harness(marked_app(backend.clone(), &[]));
+    h.run();
+    view_open(&mut h);
+    h.state_mut().switch_repo_tab(RepoTab::Commits);
+    h.run();
+    // The window fetches in the background too: that is not what was
+    // clicked.
+    let clicked = || -> Vec<String> {
+        let runs = backend.runs.lock().unwrap();
+        runs.iter()
+            .map(|run| run.1.join(" "))
+            .filter(|line| !line.starts_with("fetch"))
+            .collect()
+    };
+
+    // The first commit of the repository is reworded, not dropped: the
+    // commit box opens on it and says that it is pushed.
+    h.get_by_label("AL 9999000 First").click_secondary();
+    h.run();
+    assert!(h.query_by_label("Drop\u{2026}").is_none());
+    h.get_by_label("Reword\u{2026}").click();
+    h.run();
+    settle(&mut h, |a| a.commit_dialog.is_some());
+    h.run();
+    h.get_by_label("Reword 9999000");
+    h.get_by_label(
+        "This commit is already on the upstream branch; rewording it needs a force push.",
+    );
+    let dialog = h.state().commit_dialog.clone().unwrap();
+    assert_eq!(dialog.text, "Fix the thing\n\nBecause it was broken.");
+    assert_eq!(dialog.reword.as_deref(), Some("99990000"));
+    h.state_mut().commit_dialog.as_mut().unwrap().text = "First, better".into();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
+    h.run();
+    settle(&mut h, |a| a.commit_dialog.is_none());
+    h.run();
+    let ran = clicked();
+    assert_eq!(ran.len(), 2, "{ran:?}");
+    assert!(ran[0].starts_with("commit --only --allow-empty --file "));
+    assert_eq!(
+        ran[1],
+        "-c sequence.editor=true rebase -i --autosquash --autostash --rebase-merges --root"
+    );
+
+    // Drop asks first, over the view, and warns for a pushed commit.
+    h.get_by_label("AL eeee000 Older one").click_secondary();
+    h.run();
+    h.get_by_label("Reword\u{2026}");
+    h.get_by_label("Drop\u{2026}").click();
+    h.run();
+    settle(&mut h, |a| a.confirm.is_some());
+    h.run();
+    h.get_by_label("Drop commit");
+    h.get_by_label(
+        "Drop eeee000 \"Older one\"? The commit is removed from the branch. \
+         This commit is already on the upstream branch; dropping it needs a force push.",
+    );
+    assert_eq!(clicked().len(), 2, "nothing ran yet");
+    button(&h, "Run").click();
+    h.run();
+    settle(&mut h, |_| clicked().len() >= 3);
+    h.run();
+    assert_eq!(
+        clicked()[2],
+        "rebase --autostash --rebase-merges --onto eeee0000^ eeee0000"
+    );
+    assert!(h.state().repo_view.is_some());
+
+    // A merge has the rest of the menu, and neither of the two.
+    h.get_by_label("AL ccccddd Merge side").click_secondary();
+    h.run();
+    h.get_by_label("Apply to repositories\u{2026}");
+    h.get_by_label("Reset to here");
+    assert!(h.query_by_label("Reword\u{2026}").is_none());
+    assert!(h.query_by_label("Drop\u{2026}").is_none());
+}
+
 /// A harness whose board shows these repositories, all read, as compact rows.
 fn rows_harness(paths: &[&str], change: impl Fn(&mut App)) -> Harness<'static, App> {
     let backend = Arc::new(FakeBackend::default());

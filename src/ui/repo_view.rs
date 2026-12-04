@@ -10,7 +10,7 @@ use crate::domain::details::{
 };
 use crate::domain::graph::{GraphData, GraphRow, LabelKind, RowKind, graph_rows, labels};
 use crate::domain::naming::title;
-use crate::domain::rewrite::ResetMode;
+use crate::domain::rewrite::{ResetMode, RewriteAct};
 use crate::domain::staging::{FileAct, FileState, Staged, StashAct, files_of, staged};
 use crate::domain::status::RepoState;
 use crate::domain::stopped::{Side, StopAct, stop_acts, stopped_text};
@@ -50,6 +50,8 @@ enum Act {
     Reset(ResetMode, String),
     /// Revert this commit: a new commit that undoes it.
     Revert(String),
+    /// Reword or drop this commit.
+    Rewrite(RewriteAct, String),
     /// Apply, pop or drop the stash git names so.
     Stash(StashAct, String),
     /// Stage the file or folder at this path, or unstage it when it is
@@ -185,6 +187,7 @@ impl App {
             Some(Act::Apply(hash)) => self.start_apply(&hash),
             Some(Act::Reset(mode, hash)) => self.reset_to(mode, &hash),
             Some(Act::Revert(hash)) => self.revert(&hash),
+            Some(Act::Rewrite(rewrite, hash)) => self.start_rewrite(rewrite, &hash),
             Some(Act::Stash(stash_act, name)) => self.stash_act(stash_act, &name),
             Some(Act::Stage(path)) => self.toggle_staged(&path),
             Some(Act::File(file_act, path)) => self.file_act(file_act, &path),
@@ -581,7 +584,8 @@ fn now() -> i64 {
 /// A row of the commit list: the author's initials in the author's color,
 /// the short hash and the title, and the age at the right edge. With
 /// `amend` its menu offers to amend it, with `reset` to reset the branch
-/// to it and, unless it is a merge, to revert it: both are offered while
+/// to it and, unless it is a merge, to revert, reword and drop it (the
+/// first commit of the repository is not dropped): all are offered while
 /// the branch can be rewritten.
 fn commit_row(
     ui: &mut Ui,
@@ -639,6 +643,20 @@ fn commit_row(
                         .on_hover_text("A new commit that undoes this one");
                     if entry.clicked() {
                         *act = Some(Act::Revert(commit.hash.clone()));
+                    }
+                    let entry = ui
+                        .button("Reword\u{2026}")
+                        .on_hover_text("Change its message; the commits after it are rebased");
+                    if entry.clicked() {
+                        *act = Some(Act::Rewrite(RewriteAct::Reword, commit.hash.clone()));
+                    }
+                    if !commit.root {
+                        let entry = ui.button("Drop\u{2026}").on_hover_text(
+                            "Remove it from the branch; the commits after it are rebased",
+                        );
+                        if entry.clicked() {
+                            *act = Some(Act::Rewrite(RewriteAct::Drop, commit.hash.clone()));
+                        }
                     }
                 }
                 if reset {

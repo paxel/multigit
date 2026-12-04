@@ -2,6 +2,7 @@
 
 use crate::domain::command::{shell_flag, shell_program};
 use crate::domain::output::ProcessOutput;
+use crate::domain::rewrite::KEEP_TODO;
 use crate::domain::stopped::KEEP_MESSAGES;
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -116,8 +117,12 @@ impl GitRunner {
         }
         // The editor of the environment comes before the one a command
         // names, so the stand-in gives way to "keep the messages".
-        if keeps_messages(args) {
+        if sets(args, KEEP_MESSAGES) {
             cmd.env_remove("GIT_EDITOR");
+        }
+        // The same for a rebase that takes its list of steps as it is.
+        if sets(args, KEEP_TODO) {
+            cmd.env_remove("GIT_SEQUENCE_EDITOR");
         }
         cmd.args(args);
         Self::output(cmd)
@@ -263,13 +268,14 @@ fn is_ssh_url(url: &str) -> bool {
         .is_some_and(|(host, _)| !host.is_empty() && !host.contains('/'))
 }
 
-/// Whether the command asks with `-c core.editor=true` for messages that
-/// stay as they are. Any other editor a command names stays the stand-in:
-/// there is no terminal for it.
-fn keeps_messages<S: AsRef<OsStr>>(args: &[S]) -> bool {
+/// Whether the command asks with `-c <setting>` for an editor that leaves
+/// things as they are: `core.editor=true` for the messages,
+/// `sequence.editor=true` for the steps of a rebase. Any other editor a
+/// command names stays the stand-in: there is no terminal for it.
+fn sets<S: AsRef<OsStr>>(args: &[S], setting: &str) -> bool {
     args.windows(2).any(|pair| {
         matches!(pair, [option, value]
-            if option.as_ref() == OsStr::new("-c") && value.as_ref() == OsStr::new(KEEP_MESSAGES))
+            if option.as_ref() == OsStr::new("-c") && value.as_ref() == OsStr::new(setting))
     })
 }
 
@@ -337,6 +343,70 @@ mod tests {
         assert_eq!(repo.git(&["log", "-1", "--format=%s"]).trim(), "a.txt");
         assert_eq!(repo.git(&["log", "-2", "--format=%s"]).lines().count(), 2);
         assert!(!repo.path().join(".git/rebase-merge").exists());
+    }
+
+    #[test]
+    fn commits_are_reworded_and_dropped_without_an_editor_and_local_changes_stay() {
+        use crate::domain::rewrite::{drop_args, reword_note, reword_steps};
+        let repo = TestRepo::new();
+        repo.commit("a.txt", "a\n");
+        repo.commit("b.txt", "b\n");
+        repo.commit("c.txt", "c\n");
+        // Work that is not committed: a changed file and a staged new one.
+        repo.write("a.txt", "changed\n");
+        repo.write("d.txt", "d\n");
+        repo.git(&["add", "d.txt"]);
+        let runner = isolated_runner();
+        let file = repo.path().with_file_name("message.txt");
+        let path = file.to_string_lossy().into_owned();
+        let hash_of = |rev: &str| repo.git(&["rev-parse", rev]).trim().to_owned();
+        let subjects = || repo.git(&["log", "--format=%s"]);
+        let files_of = |rev: &str| repo.git(&["show", "--format=", "--name-only", rev]);
+        let run_all = |steps: Vec<Vec<String>>| {
+            for step in steps {
+                let out = runner.run(repo.path(), &step).unwrap();
+                assert!(out.success(), "{step:?}: {out:?}");
+            }
+        };
+
+        // A rebase that asks for its steps finds no editor, and ends.
+        let asks = ["rebase", "-i", "--autostash", "HEAD~1"];
+        let out = runner.run(repo.path(), &asks).unwrap();
+        assert!(!out.success(), "{out:?}");
+        assert!(!repo.path().join(".git/rebase-merge").exists());
+
+        // An older commit gets its new message; what is staged is not in it.
+        let older = hash_of("HEAD~1");
+        std::fs::write(&file, reword_note(&older, "B reworded\n\nWith a body.")).unwrap();
+        run_all(reword_steps(&older, &path, false, false));
+        assert_eq!(subjects(), "c.txt\nB reworded\na.txt\n");
+        let body = repo.git(&["log", "-1", "--format=%b", "HEAD~1"]);
+        assert_eq!(body.trim(), "With a body.");
+        assert_eq!(files_of("HEAD~1").trim(), "b.txt");
+        assert!(!repo.path().join(".git/rebase-merge").exists());
+
+        // The first commit of the repository too.
+        let root = hash_of("HEAD~2");
+        std::fs::write(&file, reword_note(&root, "A reworded")).unwrap();
+        run_all(reword_steps(&root, &path, false, true));
+        assert_eq!(subjects(), "c.txt\nB reworded\nA reworded\n");
+
+        // The newest is amended, without what is staged.
+        std::fs::write(&file, "C reworded").unwrap();
+        run_all(reword_steps(&hash_of("HEAD"), &path, true, false));
+        assert_eq!(subjects(), "C reworded\nB reworded\nA reworded\n");
+        assert_eq!(files_of("HEAD").trim(), "c.txt");
+
+        // A dropped commit is gone, and what followed it stays.
+        run_all(vec![drop_args(&hash_of("HEAD~1"))]);
+        assert_eq!(subjects(), "C reworded\nA reworded\n");
+        assert!(!repo.path().join("b.txt").exists());
+
+        // The local changes came back each time.
+        let read = |name: &str| std::fs::read_to_string(repo.path().join(name)).unwrap();
+        assert_eq!(read("a.txt"), "changed\n");
+        assert_eq!(read("d.txt"), "d\n");
+        assert_eq!(read("c.txt"), "c\n");
     }
 
     #[test]

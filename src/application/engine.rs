@@ -66,6 +66,12 @@ pub trait Backend: Send + Sync + 'static {
         let _ = query;
         Vec::new()
     }
+    /// Whether the commit `hash` is on the upstream branch of the
+    /// checked-out one. Read-only; same rule as the lists.
+    fn on_upstream(&self, dir: &Path, hash: &str) -> bool {
+        let _ = (dir, hash);
+        false
+    }
 }
 
 /// What made a probe run.
@@ -137,6 +143,12 @@ pub enum Event {
         repo: PathBuf,
         target: DiffTarget,
         result: Result<String, String>,
+    },
+    /// Whether the commit `hash` is on the upstream branch was read.
+    OnUpstream {
+        repo: PathBuf,
+        hash: String,
+        on: bool,
     },
 }
 
@@ -435,6 +447,16 @@ impl Engine {
         });
     }
 
+    /// Ask whether the commit `hash` is on the upstream branch (sends
+    /// [`Event::OnUpstream`]).
+    pub fn load_on_upstream(&self, repo: PathBuf, hash: String) {
+        let shared = self.shared.clone();
+        thread::spawn(move || {
+            let on = shared.backend.on_upstream(&repo, &hash);
+            shared.send(Event::OnUpstream { repo, hash, on });
+        });
+    }
+
     /// Load git's option list for `command` (sends [`Event::Options`]).
     pub fn load_options(&self, dir: PathBuf, command: String) {
         let shared = self.shared.clone();
@@ -546,6 +568,7 @@ mod tests {
                 tags: Vec::new(),
                 subject: String::new(),
                 merge: false,
+                root: false,
             };
             // A history of 150 commits.
             Ok((skip..150.min(skip + LOG_PAGE)).map(entry).collect())

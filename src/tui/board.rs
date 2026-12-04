@@ -46,6 +46,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("  c", "Files: commit what is staged (Ctrl+S sends)"),
     ("  A", "Commits: amend the newest commit"),
     ("  V", "Commits: revert the commit"),
+    ("  W / D", "Commits: reword / drop the commit"),
     ("  R", "a commit: reset the branch to it (not in Stash)"),
     (
         "  C / S / X",

@@ -42,11 +42,7 @@ impl App {
         let (mut send, mut cancel) = (false, false);
         egui::Modal::new(egui::Id::unique("commit-dialog")).show(ui.ctx(), |ui| {
             ui.set_width(600.0);
-            ui.heading(if dialog.amend {
-                "Amend the last commit"
-            } else {
-                "Commit"
-            });
+            ui.heading(dialog.title());
             if let Some(warning) = &dialog.warning {
                 ui.colored_label(ui.visuals().warn_fg_color, warning);
             }

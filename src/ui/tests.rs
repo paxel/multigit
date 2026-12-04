@@ -2135,7 +2135,8 @@ fn kawaii_theme_animates_with_focus_and_stands_still_without() {
     assert!((top(&h) - y).abs() > 0.01, "the card bobbed");
     // The click target stays under a card that moves.
     // Empty space right of the name; `click_at` would wait for a still picture.
-    let space = h.get_by_label("repo3").rect().right_center() + egui::vec2(40.0, 0.0);
+    // A card of the first row: the output panel can cover the second one.
+    let space = h.get_by_label("repo2").rect().right_center() + egui::vec2(40.0, 0.0);
     h.event(egui::Event::PointerMoved(space));
     for pressed in [true, false] {
         h.event(egui::Event::PointerButton {
@@ -2147,7 +2148,7 @@ fn kawaii_theme_animates_with_focus_and_stands_still_without() {
     }
     h.step();
     h.step();
-    assert!(h.state().marked.contains(&PathBuf::from("/r/repo3")));
+    assert!(h.state().marked.contains(&PathBuf::from("/r/repo2")));
 
     // Without focus: no frame asked for, a frozen clock, a frozen picture.
     h.input_mut().focused = false;

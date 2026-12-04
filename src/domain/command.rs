@@ -1,6 +1,7 @@
 //! What a command line or button runs: git arguments, or a shell line when it
 //! starts with `!`.
 
+use crate::domain::back::BackToMain;
 use crate::domain::system::System;
 use std::ffi::OsString;
 
@@ -21,6 +22,8 @@ pub enum Job {
     },
     /// Commit `hash` melded into its parent, with the message in `file`.
     Meld { hash: String, file: String },
+    /// Back to the main branch from a branch whose upstream is gone.
+    BackToMain(BackToMain),
 }
 
 /// The text after a leading `!`, trimmed; `None` for a git line.

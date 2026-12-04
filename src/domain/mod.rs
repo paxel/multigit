@@ -2,6 +2,7 @@
 
 pub mod about;
 pub mod audio;
+pub mod back;
 pub mod board;
 pub mod checkout;
 pub mod command;

@@ -4714,3 +4714,148 @@ fn a_click_on_no_upstream_publishes_the_branch_of_that_row() {
     press(&mut app, KeyCode::Char('x'));
     assert!(!labels(&app).contains(&"Publish".to_owned()));
 }
+
+#[test]
+fn a_click_on_upstream_gone_takes_that_row_back_to_main() {
+    use super::actions::Action;
+    use super::state::Mode;
+    use crate::domain::repo::Snapshot;
+    use crate::domain::status::{Head, RepoState};
+    let backend = Arc::new(FakeBackend::default());
+    let mut app = app_on_front::<Tui>(backend.clone(), Arc::new(FakeDesktop::default()), None);
+    // On the branch topic, whose upstream is gone; the main branch is
+    // known or not.
+    let gone = |heads: &[&str]| {
+        let mut snap = snapshot(Counts::default(), Upstream::Gone, &["main", "topic"]);
+        snap.status.head = Head::Branch("topic".into());
+        snap.status.tracking = Some("origin/topic".into());
+        snap.remote_heads = heads.iter().map(|head| (*head).to_owned()).collect();
+        snap
+    };
+    // alpha can go back; beta is the main branch itself, gamma has no
+    // upstream at all.
+    for name in ["alpha", "beta", "gamma"] {
+        app.cards
+            .push(card(name, Counts::default(), Upstream::None));
+    }
+    let mut main = gone(&["origin/main"]);
+    main.status.head = Head::Branch("main".into());
+    app.cards[1].probe = Some(Ok(main));
+    let alpha = PathBuf::from("/repos/alpha");
+    let beta = PathBuf::from("/repos/beta");
+    // The card is read again after every command: git and the card say
+    // the same.
+    let state = |app: &mut App, snap: Snapshot| {
+        crate::app::tests::settle(app, |app| !app.is_busy(&PathBuf::from("/repos/alpha")));
+        app.handle_events();
+        *backend.snapshot.lock().unwrap() = Some(snap.clone());
+        app.cards[0].probe = Some(Ok(snap));
+    };
+    let ran = |at: usize| {
+        let (repo, args) = backend.runs.lock().unwrap()[at].clone();
+        (repo, args.join(" "))
+    };
+    let count = || backend.runs.lock().unwrap().len();
+    // What takes alpha back on a click: its cell in the table, and the
+    // text in the detail strip while alpha is the selected row.
+    let cells = |app: &mut App| -> Vec<ratatui::layout::Rect> {
+        let lines = screen(app, 100, 30);
+        let back = Action::BackToMain(PathBuf::from("/repos/alpha"));
+        let cells: Vec<_> = app
+            .gui
+            .spots
+            .iter()
+            .filter(|spot| spot.button == MouseButton::Left && spot.action == back)
+            .map(|spot| spot.area)
+            .collect();
+        for cell in &cells {
+            assert_eq!(drawn_in(&lines, *cell), "upstream gone");
+        }
+        cells
+    };
+    let labels = |app: &App| -> Vec<String> {
+        let Mode::Menu(menu) = &app.gui.mode else {
+            panic!("no menu is open");
+        };
+        menu.shown().iter().map(|i| i.label.clone()).collect()
+    };
+    let entry = "Back to main".to_owned();
+
+    state(&mut app, gone(&["origin/main"]));
+    app.marked.insert(PathBuf::from("/repos/gamma"));
+    let found = cells(&mut app);
+    assert_eq!(found.len(), 2, "the row and the detail strip");
+    let going_back = app
+        .gui
+        .spots
+        .iter()
+        .filter(|spot| matches!(spot.action, Action::BackToMain(_)))
+        .count();
+    assert_eq!(going_back, 2, "beta and gamma do not go back");
+    let (alpha_y, _) = app.gui.rows_at[0].clone();
+    let (beta_y, _) = app.gui.rows_at[1].clone();
+    let cell = *found.iter().find(|cell| cell.y == alpha_y).unwrap();
+
+    // The same cell of the row on the main branch marks the row, as any
+    // click.
+    click(&mut app, cell.x, beta_y);
+    assert!(app.marked.contains(&beta));
+    assert_eq!(count(), 0);
+    // Beside the text the click on alpha's row marks it, too.
+    click(&mut app, cell.x + cell.width, alpha_y);
+    assert!(app.marked.contains(&alpha));
+    app.marked.remove(&alpha);
+    app.gui.last_click = None;
+    assert_eq!(count(), 0);
+
+    // On the text it takes that one repository back, whatever is marked,
+    // and marks nothing. Nothing is asked; the run is in the output panel.
+    screen(&mut app, 100, 30);
+    click(&mut app, cell.x + cell.width - 1, alpha_y);
+    settle_runs(&mut app, &backend, 1);
+    assert_eq!(ran(0), (alpha.clone(), "back origin topic Stop".to_owned()));
+    assert!(!app.marked.contains(&alpha));
+    assert!(app.confirm.is_none(), "no question first");
+    assert_eq!(app.log.len(), 1);
+    assert_eq!(
+        app.log.last().map(|run| run.command.as_str()),
+        Some("switch main && git pull --ff-only && git branch -d topic")
+    );
+
+    // The text in the detail strip does the same.
+    state(&mut app, gone(&["origin/main"]));
+    app.gui.selected = Some(alpha.clone());
+    let found = cells(&mut app);
+    let strip = *found.iter().find(|cell| cell.y != alpha_y).unwrap();
+    click(&mut app, strip.x, strip.y);
+    settle_runs(&mut app, &backend, 2);
+    assert_eq!(ran(1), (alpha.clone(), "back origin topic Stop".to_owned()));
+
+    // The key path: Back to main in the row's menu, only where it is
+    // offered. A clone that does not know the main branch has it too.
+    state(&mut app, gone(&[]));
+    press(&mut app, KeyCode::Char('x'));
+    assert!(labels(&app).contains(&entry));
+    assert!(!labels(&app).contains(&"Publish".to_owned()));
+    pick(&mut app, "Back to main");
+    assert_eq!(app.gui.mode, Mode::Board);
+    settle_runs(&mut app, &backend, 3);
+    assert_eq!(ran(2), (alpha.clone(), "back origin topic Stop".to_owned()));
+    for other in ["beta", "gamma"] {
+        app.gui.selected = Some(PathBuf::from(format!("/repos/{other}")));
+        press(&mut app, KeyCode::Char('x'));
+        assert!(!labels(&app).contains(&entry), "{other}");
+        press(&mut app, KeyCode::Esc);
+    }
+
+    // A stopped operation: the text takes no click, the menu has no
+    // entry.
+    let mut stopped = gone(&["origin/main"]);
+    stopped.state = RepoState::Rebasing;
+    state(&mut app, stopped);
+    app.gui.selected = Some(alpha.clone());
+    assert!(cells(&mut app).is_empty());
+    press(&mut app, KeyCode::Char('x'));
+    assert!(!labels(&app).contains(&entry));
+    assert_eq!(count(), 3);
+}

@@ -3753,3 +3753,79 @@ fn a_click_on_no_upstream_publishes_the_branch_of_that_card() {
     assert!(h.state().run_ask.is_none());
     assert_eq!(clicked().len(), 3);
 }
+
+#[test]
+fn a_click_on_upstream_gone_takes_that_card_back_to_main() {
+    use crate::domain::repo::Snapshot;
+    use crate::domain::status::Head;
+    let backend = Arc::new(FakeBackend::default());
+    let mut h = harness(marked_app(backend.clone(), &[]));
+    h.run();
+    let repo = PathBuf::from("/repo");
+    // What git says first, then what the card knows: a probe in between
+    // reads the same.
+    let state = |h: &mut Harness<'static, App>, snap: Snapshot| {
+        *backend.snapshot.lock().unwrap() = Some(snap.clone());
+        settle(h, |a| !a.is_busy(std::path::Path::new("/repo")));
+        h.run();
+        h.state_mut().cards[0].probe = Some(Ok(snap));
+        h.run();
+    };
+    // On the branch topic, whose upstream is gone.
+    let gone = |heads: &[&str]| {
+        let mut snap = snapshot(Counts::default(), Upstream::Gone, &["main", "topic"]);
+        snap.status.head = Head::Branch("topic".into());
+        snap.status.tracking = Some("origin/topic".into());
+        snap.remotes = vec![remote("origin", "")];
+        snap.remote_heads = heads.iter().map(|head| (*head).to_owned()).collect();
+        snap
+    };
+    // The window fetches in the background too: that is not what was
+    // clicked.
+    let clicked = || -> Vec<String> {
+        let runs = backend.runs.lock().unwrap();
+        runs.iter()
+            .map(|run| run.1.join(" "))
+            .filter(|line| !line.starts_with("fetch"))
+            .collect()
+    };
+
+    // At once, with no question; the click is the text's and leaves the
+    // mark. The run is in the output panel, named by its commands.
+    state(&mut h, gone(&["origin/main"]));
+    assert!(h.state().log.is_empty());
+    h.get_by_label("upstream gone").click();
+    h.run();
+    settle(&mut h, |_| clicked().len() == 1);
+    assert_eq!(clicked()[0], "back origin topic Stop");
+    assert!(h.state().confirm.is_none(), "no question first");
+    assert!(h.state().marked.contains(&repo));
+    assert_eq!(h.state().log.len(), 1);
+    assert_eq!(
+        h.state().log.last().map(|run| run.command.as_str()),
+        Some("switch main && git pull --ff-only && git branch -d topic")
+    );
+
+    // The compact row has the same text; a clone that does not know the
+    // main branch goes back too.
+    state(&mut h, gone(&[]));
+    h.state_mut().config.compact = true;
+    h.run();
+    h.get_by_label("upstream gone").click();
+    h.run();
+    settle(&mut h, |_| clicked().len() == 2);
+    assert_eq!(clicked()[1], "back origin topic Stop");
+    h.state_mut().config.compact = false;
+    h.run();
+
+    // The main branch itself lost its upstream: the text is plain, and
+    // its click marks the card as any other.
+    let mut main = gone(&["origin/main"]);
+    main.status.head = Head::Branch("main".into());
+    state(&mut h, main);
+    h.get_by_label("upstream gone").click();
+    h.run();
+    assert!(!h.state().marked.contains(&repo));
+    assert_eq!(clicked().len(), 2);
+    assert_eq!(h.state().log.len(), 2);
+}

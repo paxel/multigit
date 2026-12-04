@@ -161,6 +161,7 @@ pub fn probe_full(runner: &GitRunner, dir: &Path) -> Result<Probed, ProbeError> 
         commit,
         remotes,
         push,
+        remote_heads: parse_remote_heads(&refs_out.stdout),
     };
     Ok(Probed {
         snapshot,
@@ -193,7 +194,21 @@ fn repo_state(git_dir: &Path) -> RepoState {
 /// annotated tag points at (empty otherwise), and the date the ref's object
 /// was made (the tag's own date, or the commit's).
 const REF_FORMAT: &str =
-    "--format=%(refname)%09%(objectname)%09%(*objectname)%09%(creatordate:unix)";
+    "--format=%(refname)%09%(objectname)%09%(*objectname)%09%(creatordate:unix)%09%(symref:short)";
+
+/// What the `HEAD` of each remote names in the lines of [`REF_FORMAT`]:
+/// its default branch, as `origin/main`.
+pub fn parse_remote_heads(output: &str) -> Vec<String> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split('\t');
+            let name = fields.next()?.strip_prefix("refs/remotes/")?;
+            let target = fields.nth(3).filter(|target| !target.is_empty())?;
+            name.ends_with("/HEAD").then(|| target.to_owned())
+        })
+        .collect()
+}
 
 /// Sort the lines of [`REF_FORMAT`] into branches, remote branches and tags:
 /// their names for completion, and with commit and date for the card.
@@ -414,6 +429,7 @@ mod tests {
         assert!(snap.status.counts.is_clean());
         assert_eq!(snap.refs.branches, vec!["main".to_owned()]);
         assert_eq!(snap.refs.remote_branches, vec!["origin/main".to_owned()]);
+        assert_eq!(snap.remote_heads, ["origin/main"]);
         assert_eq!(snap.refs.remotes, vec!["origin".to_owned()]);
         // The remote of the branch, with its URL; it pushes there too.
         assert_eq!(snap.status.tracking.as_deref(), Some("origin/main"));
@@ -510,6 +526,14 @@ mod tests {
         );
         assert_eq!(refs.branches, vec!["main"]);
         assert_eq!(refs.remote_branches, vec!["origin/main"]);
+        // What a remote's HEAD names is its default branch.
+        assert_eq!(
+            parse_remote_heads(
+                "refs/heads/main\taaa\t\t100\t\nrefs/remotes/origin/HEAD\taaa\t\t100\torigin/main\n\
+                 refs/remotes/origin/main\taaa\t\t100\t\nrefs/remotes/fork/HEAD\taaa\t\t100\n"
+            ),
+            ["origin/main"]
+        );
         assert_eq!(refs.tags, vec!["v1", "light"]);
         assert_eq!(dated.branches[0].commit, "aaa");
         assert_eq!(dated.remote_branches[0].date, 100);

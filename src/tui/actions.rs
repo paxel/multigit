@@ -5,6 +5,7 @@ use super::favorites;
 use super::folders;
 use super::state::Mode;
 use super::widgets::{Input, Item, Menu};
+use crate::domain::back::LocalChanges;
 use crate::domain::board::SortKey;
 use crate::domain::remote::remote_of;
 use crate::domain::status::Head;
@@ -37,6 +38,9 @@ pub enum Action {
     Remotes(PathBuf),
     /// Publish the branch of this repository: push it and set its upstream.
     Publish(PathBuf),
+    /// Take this repository back to main from a branch whose upstream is
+    /// gone: switch, pull, delete the merged branch.
+    BackToMain(PathBuf),
     /// What can be done with this favorite.
     Favorite(usize),
     /// Show only this favorite's rows, or all again.
@@ -185,6 +189,9 @@ pub fn perform(app: &mut App, action: Action) {
             app.gui.mode = Mode::Menu(menu);
         }
         Action::Publish(path) => app.publish(&path),
+        Action::BackToMain(path) => {
+            app.back_to_main(&path, LocalChanges::Stop);
+        }
         Action::Favorite(index) => {
             let menu = favorites::of(app, index);
             app.gui.mode = Mode::Menu(menu);

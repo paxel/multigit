@@ -67,6 +67,9 @@ pub struct Snapshot {
     /// The name of the remote the branch pushes to. Only asked for with
     /// more than one remote: with one it cannot be another.
     pub push: Option<String>,
+    /// What each remote's `HEAD` names, its default branch, as git writes
+    /// it (`origin/main`); a remote the clone does not know it of has none.
+    pub remote_heads: Vec<String>,
 }
 
 impl Snapshot {
@@ -82,6 +85,7 @@ impl Snapshot {
             commit: None,
             remotes: Vec::new(),
             push: None,
+            remote_heads: Vec::new(),
         }
     }
 

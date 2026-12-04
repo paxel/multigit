@@ -44,6 +44,17 @@ Each card shows:
   several remotes and no `origin` a menu of the remotes asks. The output
   goes to the output panel. The text takes no click when no branch is
   checked out, the branch has no commit, the repository has no remote or an
+  operation is stopped. A click on `upstream gone` (the pull request was
+  merged and the remote branch deleted) takes the repository back to main:
+  it switches to the main branch, pulls fast-forward only and deletes the
+  branch that was left when git sees it as merged (`branch -d`); a branch
+  git does not see as merged, a squashed one for example, stays, and the
+  output panel names it. The main branch is the default branch of the
+  remote (what `origin/HEAD` names); a clone that does not know it asks the
+  remote once (`remote set-head <remote> --auto`). When local changes stop
+  the switch, multigit offers to stash them and switch, as a checkout in
+  the Graph tab does. A pull that cannot fast-forward stops there with what
+  git says. The text takes no click on the main branch itself or while an
   operation is stopped
 - the result of the last command run on it
 - a failed background fetch as one red line (`Error: auth failed`, for
@@ -479,13 +490,15 @@ reversed, struck through when a second press marked the other rows. A click
 on a row selects and marks it. A click on a row's `no upstream`, or on the
 one under the table, publishes the branch of that repository instead, as
 on the card in the window, whatever is marked; the key for it is **Publish**
-in the row's menu.
+in the row's menu. A click on a row's `upstream gone`, or on the one under
+the table, takes that repository back to main in the same way; the key for
+it is **Back to main** in the row's menu.
 
 The row's menu (`x` or a right click) has what a right click on a card has
 in the window: **Switch to**, **Create new branch**, **Switch to tag** and
 **Track remote** for that one repository, with the same lists (typing
 filters them), **Publish** on a branch without upstream that can be
-published, adding to and removing from favorites and **New favorite**,
+published, **Back to main** on a branch whose upstream is gone, adding to and removing from favorites and **New favorite**,
 **Hide** and **Remove from board**, and the card's texts to copy: name, path, branch, tags,
 commit hash, remote URL and the fetch error, which then leaves the row.
 Copying asks the terminal to put the text on its clipboard (the OSC 52

@@ -1,6 +1,7 @@
 //! The engine's [`Backend`] port implemented over the system git.
 
 use crate::application::engine::Backend;
+use crate::domain::back::BackToMain;
 use crate::domain::details::{Details, DiffTarget, LOG_PAGE, LogEntry};
 use crate::domain::graph::GraphData;
 use crate::domain::output::ProcessOutput;
@@ -155,6 +156,10 @@ impl Backend for GitBackend {
 
     fn meld(&self, dir: &Path, hash: &str, file: &str) -> io::Result<ProcessOutput> {
         crate::infrastructure::meld::meld(&self.runner, dir, hash, file)
+    }
+
+    fn back_to_main(&self, dir: &Path, back: &BackToMain) -> io::Result<ProcessOutput> {
+        crate::infrastructure::back::back_to_main(&self.runner, dir, back)
     }
 
     fn meld_facts(&self, dir: &Path, hash: &str, parent: &str) -> Option<MeldFacts> {

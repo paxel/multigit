@@ -9,6 +9,7 @@
 //! - After a command, the repository is probed again right away.
 
 use crate::application::semaphore::Semaphore;
+use crate::domain::back::BackToMain;
 use crate::domain::command::Job;
 use crate::domain::details::{Details, DiffTarget, LOG_PAGE, LogEntry};
 use crate::domain::graph::GraphData;
@@ -78,6 +79,12 @@ pub trait Backend: Send + Sync + 'static {
     fn meld(&self, dir: &Path, hash: &str, file: &str) -> io::Result<ProcessOutput> {
         let _ = (dir, hash, file);
         Err(io::Error::other("melding commits is not supported here"))
+    }
+    /// Take the repository at `dir` back to its main branch: switch to
+    /// it, pull, and delete the branch that was left when it is merged.
+    fn back_to_main(&self, dir: &Path, back: &BackToMain) -> io::Result<ProcessOutput> {
+        let _ = (dir, back);
+        Err(io::Error::other("going back to main is not supported here"))
     }
     /// What is asked before the commit `hash` is melded into `parent`:
     /// both messages, and whether the parent is on the upstream branch.
@@ -364,6 +371,7 @@ impl Engine {
                     Job::Steps(steps) => run_steps(shared.backend.as_ref(), &repo, steps),
                     Job::Apply { source, hash } => shared.backend.apply_commit(&repo, source, hash),
                     Job::Meld { hash, file } => shared.backend.meld(&repo, hash, file),
+                    Job::BackToMain(back) => shared.backend.back_to_main(&repo, back),
                 };
                 let state = match result {
                     Ok(out) => SectionState::Done(out),

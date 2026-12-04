@@ -6,8 +6,11 @@ use crate::application::engine::{Backend, Engine, Event, FETCH_ARGS, Notify, Pro
 use crate::application::music::Music;
 use crate::application::schedule::{Due, Schedule};
 use crate::domain::audio::{self, SAMPLE_RATE, Sound};
+use crate::domain::back::{BackToMain, LocalChanges, back_line, known_main, stopped_in, way_back};
 use crate::domain::board::{SortKey, Sorted, compare, is_ahead, matches_filter};
-use crate::domain::checkout::{Checkout, checkouts, refused_for_changes, stash_before};
+use crate::domain::checkout::{
+    Checkout, STASH_AND_CHECK_OUT, checkouts, refused_for_changes, stash_before, stash_question,
+};
 use crate::domain::command::{Job, display, shell_line};
 use crate::domain::commit_message::{finish, prefill};
 use crate::domain::completion::{RepoValues, Vocabulary, strip_git_prefix};
@@ -145,6 +148,9 @@ enum AfterRun {
     /// The same; when git says that both sides moved, the question how to
     /// pull.
     Pull,
+    /// The way back to main: when local changes stopped the switch, the
+    /// offer to stash them and go.
+    Back(BackToMain),
 }
 
 /// A question whose every answer is a git command in one repository: how
@@ -1384,15 +1390,36 @@ impl<G: Default> App<G> {
                     way.what
                 )
             };
-            let question = format!(
-                "{why} Stash them, untracked files too, and check out? The stash stays in the Stash tab."
-            );
             let steps = vec![stash_before(&way.what), way.args.clone()];
             self.confirm = Some(PendingRun {
                 command: steps_line(&steps),
                 job: Job::Steps(steps),
                 repos: vec![repo.to_path_buf()],
-                ask: Some(("Stash and check out".to_owned(), question)),
+                ask: Some((STASH_AND_CHECK_OUT.to_owned(), stash_question(&why))),
+                commit_after: false,
+            });
+        }
+        // The same offer on the way back to main, which says itself when
+        // local changes stopped its switch.
+        if let AfterRun::Back(back) = &after
+            && back.changes == LocalChanges::Stop
+            && let Some(why) = error.as_deref().and_then(stopped_in)
+        {
+            let back = BackToMain {
+                changes: LocalChanges::Stash,
+                ..back.clone()
+            };
+            let main = self
+                .cards
+                .iter()
+                .find(|card| card.path == repo)
+                .and_then(Card::snapshot)
+                .and_then(known_main);
+            self.confirm = Some(PendingRun {
+                command: back_line(main, &back),
+                job: Job::BackToMain(back),
+                repos: vec![repo.to_path_buf()],
+                ask: Some((STASH_AND_CHECK_OUT.to_owned(), stash_question(why))),
                 commit_after: false,
             });
         }
@@ -1914,6 +1941,28 @@ impl<G: Default> App<G> {
             }
             Push::Plain | Push::Force { .. } | Push::No(_) => {}
         }
+    }
+
+    /// Take `repo` back to its main branch from a branch whose upstream is
+    /// gone: switch to it, pull, and delete the branch that was left when
+    /// git sees it as merged. It runs in the output panel like a card
+    /// button, in that one repository. `changes` says what happens when
+    /// local changes stop the switch: with `Stop` the offer to stash them
+    /// follows. Nothing happens where the way back is not offered.
+    pub fn back_to_main(&mut self, repo: &Path, changes: LocalChanges) -> Option<u64> {
+        let snapshot = self
+            .cards
+            .iter()
+            .find(|card| card.path == repo)
+            .and_then(Card::snapshot)?;
+        let back = way_back(snapshot, changes)?;
+        let line = back_line(known_main(snapshot), &back);
+        let repo = repo.to_path_buf();
+        let id = self.log.start(&line, std::slice::from_ref(&repo));
+        self.engine
+            .run_command(id, &repo, Job::BackToMain(back.clone()));
+        self.view_runs.insert(id, AfterRun::Back(back));
+        Some(id)
     }
 
     /// Fetch in the repository view: all remotes, as the background fetch.
@@ -3297,6 +3346,23 @@ pub(crate) mod tests {
         /// A meld is recorded with the runs, as `meld <hash> <file>`.
         fn meld(&self, dir: &Path, hash: &str, file: &str) -> io::Result<ProcessOutput> {
             let args = vec!["meld".to_owned(), hash.to_owned(), file.to_owned()];
+            self.runs.lock().unwrap().push((dir.to_path_buf(), args));
+            Ok(ProcessOutput {
+                exit_code: Some(0),
+                stdout: String::new(),
+                stderr: String::new(),
+            })
+        }
+
+        /// A way back to main is recorded with the runs, as
+        /// `back <remote> <old> <what local changes do>`.
+        fn back_to_main(&self, dir: &Path, back: &BackToMain) -> io::Result<ProcessOutput> {
+            let args = vec![
+                "back".to_owned(),
+                back.remote.clone(),
+                back.old.clone(),
+                format!("{:?}", back.changes),
+            ];
             self.runs.lock().unwrap().push((dir.to_path_buf(), args));
             Ok(ProcessOutput {
                 exit_code: Some(0),
@@ -6823,6 +6889,161 @@ pub(crate) mod tests {
         app.publish(Path::new("/x/a"));
         assert!(app.run_ask.is_none() && app.confirm.is_none());
         assert_eq!(ran().len(), 2);
+    }
+
+    #[test]
+    fn a_branch_whose_upstream_is_gone_goes_back_to_main() {
+        use crate::domain::back::stopped_line;
+        let backend = Arc::new(FakeBackend::default());
+        let mut app = app_with(backend.clone(), None);
+        app.cards.push(Card::new(PathBuf::from("/x/a")));
+        app.cards.push(Card::new(PathBuf::from("/x/b")));
+        let a = Path::new("/x/a");
+        // The card is read again after every command: git and the card
+        // say the same.
+        let state = |app: &mut App, snap: Snapshot| {
+            settle(app, |a| !a.is_busy(Path::new("/x/a")));
+            app.handle_events();
+            *backend.snapshot.lock().unwrap() = Some(snap.clone());
+            app.cards[0].probe = Some(Ok(snap));
+        };
+        let gone = |heads: &[&str]| {
+            let mut snap = snapshot(Counts::default(), Upstream::Gone, &["main", "topic"]);
+            snap.status.head = Head::Branch("topic".into());
+            snap.status.tracking = Some("origin/topic".into());
+            snap.remote_heads = heads.iter().map(|head| (*head).to_owned()).collect();
+            snap
+        };
+        let ran = || -> Vec<(PathBuf, String)> {
+            let runs = backend.runs.lock().unwrap();
+            runs.iter()
+                .map(|run| (run.0.clone(), run.1.join(" ")))
+                .collect()
+        };
+        let wait = |app: &mut App, count: usize| {
+            settle(app, |_| backend.runs.lock().unwrap().len() >= count);
+        };
+
+        // Not read yet, or unknown: nothing.
+        assert!(app.back_to_main(a, LocalChanges::Stop).is_none());
+        assert!(
+            app.back_to_main(Path::new("/x/unknown"), LocalChanges::Stop)
+                .is_none()
+        );
+        assert!(app.log.is_empty());
+
+        // In that one repository whatever is marked, with no question
+        // first; the run is in the output panel, named by its commands.
+        state(&mut app, gone(&["origin/main"]));
+        app.marked.insert(PathBuf::from("/x/b"));
+        assert!(app.back_to_main(a, LocalChanges::Stop).is_some());
+        assert!(app.confirm.is_none(), "no question first");
+        wait(&mut app, 1);
+        assert_eq!(
+            ran(),
+            [(a.to_path_buf(), "back origin topic Stop".to_owned())]
+        );
+        assert_eq!(app.log.len(), 1);
+        assert_eq!(
+            app.log.last().map(|run| run.command.as_str()),
+            Some("switch main && git pull --ff-only && git branch -d topic")
+        );
+        settle(&mut app, |a| a.view_runs.is_empty());
+        assert!(app.confirm.is_none(), "it went well: nothing is offered");
+
+        // A clone that does not know the main branch: it is asked for on
+        // the way.
+        state(&mut app, gone(&[]));
+        app.back_to_main(a, LocalChanges::Stop);
+        wait(&mut app, 2);
+        assert_eq!(
+            app.log.last().map(|run| run.command.as_str()),
+            Some("switch <main> && git pull --ff-only && git branch -d topic")
+        );
+
+        // Local changes stopped the switch: the offer of the Graph tab's
+        // checkout, and its answer stashes and goes on.
+        state(&mut app, gone(&["origin/main"]));
+        let ended = |app: &mut App, run: u64, stderr: String| {
+            app.handle_event(Event::Section {
+                run,
+                repo: "/x/a".into(),
+                state: SectionState::Done(ProcessOutput {
+                    exit_code: Some(1),
+                    stdout: String::new(),
+                    stderr,
+                }),
+            });
+        };
+        let run = app.back_to_main(a, LocalChanges::Stop).unwrap();
+        let refusal = format!("error: would be overwritten\n{}\n", stopped_line("main"));
+        ended(&mut app, run, refusal.clone());
+        let offer = app.confirm.clone().expect("the offer");
+        assert_eq!(
+            offer.ask,
+            Some((
+                "Stash and check out".to_owned(),
+                "Local changes stop the checkout of main. Stash them, untracked files too, \
+                 and check out? The stash stays in the Stash tab."
+                    .to_owned()
+            ))
+        );
+        assert_eq!(offer.repos, [a.to_path_buf()]);
+        assert_eq!(
+            offer.command,
+            "stash push --include-untracked && git switch main && git pull --ff-only \
+             && git branch -d topic"
+        );
+        // Cancel runs nothing more.
+        wait(&mut app, 3);
+        app.cancel_run();
+        state(&mut app, gone(&["origin/main"]));
+        assert_eq!(ran().len(), 3);
+        app.confirm = Some(offer);
+        app.confirm_run();
+        wait(&mut app, 4);
+        assert_eq!(
+            ran()[3],
+            (a.to_path_buf(), "back origin topic Stash".to_owned())
+        );
+        assert!(app.confirm.is_none());
+
+        // Any other failure, a pull that cannot fast-forward for one,
+        // offers nothing; and nobody is asked where nobody shall be.
+        state(&mut app, gone(&["origin/main"]));
+        let run = app.back_to_main(a, LocalChanges::Stop).unwrap();
+        ended(
+            &mut app,
+            run,
+            "fatal: Not possible to fast-forward, aborting.\n".to_owned(),
+        );
+        assert!(app.confirm.is_none());
+        state(&mut app, gone(&["origin/main"]));
+        let run = app.back_to_main(a, LocalChanges::Skip).unwrap();
+        ended(&mut app, run, refusal);
+        assert!(app.confirm.is_none());
+        wait(&mut app, 6);
+        assert_eq!(
+            ran()[5],
+            (a.to_path_buf(), "back origin topic Skip".to_owned())
+        );
+
+        // The main branch itself, a branch with an upstream, a stopped
+        // operation: nothing.
+        state(&mut app, gone(&["origin/topic"]));
+        assert!(app.back_to_main(a, LocalChanges::Stop).is_none());
+        let mut tracking = gone(&["origin/main"]);
+        tracking.status.upstream = Upstream::Tracking {
+            ahead: 0,
+            behind: 0,
+        };
+        state(&mut app, tracking);
+        assert!(app.back_to_main(a, LocalChanges::Stop).is_none());
+        let mut stopped = gone(&["origin/main"]);
+        stopped.state = RepoState::Merging;
+        state(&mut app, stopped);
+        assert!(app.back_to_main(a, LocalChanges::Stop).is_none());
+        assert_eq!(ran().len(), 6);
     }
 
     #[test]

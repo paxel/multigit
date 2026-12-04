@@ -1,5 +1,6 @@
 //! Drawing of the board: toolbar, cards, output panel, CLI, toasts, dialogs.
 
+use crate::domain::back::{LocalChanges, back_hint, can_go_back};
 use crate::domain::board::SortKey;
 use crate::domain::command::{Job, display, shell_name, shell_program};
 use crate::domain::critters::{self, Troupe};
@@ -185,6 +186,8 @@ pub(super) enum BoardAction {
     OpenUrl(String),
     /// `no upstream` was clicked: publish the branch of this repository.
     Publish(PathBuf),
+    /// `upstream gone` was clicked: take this repository back to main.
+    BackToMain(PathBuf),
 }
 
 /// How long the "Copied" animation lasts, and how far it floats up.
@@ -755,6 +758,9 @@ impl App {
                 }
                 BoardAction::OpenUrl(url) => self.open_url(&url),
                 BoardAction::Publish(p) => self.publish(&p),
+                BoardAction::BackToMain(p) => {
+                    self.back_to_main(&p, LocalChanges::Stop);
+                }
             }
         }
     }
@@ -951,7 +957,14 @@ impl App {
                     repositories(names.len())
                 ),
             ),
-            (None, Job::Git(_) | Job::Steps(_) | Job::Apply { .. } | Job::Meld { .. }) => (
+            (
+                None,
+                Job::Git(_)
+                | Job::Steps(_)
+                | Job::Apply { .. }
+                | Job::Meld { .. }
+                | Job::BackToMain(_),
+            ) => (
                 "Destructive command",
                 format!(
                     "Run `{}` in {}? This can discard work.",
@@ -2207,7 +2220,8 @@ fn tree_part(ui: &mut Ui, snap: &Snapshot) {
 }
 
 /// The unpushed and unpulled commits, or what the upstream lacks. A click
-/// on `no upstream` publishes the branch, where that can be done.
+/// on `no upstream` publishes the branch and one on `upstream gone` takes
+/// the repository back to main, where that can be done.
 fn sync_part(ui: &mut Ui, path: &Path, snap: &Snapshot, actions: &mut Vec<BoardAction>) {
     match snap.status.upstream {
         Upstream::None if can_publish(snap) => {
@@ -2224,7 +2238,18 @@ fn sync_part(ui: &mut Ui, path: &Path, snap: &Snapshot, actions: &mut Vec<BoardA
             ui.label(weak("no upstream"));
         }
         Upstream::Gone => {
-            ui.label(RichText::new("upstream gone").color(ui.visuals().warn_fg_color));
+            let text = RichText::new("upstream gone").color(ui.visuals().warn_fg_color);
+            if can_go_back(snap) {
+                let response = ui
+                    .add(egui::Label::new(text).sense(egui::Sense::click()))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(back_hint(snap));
+                if response.clicked() {
+                    actions.push(BoardAction::BackToMain(path.to_path_buf()));
+                }
+            } else {
+                ui.label(text);
+            }
         }
         Upstream::Tracking { ahead, behind } => {
             ui.label(weak("unpushed"));

@@ -5,6 +5,7 @@ use super::App;
 use super::actions::Action;
 use super::board::repositories;
 use super::widgets::{Item, Menu};
+use crate::domain::back::can_go_back;
 use crate::domain::naming::title;
 use crate::domain::status::Head;
 use crate::domain::sync::can_publish;
@@ -44,13 +45,17 @@ pub fn card_menu(app: &App, path: &Path) -> Menu {
             Action::Remotes(own.clone()),
         ));
     }
-    let publishable = app
+    let snapshot = app
         .cards
         .iter()
-        .any(|c| c.path == path && c.snapshot().is_some_and(can_publish));
-    if publishable {
+        .find(|c| c.path == path)
+        .and_then(|c| c.snapshot());
+    if snapshot.is_some_and(can_publish) {
         // The click on the row's `no upstream`, for the keys.
         items.push(Item::new("Publish", Action::Publish(own)));
+    } else if snapshot.is_some_and(can_go_back) {
+        // The click on the row's `upstream gone`, for the keys.
+        items.push(Item::new("Back to main", Action::BackToMain(own)));
     }
     for (i, favorite) in app.config.favorites.iter().enumerate() {
         items.push(Item::new(

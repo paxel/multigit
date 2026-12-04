@@ -23,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The repository view has the repository's card buttons: on its top line in the window, behind `m` in the terminal ([mgit-1054](https://github.com/paxel/multigit/issues/134)).
 - The repository view fetches, pulls and pushes (terminal: `f`, `u`, `U`); Pull asks when both sides moved, Push force-pushes after asking ([mgit-1053](https://github.com/paxel/multigit/issues/133)).
 - A click on `no upstream` on a card or row publishes the branch: pushes it and sets its upstream (terminal keys: `x`, **Publish**) ([mgit-1057](https://github.com/paxel/multigit/issues/137)).
+- A click on `upstream gone` switches to the main branch, pulls and deletes the merged branch (terminal keys: `x`, **Back to main**) ([mgit-1058](https://github.com/paxel/multigit/issues/138)).
 
 ### Changed
 - In the terminal, the command line, the filter or the output panel stays bright while it has the keys; everything else is dimmed ([mgit-1056](https://github.com/paxel/multigit/issues/136)).

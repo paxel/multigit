@@ -266,6 +266,18 @@ impl Menu {
             KeyCode::Enter => return self.picked().map_or(MenuKey::Stay, MenuKey::Pick),
             KeyCode::Down | KeyCode::Tab => self.step(true),
             KeyCode::Up | KeyCode::BackTab => self.step(false),
+            // A digit is the card button of that number, where one is listed.
+            KeyCode::Char(c @ '1'..='9') if self.filter.is_none() => {
+                let index = c.to_digit(10).and_then(|d| usize::try_from(d).ok());
+                let action = index.map(|n| Action::Button(n.saturating_sub(1)));
+                let listed = self
+                    .items
+                    .iter()
+                    .any(|item| item.enabled && Some(&item.action) == action.as_ref());
+                if let Some(action) = action.filter(|_| listed) {
+                    return MenuKey::Pick(action);
+                }
+            }
             KeyCode::Char('j') if self.filter.is_none() => self.step(true),
             KeyCode::Char('k') if self.filter.is_none() => self.step(false),
             _ => {

@@ -19,6 +19,8 @@ pub enum Action {
     Sort(SortKey),
     /// Card button `n` on every marked row.
     ButtonOnMarked(usize),
+    /// Card button `n` in the repository of the open view.
+    Button(usize),
     /// Put this text on the clipboard.
     Copy(String),
     /// Copy the whole fetch error of this row and take it off the row.
@@ -153,6 +155,7 @@ pub fn perform(app: &mut App, action: Action) {
         Action::Nothing => {}
         Action::Sort(key) => app.sort = key,
         Action::ButtonOnMarked(index) => app.run_button_on_marked(index),
+        Action::Button(index) => app.run_button_in_view(index),
         Action::Copy(text) => copy(app, text),
         Action::CopyFetchError(path) => {
             if let Some(text) = app.take_fetch_error(&path) {

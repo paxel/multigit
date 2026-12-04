@@ -38,6 +38,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("  J / K, PgDn / PgUp", "scroll the right pane"),
     ("  [ / ]", "back / forward"),
     ("  r / y / Esc", "refresh / copy the pane / close"),
+    ("  m", "the card buttons; a digit there runs one"),
     ("  Tab", "keys to the right pane and back"),
     ("  c / p", "a commit's values to copy / its parents"),
     ("  `", "file lists: a tree of folders or flat"),

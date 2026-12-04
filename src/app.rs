@@ -1803,7 +1803,13 @@ impl<G: Default> App<G> {
         for repo in &run.repos {
             self.engine.run_command(id, repo, run.job.clone());
         }
-        if run.ask.is_some() {
+        // A command in the repository of the open view, a card button
+        // there, shows in its lists like what was picked in the view.
+        let in_view = self
+            .repo_view
+            .as_ref()
+            .is_some_and(|view| run.repos.as_slice() == std::slice::from_ref(&view.repo));
+        if run.ask.is_some() || in_view {
             self.view_runs.insert(id, AfterRun::Refresh);
         }
         if run.commit_after {
@@ -2706,6 +2712,13 @@ impl<G: Default> App<G> {
     pub fn run_button(&mut self, index: usize, repo: &Path) {
         if let Some(button) = self.config.buttons.get(index).cloned() {
             self.start_run(&button.args, vec![repo.to_path_buf()]);
+        }
+    }
+
+    /// Card button `index` in the repository of the open view.
+    pub fn run_button_in_view(&mut self, index: usize) {
+        if let Some(repo) = self.repo_view.as_ref().map(|view| view.repo.clone()) {
+            self.run_button(index, &repo);
         }
     }
 
@@ -6304,5 +6317,38 @@ pub(crate) mod tests {
         let values = app.repo_values();
         assert_eq!(values.total, 1);
         assert_eq!(values.branches.keys().collect::<Vec<_>>(), vec!["main"]);
+    }
+
+    #[test]
+    fn a_card_button_in_the_open_view_reads_the_view_again_when_it_ends() {
+        let backend = Arc::new(FakeBackend::default());
+        *backend.details.lock().unwrap() = Some(Details::default());
+        let mut app = app_with(backend.clone(), None);
+        app.config.buttons = vec![
+            crate::domain::config::ButtonDef::new("log", "log -5 --oneline"),
+            crate::domain::config::ButtonDef::new("tidy", "gc --quiet"),
+        ];
+        // No view is open: nothing runs.
+        app.run_button_in_view(1);
+        assert!(app.log.is_empty());
+        app.open_repo_view(Path::new("/x/a"));
+        settle(&mut app, |a| {
+            a.repo_view.as_ref().unwrap().details.is_some()
+        });
+
+        // The repository has no card that could notice a change: the run
+        // itself has the view read again.
+        let read = *backend.details_read.lock().unwrap();
+        app.run_button_in_view(1);
+        assert!(!app.log.is_empty(), "the run is in the output panel");
+        settle(&mut app, |_| *backend.details_read.lock().unwrap() > read);
+        let runs = backend.runs.lock().unwrap().clone();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].0, PathBuf::from("/x/a"));
+        assert_eq!(runs[0].1.join(" "), "gc --quiet");
+        assert!(app.view_runs.is_empty());
+        // A button that is not there does nothing.
+        app.run_button_in_view(7);
+        assert_eq!(app.log.len(), 1);
     }
 }

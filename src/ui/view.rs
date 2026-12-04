@@ -155,7 +155,7 @@ pub fn filter_id() -> egui::Id {
 }
 
 /// Something the user clicked that changes the board; applied after drawing.
-enum BoardAction {
+pub(super) enum BoardAction {
     /// From the right-click menu of this card: take its targets off the
     /// board for good, or hide them.
     Remove(PathBuf),
@@ -1718,7 +1718,7 @@ fn last_result(ui: &mut Ui, card: &Card, busy: bool) {
     }
 }
 
-fn card_buttons(
+pub(super) fn card_buttons(
     ui: &mut Ui,
     card: &Card,
     buttons: &[crate::domain::config::ButtonDef],

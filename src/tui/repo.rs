@@ -167,6 +167,38 @@ fn stop_key(act: StopAct) -> (char, &'static str) {
     }
 }
 
+/// The card buttons, for the repository of the open view: the first nine
+/// with the digit that runs them while the menu is open.
+fn buttons_menu(app: &App) -> Menu {
+    let repo = app.repo_view.as_ref().map(|view| view.repo.clone());
+    let card = app
+        .cards
+        .iter()
+        .find(|card| Some(&card.path) == repo.as_ref());
+    // As on the board: no button on a repository that could not be read.
+    let items = if card.is_none_or(|card| card.snapshot().is_none()) {
+        vec![Item::disabled("the repository is not read yet")]
+    } else if app.config.buttons.is_empty() {
+        vec![Item::disabled("no card buttons: add them in the settings")]
+    } else {
+        app.config
+            .buttons
+            .iter()
+            .enumerate()
+            .map(|(i, button)| {
+                let label = if i < 9 {
+                    format!("{} {}", i + 1, button.label)
+                } else {
+                    button.label.clone()
+                };
+                Item::new(label, Action::Button(i))
+            })
+            .collect()
+    };
+    let name = repo.as_deref().map(title).unwrap_or_default();
+    Menu::new(format!("run in {name}"), items)
+}
+
 /// The name git gives the stash of a Stash tab row (`stash@{0}`).
 fn stash_name(app: &App, row: &ViewRow) -> Option<String> {
     let Pick::Select(DiffTarget::Commit(hash)) = &row.pick else {
@@ -673,6 +705,7 @@ fn list_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('[') | KeyCode::Backspace => app.repo_view_back(),
         KeyCode::Char(']') => app.repo_view_forward(),
         KeyCode::Char('r') => app.refresh_repo_view_and_chips(),
+        KeyCode::Char('m') => app.gui.mode = Mode::Menu(buttons_menu(app)),
         KeyCode::Char('`') => app.toggle_file_tree(),
         KeyCode::Char('?') => app.gui.help = true,
         KeyCode::Tab => {
@@ -867,8 +900,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         .collect();
     // What each key does now: with the keys in the pane Tab and Esc give
     // them back.
+    // Keys added to this line go between refresh and the card buttons.
     hints.extend([
         ("r refresh", KeyCode::Char('r')),
+        ("m buttons", KeyCode::Char('m')),
         (
             if view.tree { "` flat" } else { "` tree" },
             KeyCode::Char('`'),

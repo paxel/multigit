@@ -16,7 +16,7 @@ use crate::domain::status::RepoState;
 use crate::domain::stopped::{Side, StopAct, stop_acts, stopped_text};
 use crate::ui::app::{App, RepoView};
 use crate::ui::text_menu::{self, TextOf};
-use crate::ui::view::ok_color;
+use crate::ui::view::{BoardAction, card_buttons, ok_color};
 use egui::{Color32, RichText, Ui};
 
 /// What was clicked in the repository view.
@@ -65,6 +65,8 @@ enum Act {
     Stop(StopAct),
     /// Solve the conflicted file at this path with one side's version.
     Take(Side, String),
+    /// Run the card button with this index in the repository.
+    Button(usize),
     /// The end of the commit list came into view.
     More,
     /// Unfold the run of the graph that starts with this commit.
@@ -107,6 +109,15 @@ impl App {
                     };
                     if ui.button(stop_act.label()).on_hover_text(hover).clicked() {
                         act = Some(Act::Stop(*stop_act));
+                    }
+                }
+                // The card's buttons, drawn as on the card. Buttons added
+                // to this line go before them.
+                if let Some(card) = self.cards.iter().find(|card| card.path == view.repo) {
+                    let mut clicked = Vec::new();
+                    card_buttons(ui, card, &self.config.buttons, &mut clicked);
+                    if let Some(BoardAction::Button(index, _)) = clicked.first() {
+                        act = Some(Act::Button(*index));
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -197,6 +208,7 @@ impl App {
             Some(Act::File(file_act, path)) => self.file_act(file_act, &path),
             Some(Act::Stop(stop_act)) => self.stop_act(stop_act),
             Some(Act::Take(side, path)) => self.take_side(side, &path),
+            Some(Act::Button(index)) => self.run_button_in_view(index),
             Some(Act::More) => self.load_more_commits(),
             Some(Act::Run(first)) => self.unfold_graph_run(&first),
             Some(Act::Old) => self.show_old_branches(),

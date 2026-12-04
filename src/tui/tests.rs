@@ -4306,3 +4306,83 @@ fn a_prompt_over_the_settings_takes_the_mouse() {
     assert!(app.settings_open);
     assert_eq!(settings_at(&app), Row::Editor);
 }
+
+#[test]
+fn m_lists_the_card_buttons_of_the_repository_view_and_a_digit_runs_one() {
+    use super::state::Mode;
+    use crate::domain::config::ButtonDef;
+    use crate::domain::details::RepoTab;
+    let (mut app, backend) = repo_app();
+    // The card is read again after every command.
+    let snap = snapshot(Counts::default(), Upstream::None, &["main"]);
+    *backend.snapshot.lock().unwrap() = Some(snap.clone());
+    app.cards[0].probe = Some(Ok(snap));
+    app.config.buttons = (1..=10)
+        .map(|n| ButtonDef::new(&format!("b{n}"), &format!("log -{n}")))
+        .collect();
+    open_view(&mut app);
+    let ran = |at: usize| backend.runs.lock().unwrap()[at].1.join(" ");
+    let labels = |app: &App| -> Vec<String> {
+        let Mode::Menu(menu) = &app.gui.mode else {
+            panic!("no menu is open");
+        };
+        menu.shown().iter().map(|i| i.label.clone()).collect()
+    };
+
+    // In the view itself the digits stay the tabs.
+    press(&mut app, KeyCode::Char('2'));
+    assert_eq!(app.repo_view.as_ref().unwrap().tab, RepoTab::Commits);
+    assert!(backend.runs.lock().unwrap().is_empty());
+
+    // The head line names the key, and takes the click.
+    click_label(&mut app, "m buttons");
+    let lines = screen(&mut app, 100, 30);
+    assert!(shown(&lines, " run in alpha "), "{lines:#?}");
+    let listed = labels(&app);
+    assert_eq!(listed.len(), 10);
+    assert_eq!(listed[0], "1 b1");
+    assert_eq!(listed[8], "9 b9");
+    assert_eq!(listed[9], "b10", "no digit past the ninth");
+
+    // A digit runs that button in this repository; the view reads again.
+    let read = *backend.details_read.lock().unwrap();
+    press(&mut app, KeyCode::Char('3'));
+    assert_eq!(app.gui.mode, Mode::Board);
+    settle_runs(&mut app, &backend, 1);
+    assert_eq!(ran(0), "log -3");
+    assert_eq!(
+        backend.runs.lock().unwrap()[0].0,
+        PathBuf::from("/repos/alpha")
+    );
+    assert!(!app.log.is_empty(), "the run is in the output panel");
+    crate::app::tests::settle(&mut app, |_| *backend.details_read.lock().unwrap() > read);
+    assert!(app.repo_view.is_some());
+
+    // Enter runs the selected one, the last has no digit.
+    press(&mut app, KeyCode::Char('m'));
+    press(&mut app, KeyCode::Enter);
+    settle_runs(&mut app, &backend, 2);
+    assert_eq!(ran(1), "log -1");
+    press(&mut app, KeyCode::Char('m'));
+    pick(&mut app, "b10");
+    settle_runs(&mut app, &backend, 3);
+    assert_eq!(ran(2), "log -10");
+
+    // A repository that could not be read runs nothing.
+    crate::app::tests::settle(&mut app, |app| !app.is_busy(&PathBuf::from("/repos/alpha")));
+    app.handle_events();
+    app.cards[0].probe = None;
+    press(&mut app, KeyCode::Char('m'));
+    assert_eq!(labels(&app), ["the repository is not read yet"]);
+    press(&mut app, KeyCode::Char('1'));
+    press(&mut app, KeyCode::Enter);
+    assert!(matches!(app.gui.mode, Mode::Menu(_)));
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.gui.mode, Mode::Board);
+    assert_eq!(backend.runs.lock().unwrap().len(), 3);
+    // No card buttons: the menu says so.
+    app.cards[0].probe = Some(Ok(snapshot(Counts::default(), Upstream::None, &["main"])));
+    app.config.buttons.clear();
+    press(&mut app, KeyCode::Char('m'));
+    assert_eq!(labels(&app), ["no card buttons: add them in the settings"]);
+}

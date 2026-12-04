@@ -3497,3 +3497,51 @@ fn compact_rows_of_the_kawaii_theme_stand_still_and_carry_critters_in_free_room(
         assert!((before.rect.min - after.rect.min).length() < 0.01);
     }
 }
+
+#[test]
+fn the_repository_view_has_the_card_buttons_on_its_head_line() {
+    use crate::domain::config::ButtonDef;
+    use crate::domain::details::Details;
+    let backend = Arc::new(FakeBackend::default());
+    *backend.details.lock().unwrap() = Some(Details::default());
+    let mut app = marked_app(backend.clone(), &[]);
+    app.config.buttons = vec![
+        ButtonDef::new("oneline", "log -5 --oneline"),
+        ButtonDef::new("tidy", "gc --quiet"),
+    ];
+    // The card under the view has the buttons too: it is filtered away.
+    app.filter = "no card fits this".to_owned();
+    let mut h = harness(app);
+    h.run();
+    view_open(&mut h);
+    // The toolbar repeats the labels; the view's are on the line of Refresh.
+    let in_view = |h: &Harness<'static, App>, label: &str| {
+        let line = button(h, "Refresh").rect().center().y;
+        h.get_all_by_role_and_label(egui::accesskit::Role::Button, label)
+            .map(|node| node.rect())
+            .find(|rect| (rect.center().y - line).abs() < 6.0)
+            .unwrap_or_else(|| panic!("no {label} on the head line"))
+    };
+    let first = in_view(&h, "oneline");
+    let second = in_view(&h, "tidy");
+    assert!(first.right() < second.left(), "in the order of the card");
+    assert!(second.right() < button(&h, "Refresh").rect().left());
+
+    // The window fetches in the background too: that is not what was
+    // clicked.
+    let clicked = || -> Vec<String> {
+        let runs = backend.runs.lock().unwrap();
+        runs.iter()
+            .map(|run| run.1.join(" "))
+            .filter(|line| !line.starts_with("fetch"))
+            .collect()
+    };
+    let read = *backend.details_read.lock().unwrap();
+    click_at(&mut h, second.center());
+    settle(&mut h, |_| clicked().len() == 1);
+    assert_eq!(clicked(), ["gc --quiet"]);
+    assert!(!h.state().log.is_empty(), "the run is in the output panel");
+    // The view is read again when the command is done.
+    settle(&mut h, |_| *backend.details_read.lock().unwrap() > read);
+    assert!(h.state().repo_view.is_some());
+}

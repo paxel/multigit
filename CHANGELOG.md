@@ -20,6 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Reword…** and **Drop…** in the menu of a commit in the Commits tab (terminal: `W`, `D`) change its message or remove it ([mgit-1050](https://github.com/paxel/multigit/issues/130)).
 - **Fixup into parent…** in a commit's menu (terminal: `F`) melds it into its parent and asks which message to keep ([mgit-1051](https://github.com/paxel/multigit/issues/131)).
 - **Amend with staged** in a commit's menu (terminal: `M`) puts what is staged into that commit; its message stays ([mgit-1052](https://github.com/paxel/multigit/issues/132)).
+- The repository view has the repository's card buttons: on its top line in the window, behind `m` in the terminal ([mgit-1054](https://github.com/paxel/multigit/issues/134)).
 
 ### Changed
 - In the terminal, the command line, the filter or the output panel stays bright while it has the keys; everything else is dimmed ([mgit-1056](https://github.com/paxel/multigit/issues/136)).

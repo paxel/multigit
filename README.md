@@ -219,6 +219,10 @@ apply, the `am` is aborted and the repository stays as it was; a merge
 commit is not applied, and a repository in the middle of an `am` or a
 rebase is left alone. The output panel shows each result.
 
+The line on top of the view has the repository's card buttons too: a click
+runs one in this repository, as on its card. The output goes to the output
+panel, and the view reads the repository again when the command is done.
+
 A diff of more than 5000 lines is cut. The view reads the repository
 again when its card notices a change and on **Refresh**; **Close** or Esc
 returns to the board. The double click also marks and unmarks the card, so its
@@ -466,7 +470,10 @@ picked in it on the right. `1` to `5` pick the tabs Files, Commits,
 Graph, Stash and Reflog, `[` and `]` are Back and Forward, `j`/`k` and Enter (or a click) move
 and pick, `J`/`K` and PgDn/PgUp scroll the right side, `r` reads the
 repository again, `y` copies all of the right side, and Esc or `q` closes
-it. In the Commits tab the history reads on at its end; for a picked commit
+it. `m` (or a click on `m buttons` in the line on top) lists the card
+buttons: a digit runs the button of that number in this repository, Enter
+the picked one, and the view reads the repository again when it is done.
+In the Commits tab the history reads on at its end; for a picked commit
 `c` lists its hash, author, mail, date, message and names to copy, `p` its
 parents to go to, and Tab gives the keys to the right side, where Enter
 unfolds what the commit did to a file (Tab or Esc gives them back). The

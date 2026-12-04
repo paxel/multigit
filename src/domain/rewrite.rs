@@ -109,6 +109,8 @@ pub enum RewriteAct {
     Reword,
     /// Take it out of the branch.
     Drop,
+    /// Put what is staged into it; its message stays.
+    AmendStaged,
 }
 
 impl RewriteAct {
@@ -118,6 +120,7 @@ impl RewriteAct {
         match self {
             Self::Reword => "rewording",
             Self::Drop => "dropping",
+            Self::AmendStaged => "amending",
         }
     }
 }
@@ -187,6 +190,15 @@ pub fn reword_steps(hash: &str, file: &str, newest: bool, root: bool) -> Vec<Vec
         return vec![amend.map(str::to_owned).to_vec()];
     }
     let note = ["commit", "--only", "--allow-empty", "--file", file];
+    vec![note.map(str::to_owned).to_vec(), fold_args(hash, root)]
+}
+
+/// The rebase that folds a commit made for the older commit `hash` into
+/// it, without an editor: the commits from `hash` on are put back, later
+/// merges are made again, and uncommitted changes are put aside and
+/// brought back. `root` says the commit is the first of the repository,
+/// which has no parent to rebase on.
+fn fold_args(hash: &str, root: bool) -> Vec<String> {
     let mut rebase = [
         "-c",
         KEEP_TODO,
@@ -203,7 +215,36 @@ pub fn reword_steps(hash: &str, file: &str, newest: bool, root: bool) -> Vec<Vec
     } else {
         format!("{hash}^")
     });
-    vec![note.map(str::to_owned).to_vec(), rebase]
+    rebase
+}
+
+/// The git commands that put what is staged into the commit `hash`, whose
+/// message stays. The `newest` commit is amended. For an older one a
+/// commit takes what is staged, and a rebase that needs no editor folds it
+/// into the commit. Its message names the commit by its hash: by the
+/// subject, as `git commit --fixup` writes it, git may fold it into
+/// another commit with the same subject.
+pub fn amend_staged_steps(hash: &str, newest: bool, root: bool) -> Vec<Vec<String>> {
+    if newest {
+        let amend = ["commit", "--amend", "--no-edit"];
+        return vec![amend.map(str::to_owned).to_vec()];
+    }
+    let fixup = vec![
+        "commit".to_owned(),
+        "--message".to_owned(),
+        format!("fixup! {hash}"),
+    ];
+    vec![fixup, fold_args(hash, root)]
+}
+
+/// The heading and the question before what is staged is put into the
+/// commit `hash` that is on the upstream branch; `warning` says so.
+pub fn amend_staged_question(hash: &str, warning: &str) -> (String, String) {
+    let short = short(hash);
+    (
+        "Amend with staged".to_owned(),
+        format!("Amend {short} with what is staged? {warning}"),
+    )
 }
 
 /// Which message the commit keeps that a commit and its parent are melded
@@ -488,6 +529,47 @@ mod tests {
         );
         assert_eq!(RewriteAct::Reword.doing(), "rewording");
         assert_eq!(RewriteAct::Drop.doing(), "dropping");
+        assert_eq!(RewriteAct::AmendStaged.doing(), "amending");
+    }
+
+    #[test]
+    fn what_is_staged_goes_into_a_commit_by_an_amend_or_a_fixup_named_by_hash() {
+        // The newest commit is amended, and keeps its message.
+        assert_eq!(
+            amend_staged_steps("abc1234def", true, false),
+            [["commit", "--amend", "--no-edit"]]
+        );
+        // An older one gets a commit that names it, and a rebase folds it in.
+        let steps = amend_staged_steps("abc1234def", false, false);
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0], ["commit", "--message", "fixup! abc1234def"]);
+        assert_eq!(
+            steps[1],
+            [
+                "-c",
+                "sequence.editor=true",
+                "rebase",
+                "-i",
+                "--autosquash",
+                "--autostash",
+                "--rebase-merges",
+                "abc1234def^"
+            ]
+        );
+        // The first commit has no parent: the rebase starts at the root.
+        let steps = amend_staged_steps("abc1234def", false, true);
+        assert_eq!(steps[0], ["commit", "--message", "fixup! abc1234def"]);
+        assert_eq!(steps[1].last().map(String::as_str), Some("--root"));
+        assert_eq!(steps[1].len(), 8);
+        // It asks only for a commit that is on the upstream branch.
+        let warning = upstream_warning(Some("origin/main"), RewriteAct::AmendStaged.doing());
+        let (heading, question) = amend_staged_question("abc1234def5678", &warning);
+        assert_eq!(heading, "Amend with staged");
+        assert_eq!(
+            question,
+            "Amend abc1234 with what is staged? \
+             This commit is already on origin/main; amending it needs a force push."
+        );
     }
 
     #[test]

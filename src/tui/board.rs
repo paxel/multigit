@@ -48,6 +48,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("  V", "Commits: revert the commit"),
     ("  W / D", "Commits: reword / drop the commit"),
     ("  F", "Commits: meld the commit into its parent"),
+    ("  M", "Commits: amend the commit with what is staged"),
     ("  R", "a commit: reset the branch to it (not in Stash)"),
     (
         "  C / S / X",

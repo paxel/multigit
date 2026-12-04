@@ -3730,6 +3730,176 @@ fn shift_w_rewords_and_shift_d_drops_the_commit_of_the_row_after_asking() {
 }
 
 #[test]
+fn shift_m_amends_the_commit_of_the_row_with_what_is_staged() {
+    use super::state::Mode;
+    use crate::domain::details::{parse_log, parse_reflog};
+    use crate::domain::staging::FileState;
+    use crate::domain::status::RepoState;
+    let (mut app, backend) = repo_app();
+    if let Some(details) = backend.details.lock().unwrap().as_mut() {
+        details.commits = parse_log(
+            "aaaabbbb\taaaabbb\tAda Lovelace\t1700000000\t2023-11-14 22:13\t\tFix the thing\tccccdddd\n\
+             ccccdddd\tccccddd\tAda Lovelace\t1600000000\t2020-09-13 12:26\t\tMerge side\teeee0000 ffff1111\n\
+             eeee0000\teeee000\tAda Lovelace\t1500000000\t2017-07-14 02:40\t\tOlder one\t99990000\n\
+             99990000\t9999000\tAda Lovelace\t1400000000\t2014-05-13 16:53\t\tFirst\t\n",
+        );
+        details.reflog = parse_reflog("aaaabbbb\taaaabbb\tHEAD@{0}\tcommit: Fix the thing\n");
+    }
+    // What git says is on the upstream branch.
+    *backend.pushed.lock().unwrap() = vec!["eeee0000".into(), "99990000".into()];
+    // The card is read again after every command, and what was read before
+    // may still be on its way: the state is set anew before each step.
+    let in_state = |app: &mut App, state: RepoState| {
+        let upstream = Upstream::Tracking {
+            ahead: 2,
+            behind: 0,
+        };
+        let mut snap = snapshot(Counts::default(), upstream, &["main"]);
+        snap.status.tracking = Some("origin/main".into());
+        snap.state = state;
+        *backend.snapshot.lock().unwrap() = Some(snap.clone());
+        app.cards[0].probe = Some(Ok(snap));
+    };
+    let ran = |at: usize| backend.runs.lock().unwrap()[at].1.join(" ");
+    let labels = |app: &App| -> Vec<String> {
+        let Mode::Menu(menu) = &app.gui.mode else {
+            panic!("no menu is open");
+        };
+        menu.shown().iter().map(|i| i.label.clone()).collect()
+    };
+    let entry = "Amend with staged".to_owned();
+    let waits = |app: &App| app.repo_view.as_ref().unwrap().rewrite_wanted.is_some();
+    let told = |app: &App| app.toasts.iter().any(|t| t.text == "Nothing is staged");
+    // The menu of the row with this text.
+    let menu_of = |app: &mut App, text: &str| {
+        screen(app, 120, 30);
+        let list = app.gui.list_area;
+        let row = u16::try_from(row_of(app, text)).unwrap();
+        right_click(app, list.x + 1, list.y + row);
+    };
+
+    // With nothing staged a merge stays silent, and a commit that could be
+    // amended says what is missing; the menu leaves the entry out.
+    in_state(&mut app, RepoState::Normal);
+    open_view(&mut app);
+    press(&mut app, KeyCode::Char('2'));
+    put_cursor(&mut app, "Merge side");
+    press(&mut app, KeyCode::Char('M'));
+    assert!(!told(&app));
+    put_cursor(&mut app, "Fix the thing");
+    press(&mut app, KeyCode::Char('M'));
+    assert!(told(&app));
+    assert!(!waits(&app));
+    menu_of(&mut app, "Fix the thing");
+    assert!(!labels(&app).contains(&entry));
+    press(&mut app, KeyCode::Esc);
+    app.toasts.clear();
+
+    // Something is staged.
+    if let Some(details) = backend.details.lock().unwrap().as_mut() {
+        details.states.insert(
+            "src/main.rs".into(),
+            FileState {
+                index: 'M',
+                worktree: '.',
+            },
+        );
+    }
+    app.refresh_repo_view();
+    crate::app::tests::settle(
+        &mut app,
+        |a| matches!(&a.repo_view.as_ref().unwrap().details, Some(Ok(d)) if !d.states.is_empty()),
+    );
+
+    // In a rebase nothing is amended: no key, no entry, and nothing said.
+    in_state(&mut app, RepoState::Rebasing);
+    put_cursor(&mut app, "Fix the thing");
+    press(&mut app, KeyCode::Char('M'));
+    assert!(!waits(&app) && !told(&app));
+    menu_of(&mut app, "Fix the thing");
+    assert!(!labels(&app).contains(&entry));
+    press(&mut app, KeyCode::Esc);
+
+    // M on the newest commit amends it at once: no question, no box.
+    in_state(&mut app, RepoState::Normal);
+    put_cursor(&mut app, "Fix the thing");
+    press(&mut app, KeyCode::Char('M'));
+    assert!(waits(&app), "git has not answered yet");
+    settle_runs(&mut app, &backend, 1);
+    assert_eq!(ran(0), "commit --amend --no-edit");
+    assert!(app.confirm.is_none() && app.commit_dialog.is_none());
+    assert!(!told(&app));
+
+    // The menu of an older row has it after the fixup and before the
+    // reset; a pushed commit asks first, and Enter runs it.
+    in_state(&mut app, RepoState::Normal);
+    menu_of(&mut app, "Older one");
+    let offered = labels(&app);
+    assert_eq!(
+        offered[offered.len() - 3..],
+        [
+            "Fixup into parent\u{2026}",
+            "Amend with staged",
+            "Reset to here\u{2026}"
+        ]
+    );
+    pick(&mut app, "Amend with staged");
+    assert!(app.confirm.is_none(), "git has not answered yet");
+    crate::app::tests::settle(&mut app, |a| a.confirm.is_some());
+    let (heading, question) = app.confirm.clone().unwrap().ask.unwrap();
+    assert_eq!(heading, "Amend with staged");
+    assert_eq!(
+        question,
+        "Amend eeee000 with what is staged? \
+         This commit is already on origin/main; amending it needs a force push."
+    );
+    assert_eq!(backend.runs.lock().unwrap().len(), 1, "nothing ran yet");
+    press(&mut app, KeyCode::Enter);
+    settle_runs(&mut app, &backend, 3);
+    assert_eq!(ran(1), "commit --message fixup! eeee0000");
+    assert_eq!(
+        ran(2),
+        "-c sequence.editor=true rebase -i --autosquash --autostash --rebase-merges eeee0000^"
+    );
+
+    // A merge is not amended: no key, no entry.
+    in_state(&mut app, RepoState::Normal);
+    put_cursor(&mut app, "Merge side");
+    press(&mut app, KeyCode::Char('M'));
+    assert!(!waits(&app) && !told(&app));
+    menu_of(&mut app, "Merge side");
+    let offered = labels(&app);
+    assert!(offered.contains(&"Reset to here\u{2026}".to_owned()));
+    assert!(!offered.contains(&entry));
+    press(&mut app, KeyCode::Esc);
+
+    // The first commit of the repository is; Esc at the question runs
+    // nothing.
+    put_cursor(&mut app, "First");
+    press(&mut app, KeyCode::Char('M'));
+    crate::app::tests::settle(&mut app, |a| a.confirm.is_some());
+    assert_eq!(
+        app.confirm.clone().unwrap().ask.unwrap().1,
+        "Amend 9999000 with what is staged? \
+         This commit is already on origin/main; amending it needs a force push."
+    );
+    press(&mut app, KeyCode::Esc);
+    assert!(app.confirm.is_none());
+
+    // Nor is a step of the Reflog, though its commit is one of the branch.
+    press(&mut app, KeyCode::Char('5'));
+    press(&mut app, KeyCode::Char('M'));
+    assert!(!waits(&app) && !told(&app));
+    screen(&mut app, 120, 30);
+    let list = app.gui.list_area;
+    right_click(&mut app, list.x + 1, list.y);
+    assert!(!labels(&app).contains(&entry));
+    press(&mut app, KeyCode::Esc);
+    assert!(app.commit_dialog.is_none() && app.confirm.is_none());
+    assert_eq!(backend.runs.lock().unwrap().len(), 3);
+}
+
+#[test]
 fn shift_f_melds_the_commit_of_the_row_into_its_parent_with_the_picked_message() {
     use super::state::Mode;
     use crate::domain::details::{parse_log, parse_reflog};

@@ -185,6 +185,18 @@ offered on a merge commit, on a commit whose parent is a merge, on the
 first commit of the repository, or while the parent is not read into the
 list yet; otherwise when Reword and Drop are.
 
+**Amend with staged** in the same menu puts what is staged into the commit:
+stage a fix in the Files tab, then pick the commit it belongs to. The
+commit keeps its message, and no box opens. It runs at once; only when the
+commit is already on the upstream branch a question comes first and says
+that this needs a force push. The commits that follow are rebased as after
+a reword: changes that are not staged are put aside and brought back as
+they were, also in a file that has staged changes too, and a conflict
+leaves the rebase stopped, to be continued or aborted as below. On the
+newest commit it is a plain amend. It is left out while nothing is staged
+and on a merge commit; the first commit of the repository has it;
+otherwise it is offered when Reword is.
+
 While the repository is in a rebase, merge, revert, cherry-pick or `git am`
 that stopped on a conflict, whoever started it, the heading of the view says
 so (`rebase stopped`) and offers **Continue**, **Skip** (not for a merge)
@@ -475,6 +487,8 @@ on the first commit of the repository.
 which message is kept, as in the window, the parent's first, so Enter twice
 is a plain fixup; not on a merge commit or on top of one, and not on the
 first commit of the repository.
+`M` on a commit of the Commits tab amends it with what is staged, as in the
+window; not on a merge commit, and with nothing staged it only says so.
 While a rebase, merge, revert, cherry-pick or `git am` is stopped, the line
 on top says so and `C` continues it, `S` skips the commit (not in a merge)
 and `X` aborts it after asking; `d` and the right click on a file in
@@ -502,7 +516,8 @@ branch or tag name copies it. A right click on a row of Commits or Reflog
 offers **Apply to repositories…**, **Copy…** and **Go to parent…**, as `a`,
 `c` and `p` do, and on the newest commit of Commits **Amend…**, as `A`
 does, and on a commit of Commits that is no merge **Revert**, **Reword…**,
-**Drop…** and **Fixup into parent…**, as `V`, `W`, `D` and `F` do;
+**Drop…** and **Fixup into parent…**, as `V`, `W`, `D` and `F` do, and
+while something is staged **Amend with staged**, as `M` does;
 the menu of a Graph row has **Apply to repositories…** too, and all
 three have **Reset to here…**, as `R` does.
 The wheel scrolls the list or the right side, whichever lies under the

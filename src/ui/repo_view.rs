@@ -50,7 +50,7 @@ enum Act {
     Reset(ResetMode, String),
     /// Revert this commit: a new commit that undoes it.
     Revert(String),
-    /// Reword or drop this commit.
+    /// Reword or drop this commit, or amend it with what is staged.
     Rewrite(RewriteAct, String),
     /// Meld this commit into its parent, after asking for the message.
     Meld(String),
@@ -590,9 +590,10 @@ fn now() -> i64 {
 /// the short hash and the title, and the age at the right edge. With
 /// `amend` its menu offers to amend it, with `reset` to reset the branch
 /// to it and, unless it is a merge, to revert, reword and drop it (the
-/// first commit of the repository is not dropped) and to meld it into its
-/// parent (when that is listed and no merge): all are offered while the
-/// branch can be rewritten.
+/// first commit of the repository is not dropped), to meld it into its
+/// parent (when that is listed and no merge) and, when something is
+/// staged, to amend it with that: all are offered while the branch can be
+/// rewritten.
 fn commit_row(
     ui: &mut Ui,
     view: &RepoView,
@@ -673,6 +674,17 @@ fn commit_row(
                         );
                         if entry.clicked() {
                             *act = Some(Act::Meld(commit.hash.clone()));
+                        }
+                    }
+                    let staged = matches!(&view.details, Some(Ok(details))
+                        if details.states.values().any(|s| s.staged()));
+                    if staged {
+                        let entry = ui.button("Amend with staged").on_hover_text(
+                            "Put what is staged into it; its message stays, \
+                             and the commits after it are rebased",
+                        );
+                        if entry.clicked() {
+                            *act = Some(Act::Rewrite(RewriteAct::AmendStaged, commit.hash.clone()));
                         }
                     }
                 }

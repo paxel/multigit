@@ -27,9 +27,10 @@ use crate::domain::output::{OutputLog, ProcessOutput, SectionState};
 use crate::domain::remote::host_and_path;
 use crate::domain::repo::{FetchError, ProbeError, Snapshot};
 use crate::domain::rewrite::{
-    MELDING, MeldFacts, MeldKeep, ResetMode, RewriteAct, can_rewrite, commit_args, drop_args,
-    drop_question, hard_reset_question, meld_both, meld_line, meld_parent, meld_title, on_upstream,
-    revert_args, reword_note, reword_steps, reword_title, upstream_warning,
+    MELDING, MeldFacts, MeldKeep, ResetMode, RewriteAct, amend_staged_question, amend_staged_steps,
+    can_rewrite, commit_args, drop_args, drop_question, hard_reset_question, meld_both, meld_line,
+    meld_parent, meld_title, on_upstream, revert_args, reword_note, reword_steps, reword_title,
+    upstream_warning,
 };
 use crate::domain::services::{ChipQuery, ServiceChip};
 use crate::domain::songs::{STYLES, styles_on};
@@ -2256,9 +2257,10 @@ impl<G: Default> App<G> {
         }
     }
 
-    /// Whether the commit `hash` of the Commits tab can be reworded or
-    /// dropped: the branch can be rewritten and the commit is no merge.
-    /// The first commit of the repository is reworded, but not dropped.
+    /// Whether the commit `hash` of the Commits tab can be reworded,
+    /// dropped or amended with what is staged: the branch can be rewritten
+    /// and the commit is no merge. The first commit of the repository is
+    /// not dropped, and without something staged nothing is amended.
     pub fn can_rewrite_commit(&self, act: RewriteAct, hash: &str) -> bool {
         let Some(view) = &self.repo_view else {
             return false;
@@ -2266,12 +2268,14 @@ impl<G: Default> App<G> {
         let Some(Ok(details)) = &view.details else {
             return false;
         };
-        view.tab == RepoTab::Commits
+        let fits = match act {
+            RewriteAct::Reword => true,
+            RewriteAct::Drop => details.commits.iter().any(|c| c.hash == hash && !c.root),
+            RewriteAct::AmendStaged => details.states.values().any(|s| s.staged()),
+        };
+        fits && view.tab == RepoTab::Commits
             && self.can_reset()
-            && details
-                .commits
-                .iter()
-                .any(|c| c.hash == hash && !c.merge && (act == RewriteAct::Reword || !c.root))
+            && details.commits.iter().any(|c| c.hash == hash && !c.merge)
     }
 
     /// Where the commit `hash` that can be reworded is: whether it is the
@@ -2288,10 +2292,11 @@ impl<G: Default> App<G> {
         Some((at == 0, root))
     }
 
-    /// "Reword…" or "Drop…" on a commit of the Commits tab. git is asked
-    /// whether the commit is on the upstream branch; then the commit box
-    /// opens with the commit's message, or the question before the drop
-    /// is asked. A commit to reword is picked, so its message is read.
+    /// "Reword…", "Drop…" or "Amend with staged" on a commit of the
+    /// Commits tab. git is asked whether the commit is on the upstream
+    /// branch; then the commit box opens with the commit's message, or the
+    /// question before the drop is asked, or what is staged goes into the
+    /// commit. A commit to reword is picked, so its message is read.
     pub fn start_rewrite(&mut self, act: RewriteAct, hash: &str) {
         if !self.can_rewrite_commit(act, hash) {
             return;
@@ -2315,7 +2320,9 @@ impl<G: Default> App<G> {
     }
 
     /// Something a rewrite waits for was read: when all is there, open the
-    /// commit box on the commit to reword, or ask before the drop.
+    /// commit box on the commit to reword, ask before the drop, or amend
+    /// with what is staged, which asks only for a commit on the upstream
+    /// branch.
     fn rewrite_when_read(&mut self) {
         let Some(view) = &self.repo_view else {
             return;
@@ -2378,6 +2385,26 @@ impl<G: Default> App<G> {
                     ask: Some(drop_question(&hash, &subject, warning.as_deref())),
                     commit_after: false,
                 });
+            }
+            RewriteAct::AmendStaged => {
+                let Some((newest, root)) = self.reword_place(&hash) else {
+                    return;
+                };
+                let steps = amend_staged_steps(&hash, newest, root);
+                match warning {
+                    Some(warning) => {
+                        self.confirm = Some(PendingRun {
+                            command: steps_line(&steps),
+                            job: Job::Steps(steps),
+                            repos: vec![repo],
+                            ask: Some(amend_staged_question(&hash, &warning)),
+                            commit_after: false,
+                        });
+                    }
+                    None => {
+                        self.run_in_view(steps);
+                    }
+                }
             }
         }
     }
@@ -5136,6 +5163,176 @@ pub(crate) mod tests {
         app.close_repo_view();
         assert!(app.meld.is_none());
         assert_eq!(runs().len(), 3);
+    }
+
+    #[test]
+    fn what_is_staged_goes_into_a_commit_and_a_pushed_one_asks_first() {
+        use crate::domain::details::{RepoTab, parse_log};
+        use crate::domain::rewrite::RewriteAct::AmendStaged;
+        use crate::domain::staging::FileState;
+        let staged = FileState {
+            index: 'M',
+            worktree: '.',
+        };
+        let backend = Arc::new(FakeBackend::default());
+        *backend.details.lock().unwrap() = Some(Details {
+            commits: parse_log(
+                "aaaa1111\taaaa111\tAda\t5\tthen\t\tNewest\tabab0000\n\
+                 abab0000\tabab000\tAda\t4\tthen\t\tSecond\tbbbb2222\n\
+                 bbbb2222\tbbbb222\tAda\t3\tthen\t\tMerge side\tcccc3333 eeee5555\n\
+                 cccc3333\tcccc333\tAda\t2\tthen\t\tOlder one\tdddd4444\n\
+                 dddd4444\tdddd444\tAda\t1\tthen\t\tFirst\t\n",
+            ),
+            states: [("src/a.rs".to_owned(), staged)].into(),
+            ..Details::default()
+        });
+        // What git says is on the upstream branch.
+        *backend.pushed.lock().unwrap() = vec!["cccc3333".into(), "dddd4444".into()];
+        let mut app = app_with(backend.clone(), None);
+        app.cards = vec![Card::new(PathBuf::from("/x/a"))];
+        let runs = || -> Vec<Vec<String>> {
+            let runs = backend.runs.lock().unwrap();
+            runs.iter().map(|r| r.1.clone()).collect()
+        };
+        // The card is read again after every command, and what was read
+        // before may still be on its way: set anew before each act.
+        let read_as = |app: &mut App, snap: Snapshot| {
+            *backend.snapshot.lock().unwrap() = Some(snap.clone());
+            app.cards[0].probe = Some(Ok(snap));
+        };
+        let on_main = || {
+            let upstream = Upstream::Tracking {
+                ahead: 3,
+                behind: 0,
+            };
+            let mut snap = snapshot(Counts::default(), upstream, &["main"]);
+            snap.status.tracking = Some("origin/main".into());
+            snap
+        };
+        let waits = |app: &App| app.repo_view.as_ref().unwrap().rewrite_wanted.is_some();
+        let fold = |onto: &str| {
+            [
+                "-c",
+                "sequence.editor=true",
+                "rebase",
+                "-i",
+                "--autosquash",
+                "--autostash",
+                "--rebase-merges",
+                onto,
+            ]
+            .map(str::to_owned)
+            .to_vec()
+        };
+
+        // Without an open view there is nothing to amend.
+        read_as(&mut app, on_main());
+        assert!(!app.can_rewrite_commit(AmendStaged, "aaaa1111"));
+        app.start_rewrite(AmendStaged, "aaaa1111");
+
+        app.open_repo_view(Path::new("/x/a"));
+        settle(&mut app, |a| {
+            a.repo_view.as_ref().unwrap().details.is_some()
+        });
+
+        // Only in the Commits tab, and not in a rebase.
+        read_as(&mut app, on_main());
+        app.switch_repo_tab(RepoTab::Reflog);
+        assert!(!app.can_rewrite_commit(AmendStaged, "aaaa1111"));
+        app.start_rewrite(AmendStaged, "aaaa1111");
+        assert!(!waits(&app));
+        app.switch_repo_tab(RepoTab::Commits);
+        let mut rebasing = on_main();
+        rebasing.state = RepoState::Rebasing;
+        read_as(&mut app, rebasing);
+        assert!(!app.can_rewrite_commit(AmendStaged, "aaaa1111"));
+        app.start_rewrite(AmendStaged, "aaaa1111");
+        assert!(!waits(&app));
+
+        // Not a merge and not what is not listed; the first commit of the
+        // repository is fine.
+        read_as(&mut app, on_main());
+        assert!(app.can_rewrite_commit(AmendStaged, "aaaa1111"));
+        assert!(app.can_rewrite_commit(AmendStaged, "abab0000"));
+        assert!(!app.can_rewrite_commit(AmendStaged, "bbbb2222"));
+        assert!(app.can_rewrite_commit(AmendStaged, "cccc3333"));
+        assert!(app.can_rewrite_commit(AmendStaged, "dddd4444"));
+        assert!(!app.can_rewrite_commit(AmendStaged, "ffff6666"));
+        app.start_rewrite(AmendStaged, "bbbb2222");
+        assert!(!waits(&app));
+        assert!(runs().is_empty());
+
+        // An older commit that is not pushed takes what is staged at once,
+        // once git answered: a commit that names it, and a rebase that
+        // needs no editor folds it in. Nothing asks, no box opens.
+        app.start_rewrite(AmendStaged, "abab0000");
+        assert!(waits(&app), "git has not answered yet");
+        assert!(runs().is_empty());
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 2);
+        assert!(!waits(&app));
+        assert!(app.confirm.is_none() && app.commit_dialog.is_none());
+        let ran = runs();
+        assert_eq!(ran[0], ["commit", "--message", "fixup! abab0000"]);
+        assert_eq!(ran[1], fold("abab0000^"));
+
+        // The newest commit is amended; its message stays.
+        read_as(&mut app, on_main());
+        app.start_rewrite(AmendStaged, "aaaa1111");
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 3);
+        assert!(app.confirm.is_none() && app.commit_dialog.is_none());
+        assert_eq!(runs()[2], ["commit", "--amend", "--no-edit"]);
+
+        // A commit on the upstream branch asks first, with the warning.
+        read_as(&mut app, on_main());
+        app.start_rewrite(AmendStaged, "cccc3333");
+        assert!(app.confirm.is_none(), "git has not answered yet");
+        settle(&mut app, |a| a.confirm.is_some());
+        let pending = app.confirm.clone().unwrap();
+        assert_eq!(pending.repos, [PathBuf::from("/x/a")]);
+        let (heading, question) = pending.ask.unwrap();
+        assert_eq!(heading, "Amend with staged");
+        assert_eq!(
+            question,
+            "Amend cccc333 with what is staged? \
+             This commit is already on origin/main; amending it needs a force push."
+        );
+        assert_eq!(runs().len(), 3, "nothing ran yet");
+        // Cancelled, nothing runs.
+        app.cancel_run();
+        assert_eq!(runs().len(), 3);
+        app.start_rewrite(AmendStaged, "cccc3333");
+        settle(&mut app, |a| a.confirm.is_some());
+        app.confirm_run();
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 5);
+        let ran = runs();
+        assert_eq!(ran[3], ["commit", "--message", "fixup! cccc3333"]);
+        assert_eq!(ran[4], fold("cccc3333^"));
+
+        // The first commit of the repository is rebased from the root.
+        read_as(&mut app, on_main());
+        app.start_rewrite(AmendStaged, "dddd4444");
+        settle(&mut app, |a| a.confirm.is_some());
+        app.confirm_run();
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 7);
+        let ran = runs();
+        assert_eq!(ran[5], ["commit", "--message", "fixup! dddd4444"]);
+        assert_eq!(ran[6], fold("--root"));
+
+        // With nothing staged nothing is amended.
+        read_as(&mut app, on_main());
+        if let Some(details) = backend.details.lock().unwrap().as_mut() {
+            details.states.clear();
+        }
+        app.refresh_repo_view();
+        settle(
+            &mut app,
+            |a| matches!(&a.repo_view.as_ref().unwrap().details, Some(Ok(d)) if d.states.is_empty()),
+        );
+        assert!(!app.can_rewrite_commit(AmendStaged, "aaaa1111"));
+        assert!(!app.can_rewrite_commit(AmendStaged, "abab0000"));
+        app.start_rewrite(AmendStaged, "abab0000");
+        assert!(!waits(&app));
+        assert_eq!(runs().len(), 7);
     }
 
     #[test]

@@ -2996,6 +2996,108 @@ fn reword_and_drop_in_the_menu_of_a_commit_open_the_box_and_ask_first() {
 }
 
 #[test]
+fn amend_with_staged_in_the_menu_of_a_commit_runs_and_asks_for_a_pushed_one() {
+    use crate::domain::details::{Details, RepoTab, parse_log};
+    use crate::domain::staging::FileState;
+    let backend = Arc::new(FakeBackend::default());
+    let staged = FileState {
+        index: 'M',
+        worktree: '.',
+    };
+    *backend.details.lock().unwrap() = Some(Details {
+        commits: parse_log(
+            "aaaabbbb\taaaabbb\tAda Lovelace\t1700000000\t2023-11-14 22:13\t\tFix the thing\tccccdddd\n\
+             ccccdddd\tccccddd\tAda Lovelace\t1600000000\t2020-09-13 12:26\t\tMerge side\teeee0000 ffff1111\n\
+             eeee0000\teeee000\tAda Lovelace\t1500000000\t2017-07-14 02:40\t\tOlder one\t99990000\n\
+             99990000\t9999000\tAda Lovelace\t1400000000\t2014-05-13 16:53\t\tFirst\t\n",
+        ),
+        states: [("src/a.rs".to_owned(), staged)].into(),
+        ..Details::default()
+    });
+    // What git says is on the upstream branch.
+    *backend.pushed.lock().unwrap() = vec!["eeee0000".into(), "99990000".into()];
+    let mut h = harness(marked_app(backend.clone(), &[]));
+    h.run();
+    view_open(&mut h);
+    h.state_mut().switch_repo_tab(RepoTab::Commits);
+    h.run();
+    // The window fetches in the background too: that is not what was
+    // clicked.
+    let clicked = || -> Vec<String> {
+        let runs = backend.runs.lock().unwrap();
+        runs.iter()
+            .map(|run| run.1.join(" "))
+            .filter(|line| !line.starts_with("fetch"))
+            .collect()
+    };
+
+    // The newest commit is amended at once: no question, no commit box.
+    h.get_by_label("AL aaaabbb Fix the thing").click_secondary();
+    h.run();
+    h.get_by_label("Amend\u{2026}");
+    h.get_by_label("Amend with staged").click();
+    h.run();
+    settle(&mut h, |_| !clicked().is_empty());
+    h.run();
+    assert_eq!(clicked(), ["commit --amend --no-edit"]);
+    assert!(h.state().confirm.is_none() && h.state().commit_dialog.is_none());
+
+    // An older commit that is pushed asks first, with the warning; then a
+    // commit that names it is made and a rebase folds it in.
+    h.get_by_label("AL eeee000 Older one").click_secondary();
+    h.run();
+    h.get_by_label("Amend with staged").click();
+    h.run();
+    settle(&mut h, |a| a.confirm.is_some());
+    h.run();
+    h.get_by_label(
+        "Amend eeee000 with what is staged? \
+         This commit is already on the upstream branch; amending it needs a force push.",
+    );
+    let heading = h.state().confirm.clone().unwrap().ask.unwrap().0;
+    assert_eq!(heading, "Amend with staged");
+    assert_eq!(clicked().len(), 1, "nothing ran yet");
+    button(&h, "Run").click();
+    h.run();
+    settle(&mut h, |_| clicked().len() >= 3);
+    h.run();
+    let ran = clicked();
+    assert_eq!(ran[1], "commit --message fixup! eeee0000");
+    assert_eq!(
+        ran[2],
+        "-c sequence.editor=true rebase -i --autosquash --autostash --rebase-merges eeee0000^"
+    );
+    assert!(h.state().repo_view.is_some());
+
+    // A merge has the rest of the menu, and not this.
+    h.get_by_label("AL ccccddd Merge side").click_secondary();
+    h.run();
+    h.get_by_label("Apply to repositories\u{2026}");
+    h.get_by_label("Reset to here");
+    assert!(h.query_by_label("Amend with staged").is_none());
+    assert_eq!(clicked().len(), 3);
+
+    // With nothing staged it is left out.
+    let backend = Arc::new(FakeBackend::default());
+    *backend.details.lock().unwrap() = Some(Details {
+        commits: parse_log(
+            "aaaabbbb\taaaabbb\tAda Lovelace\t1700000000\t2023-11-14 22:13\t\tFix the thing\tccccdddd\n\
+             ccccdddd\tccccddd\tAda Lovelace\t1600000000\t2020-09-13 12:26\t\tOlder one\t\n",
+        ),
+        ..Details::default()
+    });
+    let mut h = harness(marked_app(backend, &[]));
+    h.run();
+    view_open(&mut h);
+    h.state_mut().switch_repo_tab(RepoTab::Commits);
+    h.run();
+    h.get_by_label("AL aaaabbb Fix the thing").click_secondary();
+    h.run();
+    h.get_by_label("Reword\u{2026}");
+    assert!(h.query_by_label("Amend with staged").is_none());
+}
+
+#[test]
 fn fixup_into_parent_in_the_menu_of_a_commit_asks_for_the_message_and_melds() {
     use crate::domain::details::{Details, RepoTab, parse_log};
     let backend = Arc::new(FakeBackend::default());

@@ -2,7 +2,73 @@
 //! list to pick from.
 
 use super::actions::Action;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::Frame;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton};
+use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::Span;
+
+/// Something drawn that takes a click: where it is, and the keys the click
+/// stands for, so the mouse does what the keys do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    pub area: Rect,
+    pub keys: Vec<KeyEvent>,
+}
+
+/// Something drawn whose click is no key: the button it takes, and what the
+/// click does.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Spot {
+    pub area: Rect,
+    pub button: MouseButton,
+    pub action: Action,
+}
+
+/// The key without modifiers.
+pub fn plain(code: KeyCode) -> KeyEvent {
+    KeyEvent::new(code, KeyModifiers::NONE)
+}
+
+/// Draw `label` at the start of the line `room` as something to click, and
+/// record the keys a click on it stands for. Returns the room after it,
+/// two columns on.
+pub fn button(
+    frame: &mut Frame,
+    targets: &mut Vec<Target>,
+    room: Rect,
+    label: &str,
+    keys: Vec<KeyEvent>,
+) -> Rect {
+    let span = Span::styled(label.to_owned(), Style::new().add_modifier(Modifier::BOLD));
+    let width = u16::try_from(span.width()).unwrap_or(u16::MAX);
+    let area = Rect {
+        width: width.min(room.width),
+        height: room.height.min(1),
+        ..room
+    }
+    .intersection(frame.area());
+    frame.render_widget(span, area);
+    if !area.is_empty() {
+        targets.push(Target { area, keys });
+    }
+    let used = width.saturating_add(2).min(room.width);
+    Rect {
+        x: room.x.saturating_add(used),
+        width: room.width.saturating_sub(used),
+        ..room
+    }
+}
+
+/// The keys of the target at this screen cell; of the one drawn last where
+/// several lie there.
+pub fn target_at(targets: &[Target], column: u16, row: u16) -> Option<Vec<KeyEvent>> {
+    targets
+        .iter()
+        .rev()
+        .find(|target| target.area.contains((column, row).into()))
+        .map(|target| target.keys.clone())
+}
 
 /// A line of text being edited, with a cursor (a byte position on a char
 /// boundary).
@@ -200,6 +266,18 @@ impl Menu {
             KeyCode::Enter => return self.picked().map_or(MenuKey::Stay, MenuKey::Pick),
             KeyCode::Down | KeyCode::Tab => self.step(true),
             KeyCode::Up | KeyCode::BackTab => self.step(false),
+            // A digit is the card button of that number, where one is listed.
+            KeyCode::Char(c @ '1'..='9') if self.filter.is_none() => {
+                let index = c.to_digit(10).and_then(|d| usize::try_from(d).ok());
+                let action = index.map(|n| Action::Button(n.saturating_sub(1)));
+                let listed = self
+                    .items
+                    .iter()
+                    .any(|item| item.enabled && Some(&item.action) == action.as_ref());
+                if let Some(action) = action.filter(|_| listed) {
+                    return MenuKey::Pick(action);
+                }
+            }
             KeyCode::Char('j') if self.filter.is_none() => self.step(true),
             KeyCode::Char('k') if self.filter.is_none() => self.step(false),
             _ => {

@@ -328,7 +328,7 @@ fn a_shell_line_asks_first_and_esc_cancels() {
     assert!(app.confirm.is_some());
     let lines = screen(&mut app, 100, 24);
     assert!(shown(&lines, "Shell command"));
-    assert!(shown(&lines, "Enter runs, Esc cancels"));
+    assert!(shown(&lines, "Enter runs  Esc cancels"));
     press(&mut app, KeyCode::Esc);
     assert!(app.confirm.is_none());
     assert!(backend.shell_runs.lock().unwrap().is_empty());
@@ -1390,6 +1390,48 @@ fn the_mouse_scrolls_and_folds_the_output_panel() {
 }
 
 #[test]
+fn a_click_on_the_x_beside_the_filter_text_clears_it() {
+    let mut app = board_app();
+    screen(&mut app, 100, 24);
+    assert_eq!(app.gui.filter_clear_at, None, "no x without filter text");
+    press(&mut app, KeyCode::Char('/'));
+    type_line(&mut app, "al");
+    let lines = screen(&mut app, 100, 24);
+    assert!(lines[0].contains("/al x"), "{}", lines[0]);
+    let (x, y) = app.gui.filter_clear_at.unwrap();
+    assert_eq!(y, 0);
+    assert_eq!(lines[0].chars().nth(usize::from(x)), Some('x'));
+    // Only the left button, and only on the x.
+    keys::on_mouse(
+        &mut app,
+        mouse_event(MouseEventKind::Down(MouseButton::Right), x, y),
+    );
+    assert_eq!(app.filter, "al");
+    keys::on_mouse(
+        &mut app,
+        mouse_event(MouseEventKind::Down(MouseButton::Left), x, y),
+    );
+    assert!(app.filter.is_empty());
+    assert!(
+        matches!(app.gui.mode, super::state::Mode::Filter),
+        "still typing into the field"
+    );
+    let lines = screen(&mut app, 100, 24);
+    assert!(!lines[0].contains(" x"), "{}", lines[0]);
+    assert_eq!(app.gui.filter_clear_at, None);
+    // Outside the field the x is there too.
+    type_line(&mut app, "be");
+    press(&mut app, KeyCode::Enter);
+    screen(&mut app, 100, 24);
+    let (x, y) = app.gui.filter_clear_at.unwrap();
+    keys::on_mouse(
+        &mut app,
+        mouse_event(MouseEventKind::Down(MouseButton::Left), x, y),
+    );
+    assert!(app.filter.is_empty());
+}
+
+#[test]
 fn a_click_on_a_favorite_shows_its_rows_and_a_right_click_its_menu() {
     let mut app = board_app();
     app.config
@@ -2113,4 +2155,2864 @@ fn o_checks_out_the_one_branch_of_a_graph_row_and_a_right_click_lists_the_ways()
     };
     assert_eq!(menu.title, "check out");
     assert!(menu.shown().len() > 1, "main and the commit");
+}
+
+/// The drawn cells, to look at their styles.
+fn drawn(app: &mut App, width: u16, height: u16) -> ratatui::buffer::Buffer {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal.draw(|frame| board::draw(frame, app)).unwrap();
+    terminal.backend().buffer().clone()
+}
+
+fn is_dim(buffer: &ratatui::buffer::Buffer, x: u16, y: u16) -> bool {
+    buffer[(x, y)]
+        .modifier
+        .contains(ratatui::style::Modifier::DIM)
+}
+
+/// Whether every cell of the line is dimmed.
+fn line_is_dim(buffer: &ratatui::buffer::Buffer, y: u16) -> bool {
+    (0..buffer.area.width).all(|x| is_dim(buffer, x, y))
+}
+
+/// Whether no cell of the line is dimmed.
+fn line_is_bright(buffer: &ratatui::buffer::Buffer, y: u16) -> bool {
+    (0..buffer.area.width).all(|x| !is_dim(buffer, x, y))
+}
+
+/// The line of the screen that shows the text.
+fn line_of(buffer: &ratatui::buffer::Buffer, text: &str) -> u16 {
+    (0..buffer.area.height)
+        .find(|&y| {
+            (0..buffer.area.width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+                .contains(text)
+        })
+        .unwrap()
+}
+
+#[test]
+fn with_the_keys_on_the_table_nothing_is_dimmed() {
+    let mut app = board_app();
+    let buffer = drawn(&mut app, 100, 24);
+    assert!((0..24).all(|y| line_is_bright(&buffer, y)));
+}
+
+#[test]
+fn the_command_line_dims_everything_else_while_it_has_the_keys() {
+    let mut app = board_app();
+    press(&mut app, KeyCode::Char(':'));
+    assert_eq!(app.gui.mode, super::state::Mode::Command);
+    let buffer = drawn(&mut app, 100, 24);
+    assert!(line_is_bright(&buffer, 22), "the command line");
+    assert!(line_is_dim(&buffer, 0), "the toolbar");
+    assert!(line_is_dim(&buffer, line_of(&buffer, "alpha")), "the table");
+    assert!(line_is_dim(&buffer, 23), "the status line");
+    // Back on the board everything is bright again.
+    press(&mut app, KeyCode::Esc);
+    let buffer = drawn(&mut app, 100, 24);
+    assert!((0..24).all(|y| line_is_bright(&buffer, y)));
+}
+
+#[test]
+fn the_filter_dims_everything_but_its_text_while_it_has_the_keys() {
+    let mut app = board_app();
+    press(&mut app, KeyCode::Char('/'));
+    type_line(&mut app, "al");
+    assert_eq!(app.gui.mode, super::state::Mode::Filter);
+    let buffer = drawn(&mut app, 100, 24);
+    // The x stands one column after the filter text.
+    let (x, y) = app.gui.filter_clear_at.unwrap();
+    assert_eq!(y, 0);
+    for (at, symbol) in [(x - 4, "/"), (x - 3, "a"), (x - 2, "l")] {
+        assert_eq!(buffer[(at, 0)].symbol(), symbol);
+        assert!(!is_dim(&buffer, at, 0), "{symbol} is bright");
+    }
+    assert!(is_dim(&buffer, 0, 0), "the rest of the toolbar");
+    assert!(is_dim(&buffer, x - 5, 0), "left of the filter");
+    assert!(is_dim(&buffer, x, 0), "the x");
+    assert!(line_is_dim(&buffer, 1), "the buttons");
+    assert!(line_is_dim(&buffer, line_of(&buffer, "alpha")), "the table");
+    assert!(line_is_dim(&buffer, 22), "the command line");
+}
+
+#[test]
+fn the_output_panel_dims_everything_else_while_it_has_the_keys() {
+    let (mut app, _) = ran_status();
+    drawn(&mut app, 100, 40);
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.gui.mode, super::state::Mode::Output);
+    let buffer = drawn(&mut app, 100, 40);
+    let panel = app.gui.output_area;
+    assert!(panel.height > 0);
+    // The panel with its title line above the output.
+    for y in panel.y - 1..panel.y + panel.height {
+        assert!(line_is_bright(&buffer, y), "line {y} of the panel");
+    }
+    assert!(line_is_dim(&buffer, 0), "the toolbar");
+    assert!(line_is_dim(&buffer, line_of(&buffer, "alpha")), "the table");
+    assert!(line_is_dim(&buffer, 38), "the command line");
+}
+
+/// Click the left button on this cell.
+fn click(app: &mut App, column: u16, row: u16) {
+    keys::on_mouse(
+        app,
+        mouse_event(MouseEventKind::Down(MouseButton::Left), column, row),
+    );
+}
+
+/// Draw, and click the label where the screen shows it; the label has to
+/// be recorded there as something to click.
+fn click_label(app: &mut App, label: &str) {
+    let lines = screen(app, 100, 30);
+    let width = u16::try_from(label.chars().count()).unwrap();
+    let area = app
+        .gui
+        .targets
+        .iter()
+        .map(|target| target.area)
+        .find(|area| {
+            let drawn: String = lines[usize::from(area.y)]
+                .chars()
+                .skip(usize::from(area.x))
+                .take(usize::from(area.width))
+                .collect();
+            area.width == width && drawn == label
+        })
+        .unwrap_or_else(|| panic!("nothing to click says {label}"));
+    click(app, area.x + area.width - 1, area.y);
+}
+
+/// Left and right clicks and the wheel on the first board row, which must
+/// reach nothing: no mark, no other selection, no menu.
+fn nothing_reaches_the_board(app: &mut App) {
+    let mode = app.gui.mode.clone();
+    let selected = super::state::selected(app);
+    let marked = app.marked.clone();
+    let (y, _) = app.gui.rows_at[0].clone();
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Down(MouseButton::Right),
+        MouseEventKind::ScrollDown,
+        MouseEventKind::ScrollUp,
+    ] {
+        keys::on_mouse(app, mouse_event(kind, 1, y));
+    }
+    assert_eq!(app.gui.mode, mode);
+    assert_eq!(super::state::selected(app), selected);
+    assert_eq!(app.marked, marked);
+}
+
+/// A board with alpha marked and a destructive command waiting for its
+/// answer.
+fn asking_app() -> (App, Arc<FakeBackend>) {
+    let backend = Arc::new(FakeBackend::default());
+    let mut app = app_on_front::<Tui>(backend.clone(), Arc::new(FakeDesktop::default()), None);
+    for name in ["alpha", "beta"] {
+        app.cards
+            .push(card(name, Counts::default(), Upstream::None));
+        app.marked.insert(PathBuf::from(format!("/repos/{name}")));
+    }
+    app.run_cli_line("reset --hard");
+    assert!(app.confirm.is_some());
+    (app, backend)
+}
+
+#[test]
+fn the_confirm_box_takes_the_mouse_and_its_keys_can_be_clicked() {
+    let (mut app, backend) = asking_app();
+    screen(&mut app, 100, 30);
+    nothing_reaches_the_board(&mut app);
+    assert!(
+        app.confirm.is_some(),
+        "a click beside the box leaves it open"
+    );
+    click_label(&mut app, "Esc cancels");
+    assert!(app.confirm.is_none());
+    assert!(backend.runs.lock().unwrap().is_empty());
+    app.run_cli_line("reset --hard");
+    click_label(&mut app, "Enter runs");
+    assert!(app.confirm.is_none());
+    crate::app::tests::settle(&mut app, |_| backend.runs.lock().unwrap().len() == 2);
+}
+
+#[test]
+fn a_prompt_takes_the_mouse_and_keeps_its_text_on_a_right_click() {
+    let mut app = board_app();
+    press(&mut app, KeyCode::Char('+'));
+    type_line(&mut app, "/no/such/place");
+    screen(&mut app, 100, 30);
+    nothing_reaches_the_board(&mut app);
+    assert!(
+        matches!(&app.gui.mode, super::state::Mode::Prompt(p) if p.input.text == "/no/such/place"),
+        "the typed text is still there"
+    );
+    click_label(&mut app, "Esc: cancel");
+    assert_eq!(app.gui.mode, super::state::Mode::Board);
+    let answered = |app: &App| app.toasts.iter().any(|t| t.text.starts_with("No folder"));
+    assert!(!answered(&app), "nothing was answered");
+    press(&mut app, KeyCode::Char('+'));
+    type_line(&mut app, "/no/such/place");
+    click_label(&mut app, "Enter: done");
+    assert_eq!(app.gui.mode, super::state::Mode::Board);
+    assert!(answered(&app), "the answer was taken: {:?}", app.toasts);
+}
+
+#[test]
+fn the_favorite_form_changes_color_and_emoji_and_saves_on_clicks() {
+    let mut app = board_app();
+    press(&mut app, KeyCode::Char('x'));
+    pick(&mut app, "New favorite\u{2026}");
+    type_line(&mut app, "etl");
+    screen(&mut app, 100, 30);
+    nothing_reaches_the_board(&mut app);
+    let before = app.favorite_dialog.as_ref().unwrap().draft.clone();
+    // The arrows are the four first things to click: color back and on,
+    // emoji back and on. The name has the keys.
+    let arrow = |app: &mut App, index: usize| {
+        screen(app, 100, 30);
+        let area = app.gui.targets[index].area;
+        click(app, area.x, area.y);
+    };
+    arrow(&mut app, 1);
+    let draft = app.favorite_dialog.as_ref().unwrap().draft.clone();
+    assert_ne!(draft.color, before.color, "the color after it");
+    assert!(
+        matches!(&app.gui.mode, super::state::Mode::Favorite(f) if f.name.text == "etl"),
+        "the name is untouched"
+    );
+    arrow(&mut app, 0);
+    assert_eq!(
+        app.favorite_dialog.as_ref().unwrap().draft.color,
+        before.color,
+        "and back"
+    );
+    arrow(&mut app, 3);
+    let emoji = app.favorite_dialog.as_ref().unwrap().draft.emoji.clone();
+    assert_ne!(emoji, before.emoji);
+    arrow(&mut app, 2);
+    assert_eq!(
+        app.favorite_dialog.as_ref().unwrap().draft.emoji,
+        before.emoji
+    );
+    arrow(&mut app, 3);
+    // The color row's arrow stands where the screen shows it.
+    let lines = screen(&mut app, 100, 30);
+    let area = app.gui.targets[0].area;
+    assert_eq!(
+        lines[usize::from(area.y)].chars().nth(usize::from(area.x)),
+        Some('\u{25c0}')
+    );
+    assert!(lines[usize::from(area.y)].contains("color"));
+    click_label(&mut app, "Tab: next field");
+    assert!(
+        matches!(&app.gui.mode, super::state::Mode::Favorite(f) if f.field == super::favorites::Field::Name)
+    );
+    click_label(&mut app, "Enter: save");
+    assert_eq!(app.config.favorites.len(), 1);
+    assert_eq!(app.config.favorites[0].name, "etl");
+    assert_eq!(app.config.favorites[0].emoji, emoji);
+    // Esc cancels another one.
+    press(&mut app, KeyCode::Char('x'));
+    pick(&mut app, "New favorite\u{2026}");
+    click_label(&mut app, "Esc: cancel");
+    assert!(app.favorite_dialog.is_none());
+    assert_eq!(app.config.favorites.len(), 1);
+}
+
+#[test]
+fn the_commit_box_takes_the_mouse_and_its_keys_can_be_clicked() {
+    use crate::domain::staging::FileState;
+    let (mut app, backend) = repo_app();
+    if let Some(details) = backend.details.lock().unwrap().as_mut() {
+        details.states.insert(
+            "src/main.rs".into(),
+            FileState {
+                index: 'M',
+                worktree: '.',
+            },
+        );
+    }
+    app.cards[0].probe = Some(Ok(snapshot(
+        Counts {
+            modified: 1,
+            ..Counts::default()
+        },
+        Upstream::None,
+        &["main"],
+    )));
+    open_view(&mut app);
+    press(&mut app, KeyCode::Char('c'));
+    type_line(&mut app, "Fix it");
+    screen(&mut app, 100, 30);
+    // Nothing reaches the repository view under the box.
+    let tab = app.repo_view.as_ref().map(|view| view.tab);
+    let cursor = app.gui.view_cursor.clone();
+    let list = app.gui.list_area;
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Down(MouseButton::Right),
+        MouseEventKind::ScrollDown,
+    ] {
+        keys::on_mouse(&mut app, mouse_event(kind, list.x + 1, list.y + 1));
+    }
+    assert_eq!(app.gui.view_cursor, cursor);
+    assert_eq!(app.repo_view.as_ref().map(|view| view.tab), tab);
+    assert_eq!(app.gui.mode, super::state::Mode::Board, "no menu opened");
+    assert_eq!(app.commit_dialog.as_ref().unwrap().text, "Fix it");
+    click_label(&mut app, "Esc cancels");
+    assert!(app.commit_dialog.is_none());
+    assert!(backend.runs.lock().unwrap().is_empty());
+    press(&mut app, KeyCode::Char('c'));
+    type_line(&mut app, "Fix it");
+    click_label(&mut app, "Ctrl+S commits");
+    crate::app::tests::settle(&mut app, |a| a.commit_dialog.is_none());
+    let runs = backend.runs.lock().unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].1[..2], ["commit", "--file"]);
+}
+
+#[test]
+fn the_wheel_scrolls_the_help_and_a_click_on_it_closes_it() {
+    let mut app = board_app();
+    press(&mut app, KeyCode::Char('?'));
+    let lines = screen(&mut app, 100, 24);
+    assert!(shown(&lines, " a click or any other key closes "));
+    keys::on_mouse(&mut app, mouse_event(MouseEventKind::ScrollDown, 50, 12));
+    assert_eq!(app.gui.help_scroll, 3);
+    keys::on_mouse(&mut app, mouse_event(MouseEventKind::ScrollUp, 50, 12));
+    assert_eq!(app.gui.help_scroll, 0);
+    // The help is 64 columns wide in the middle: column 1 is beside it.
+    let (y, _) = app.gui.rows_at[0].clone();
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Down(MouseButton::Right),
+    ] {
+        keys::on_mouse(&mut app, mouse_event(kind, 1, y));
+    }
+    assert!(app.gui.help, "a click beside it leaves it open");
+    assert!(app.marked.is_empty());
+    assert_eq!(app.gui.mode, super::state::Mode::Board);
+    click(&mut app, 50, 12);
+    assert!(!app.gui.help);
+    assert!(!app.gui.quit);
+    assert!(app.marked.is_empty());
+}
+
+#[test]
+fn the_filter_field_and_the_command_line_swallow_clicks_on_the_board() {
+    let mut app = board_app();
+    press(&mut app, KeyCode::Char('/'));
+    screen(&mut app, 100, 24);
+    nothing_reaches_the_board(&mut app);
+    click_label(&mut app, "Enter, Esc: done");
+    assert_eq!(app.gui.mode, super::state::Mode::Board);
+    press(&mut app, KeyCode::Char(':'));
+    screen(&mut app, 100, 24);
+    nothing_reaches_the_board(&mut app);
+    click_label(&mut app, "Esc: board");
+    assert_eq!(app.gui.mode, super::state::Mode::Board);
+}
+
+#[test]
+fn enter_on_the_command_line_can_be_clicked() {
+    let backend = Arc::new(FakeBackend::default());
+    let mut app = app_on_front::<Tui>(backend.clone(), Arc::new(FakeDesktop::default()), None);
+    app.cards
+        .push(card("alpha", Counts::default(), Upstream::None));
+    app.marked.insert(PathBuf::from("/repos/alpha"));
+    press(&mut app, KeyCode::Char(':'));
+    type_line(&mut app, "status -s");
+    click_label(&mut app, "Enter: run");
+    crate::app::tests::settle(&mut app, |_| !backend.runs.lock().unwrap().is_empty());
+    assert_eq!(backend.runs.lock().unwrap()[0].1, ["status", "-s"]);
+}
+
+/// Where the rows of the command line's list take a click, top to bottom:
+/// everything to click above the command line of a screen 30 lines high.
+fn list_rows(app: &App) -> Vec<ratatui::layout::Rect> {
+    app.gui
+        .targets
+        .iter()
+        .map(|target| target.area)
+        .filter(|area| area.y < 28)
+        .collect()
+}
+
+#[test]
+fn a_click_on_a_row_of_the_completion_list_accepts_it() {
+    let mut app = board_app();
+    app.cards[0].probe = Some(Ok(snapshot(
+        Counts::default(),
+        Upstream::None,
+        &["main", "feature-a", "feature-b"],
+    )));
+    app.marked.insert(PathBuf::from("/repos/alpha"));
+    app.vocab.subcommands = vec!["switch".to_owned()];
+    press(&mut app, KeyCode::Char(':'));
+    type_line(&mut app, "switch f");
+    press(&mut app, KeyCode::Tab);
+    assert!(app.gui.cli.popup.is_some());
+    let lines = screen(&mut app, 100, 30);
+    let rows = super::cli::rows(&mut app);
+    assert!(rows.len() > 1, "{rows:?}");
+    assert_eq!(list_rows(&app).len(), rows.len());
+    // The second row, while the first is the selected one.
+    let area = list_rows(&app)[1];
+    assert!(
+        lines[usize::from(area.y)].contains(&rows[1].text),
+        "{}",
+        lines[usize::from(area.y)]
+    );
+    click(&mut app, area.x, area.y);
+    assert!(app.gui.cli.popup.is_none());
+    assert_eq!(app.gui.cli.input.text, rows[1].line);
+    assert_eq!(app.gui.mode, super::state::Mode::Command);
+    // And a row above the selected one.
+    ctrl(&mut app, 'u');
+    type_line(&mut app, "switch f");
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Down);
+    screen(&mut app, 100, 30);
+    let rows = super::cli::rows(&mut app);
+    let area = list_rows(&app)[0];
+    click(&mut app, area.x, area.y);
+    assert!(app.gui.cli.popup.is_none());
+    assert_eq!(app.gui.cli.input.text, rows[0].line);
+    // With the list open Esc closes it, by a click too.
+    ctrl(&mut app, 'u');
+    type_line(&mut app, "switch f");
+    press(&mut app, KeyCode::Tab);
+    assert!(app.gui.cli.popup.is_some());
+    click_label(&mut app, "Esc: close");
+    assert!(app.gui.cli.popup.is_none());
+    assert_eq!(app.gui.mode, super::state::Mode::Command);
+}
+
+/// Click the right button on this cell.
+fn right_click(app: &mut App, column: u16, row: u16) {
+    keys::on_mouse(
+        app,
+        mouse_event(MouseEventKind::Down(MouseButton::Right), column, row),
+    );
+}
+
+/// Where the board drew what does this on a click of this button.
+fn spot_of(
+    app: &App,
+    button: MouseButton,
+    action: &super::actions::Action,
+) -> ratatui::layout::Rect {
+    app.gui
+        .spots
+        .iter()
+        .find(|spot| spot.button == button && spot.action == *action)
+        .map(|spot| spot.area)
+        .unwrap_or_else(|| panic!("nothing to click does {action:?}"))
+}
+
+/// What the screen shows in this area of one line.
+fn drawn_in(lines: &[String], area: ratatui::layout::Rect) -> String {
+    lines[usize::from(area.y)]
+        .chars()
+        .skip(usize::from(area.x))
+        .take(usize::from(area.width))
+        .collect()
+}
+
+/// The column where this line shows the text; the line is plain ASCII up
+/// to there.
+fn column_of(line: &str, text: &str) -> u16 {
+    let at = line
+        .find(text)
+        .unwrap_or_else(|| panic!("{text} is not in {line}"));
+    u16::try_from(at).unwrap()
+}
+
+#[test]
+fn the_toolbar_takes_clicks_on_what_names_a_key() {
+    use crate::app::MarkBy;
+    use crate::domain::board::SortKey;
+    let mut app = board_app();
+    app.cards[1].probe = Some(Ok(snapshot(
+        Counts {
+            untracked: 1,
+            ..Counts::default()
+        },
+        Upstream::None,
+        &["main"],
+    )));
+    click_label(&mut app, "sort: name");
+    assert!(matches!(app.gui.mode, super::state::Mode::Menu(_)));
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.sort, SortKey::Path);
+    // The mark keys; a right click marks the other rows.
+    click_label(&mut app, "d");
+    assert_eq!(app.marked_repos(), vec![PathBuf::from("/repos/beta")]);
+    let alt_key = |app: &App, c: char| {
+        let keys = vec![KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT)];
+        app.gui
+            .right_targets
+            .iter()
+            .find(|target| target.keys == keys)
+            .map(|target| target.area)
+            .unwrap_or_else(|| panic!("no right click on {c}"))
+    };
+    let lines = screen(&mut app, 100, 30);
+    let area = alt_key(&app, 'd');
+    assert_eq!(drawn_in(&lines, area), "d");
+    right_click(&mut app, area.x, area.y);
+    assert_eq!(
+        app.marked_repos(),
+        vec![PathBuf::from("/repos/alpha"), PathBuf::from("/repos/gamma")]
+    );
+    click_label(&mut app, "a");
+    assert_eq!(app.marked_repos().len(), 3);
+    let area = alt_key(&app, 'a');
+    right_click(&mut app, area.x, area.y);
+    assert!(app.marked_repos().is_empty());
+    // The filter buttons.
+    click_label(&mut app, "[D] dirty (1)");
+    assert_eq!(app.status_filter, Some(MarkBy::Dirty));
+    press(&mut app, KeyCode::Char('A'));
+    assert_eq!(app.status_filter, None);
+    // The filter field, empty and with text.
+    click_label(&mut app, "/ filter");
+    assert_eq!(app.gui.mode, super::state::Mode::Filter);
+    type_line(&mut app, "al");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.gui.mode, super::state::Mode::Board);
+    click_label(&mut app, "/al");
+    assert_eq!(app.gui.mode, super::state::Mode::Filter);
+    press(&mut app, KeyCode::Enter);
+    app.filter.clear();
+    // The key hints; a right click on them is nothing.
+    let lines = screen(&mut app, 100, 30);
+    right_click(&mut app, column_of(&lines[0], "q quit"), 0);
+    assert!(!app.gui.quit);
+    assert_eq!(app.gui.mode, super::state::Mode::Board);
+    click_label(&mut app, "? keys");
+    assert!(app.gui.help);
+    press(&mut app, KeyCode::Esc);
+    click_label(&mut app, "q quit");
+    assert!(app.gui.quit);
+}
+
+#[test]
+fn a_click_on_a_column_heading_sorts_by_that_column() {
+    use crate::domain::board::SortKey;
+    for kawaii in [false, true] {
+        let mut app = board_app();
+        if kawaii {
+            app.config.theme = crate::domain::config::Theme::Kawaii;
+        }
+        let lines = screen(&mut app, 110, 24);
+        let y = app.gui.table.y;
+        let header = &lines[usize::from(y)];
+        for (name, sort) in [
+            ("branch", SortKey::Branch),
+            ("tag", SortKey::Tag),
+            ("tree", SortKey::DirtyFirst),
+            ("sync", SortKey::BehindFirst),
+            ("repository", SortKey::Name),
+        ] {
+            click(&mut app, column_of(header, name), y);
+            assert_eq!(app.sort, sort, "{name}, kawaii: {kawaii}");
+        }
+        click(&mut app, column_of(header, "repository"), y);
+        assert_eq!(app.sort, SortKey::Name, "a second click changes nothing");
+        // Nothing sorts by the last command.
+        click(&mut app, column_of(header, "last"), y);
+        assert_eq!(app.sort, SortKey::Name);
+        assert_eq!(app.gui.mode, super::state::Mode::Board);
+        assert!(app.marked.is_empty());
+    }
+    // An empty board has no headings.
+    let mut app = app();
+    screen(&mut app, 100, 24);
+    assert!(app.gui.spots.is_empty());
+}
+
+#[test]
+fn the_detail_strip_takes_clicks_on_buttons_favorites_remote_and_chips() {
+    use super::actions::Action;
+    use crate::domain::services::{Light, ServiceChip};
+    let backend = Arc::new(FakeBackend::default());
+    let mut app = app_on_front::<Tui>(backend.clone(), Arc::new(FakeDesktop::default()), None);
+    app.cards
+        .push(card("alpha", Counts::default(), Upstream::None));
+    let mut snap = snapshot(Counts::default(), Upstream::None, &["main"]);
+    snap.remotes = vec![crate::domain::remote::Remote {
+        name: "origin".into(),
+        url: "git@github.com:o/r.git".into(),
+    }];
+    app.cards[0].probe = Some(Ok(snap));
+    app.cards[0].chips = vec![
+        ServiceChip {
+            text: "PR #12".into(),
+            light: Light::Green,
+            url: Some("https://github.com/o/r/pull/12".into()),
+            hint: String::new(),
+        },
+        ServiceChip {
+            text: "CI".into(),
+            light: Light::Grey,
+            url: None,
+            hint: String::new(),
+        },
+    ];
+    app.config
+        .favorites
+        .push(crate::domain::favorites::Favorite {
+            name: "web".to_owned(),
+            color: "blue".to_owned(),
+            emoji: None,
+            repos: vec![PathBuf::from("/repos/alpha")],
+        });
+    // The favorite's chip, as the one in the line of favorites.
+    let lines = screen(&mut app, 100, 30);
+    let chip = spot_of(&app, MouseButton::Left, &Action::ToggleFavorite(0));
+    assert!(drawn_in(&lines, chip).contains("web"));
+    click(&mut app, chip.x, chip.y);
+    assert_eq!(app.active_favorite, Some(0));
+    click(&mut app, chip.x, chip.y);
+    assert_eq!(app.active_favorite, None);
+    // The remote and the chip with a link copy, as in the row's menu.
+    let url = "git@github.com:o/r.git".to_owned();
+    let remote = spot_of(&app, MouseButton::Left, &Action::Copy(url.clone()));
+    assert_eq!(drawn_in(&lines, remote), "ssh github.com/o/r");
+    click(&mut app, remote.x, remote.y);
+    let link = "https://github.com/o/r/pull/12".to_owned();
+    let pr = spot_of(&app, MouseButton::Left, &Action::Copy(link.clone()));
+    assert_eq!(drawn_in(&lines, pr), "PR #12");
+    click(&mut app, pr.x + pr.width - 1, pr.y);
+    assert_eq!(app.gui.copies, vec![url, link]);
+    let copying = app
+        .gui
+        .spots
+        .iter()
+        .filter(|spot| matches!(spot.action, Action::Copy(_)))
+        .count();
+    assert_eq!(copying, 2, "a chip without a link takes no click");
+    // A right click on the remote lists the remotes to track.
+    right_click(&mut app, remote.x, remote.y);
+    assert!(matches!(app.gui.mode, super::state::Mode::Menu(_)));
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.gui.mode, super::state::Mode::Board);
+    // A card button runs on the row.
+    let first = app.config.buttons[0].clone();
+    click_label(&mut app, &format!("1 {}", first.label));
+    crate::app::tests::settle(&mut app, |_| backend.runs.lock().unwrap().len() == 1);
+    assert_eq!(
+        backend.runs.lock().unwrap()[0].0,
+        PathBuf::from("/repos/alpha")
+    );
+}
+
+/// A board that is about to apply a commit of alpha to the marked beta.
+fn applying() -> (App, Arc<FakeBackend>) {
+    let (mut app, backend) = repo_app();
+    app.cards
+        .push(card("beta", Counts::default(), Upstream::None));
+    open_view(&mut app);
+    press(&mut app, KeyCode::Enter);
+    settle_diff(&mut app);
+    press(&mut app, KeyCode::Char('a'));
+    assert!(app.apply.is_some());
+    app.marked.insert(PathBuf::from("/repos/beta"));
+    (app, backend)
+}
+
+#[test]
+fn the_apply_bar_applies_and_cancels_on_a_click() {
+    let (mut app, backend) = applying();
+    click_label(&mut app, "Esc cancels");
+    assert!(app.apply.is_none());
+    assert!(backend.runs.lock().unwrap().is_empty());
+    let (mut app, backend) = applying();
+    click_label(&mut app, "Ctrl+S applies");
+    assert!(app.apply.is_none());
+    crate::app::tests::settle(&mut app, |_| !backend.runs.lock().unwrap().is_empty());
+    let (dir, args) = backend.runs.lock().unwrap()[0].clone();
+    assert_eq!(dir, PathBuf::from("/repos/beta"));
+    assert_eq!(args[0], "apply");
+}
+
+#[test]
+fn the_output_title_takes_clicks_and_a_click_on_the_board_takes_the_keys_back() {
+    use super::state::Mode;
+    let (mut app, desktop) = ran_status();
+    let alpha = PathBuf::from("/repos/alpha");
+    // A click on a row gives the keys back to the board and marks.
+    click_label(&mut app, "Tab: focus");
+    assert_eq!(app.gui.mode, Mode::Output);
+    screen(&mut app, 100, 30);
+    let (y, _) = app.gui.rows_at[0].clone();
+    click(&mut app, 1, y);
+    assert_eq!(app.gui.mode, Mode::Board);
+    assert!(!app.marked.contains(&alpha), "the click unmarked the row");
+    // So does a click on what names a key, which then acts.
+    click_label(&mut app, "Tab: focus");
+    click_label(&mut app, "? keys");
+    assert_eq!(app.gui.mode, Mode::Board);
+    assert!(app.gui.help);
+    press(&mut app, KeyCode::Esc);
+    // The wheel and a click in the panel leave the keys where they are.
+    click_label(&mut app, "Tab: focus");
+    keys::on_mouse(&mut app, mouse_event(MouseEventKind::ScrollDown, 1, y));
+    assert_eq!(app.gui.mode, Mode::Output);
+    let panel = app.gui.output_area;
+    click(&mut app, panel.x, panel.y);
+    assert_eq!(app.gui.mode, Mode::Output);
+    click_label(&mut app, "e/E: pager");
+    assert_eq!(desktop.files.lock().unwrap().len(), 1);
+    assert_eq!(app.gui.mode, Mode::Output);
+    click_label(&mut app, "Tab: board");
+    assert_eq!(app.gui.mode, Mode::Board);
+    // Hide, and clear from the focused panel.
+    click_label(&mut app, "o: hide");
+    assert!(app.config.output_hidden);
+    press(&mut app, KeyCode::Char('o'));
+    click_label(&mut app, "Tab: focus");
+    click_label(&mut app, "C: clear");
+    assert!(app.log.is_empty());
+    assert_eq!(app.gui.mode, Mode::Output, "the key went to the panel");
+}
+
+#[test]
+fn the_board_takes_no_click_while_the_filter_or_the_command_line_has_the_keys() {
+    use crate::domain::board::SortKey;
+    let mut app = board_app();
+    app.cards[1].probe = Some(Ok(snapshot(
+        Counts {
+            untracked: 1,
+            ..Counts::default()
+        },
+        Upstream::None,
+        &["main"],
+    )));
+    press(&mut app, KeyCode::Char('/'));
+    let lines = screen(&mut app, 100, 30);
+    assert!(app.gui.spots.is_empty());
+    assert!(app.gui.right_targets.is_empty());
+    assert_eq!(app.gui.targets.len(), 1, "only the field's own key");
+    let header = app.gui.table.y;
+    let dirty = column_of(&lines[1], "[D]");
+    let branch = column_of(&lines[usize::from(header)], "branch");
+    click(&mut app, dirty, 1);
+    click(&mut app, branch, header);
+    assert!(app.filter.is_empty(), "nothing was typed");
+    assert_eq!(app.status_filter, None);
+    assert_eq!(app.sort, SortKey::Name);
+    assert_eq!(app.gui.mode, super::state::Mode::Filter);
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Char(':'));
+    screen(&mut app, 100, 30);
+    assert!(app.gui.spots.is_empty());
+    assert!(app.gui.right_targets.is_empty());
+    click(&mut app, dirty, 1);
+    click(&mut app, branch, header);
+    assert!(app.gui.cli.input.text.is_empty(), "nothing was typed");
+    assert_eq!(app.status_filter, None);
+    assert_eq!(app.sort, SortKey::Name);
+    assert_eq!(app.gui.mode, super::state::Mode::Command);
+}
+
+/// The wheel, one step down or up, on this cell.
+fn wheel(app: &mut App, down: bool, column: u16, row: u16) {
+    let kind = if down {
+        MouseEventKind::ScrollDown
+    } else {
+        MouseEventKind::ScrollUp
+    };
+    keys::on_mouse(app, mouse_event(kind, column, row));
+}
+
+/// Draw the repository view, and where it drew this text to take a left
+/// click that is no key.
+fn pane_spot(app: &mut App, text: &str) -> ratatui::layout::Rect {
+    let lines = screen(app, 120, 34);
+    app.gui
+        .spots
+        .iter()
+        .filter(|spot| spot.button == MouseButton::Left)
+        .map(|spot| spot.area)
+        .find(|area| drawn_in(&lines, *area).contains(text))
+        .unwrap_or_else(|| panic!("nothing to click shows {text}"))
+}
+
+#[test]
+fn the_repository_view_takes_clicks_on_its_head_and_tab_lines() {
+    use crate::domain::details::RepoTab;
+    let (mut app, backend) = dirty_view();
+    let tab = |app: &App| app.repo_view.as_ref().unwrap().tab;
+    press(&mut app, KeyCode::Char('1'));
+    click_label(&mut app, " 2 Commits ");
+    assert_eq!(tab(&app), RepoTab::Commits);
+    let lines = screen(&mut app, 100, 30);
+    assert!(!shown(&lines, "c commit"), "only the Files tab commits");
+    click_label(&mut app, "[ back");
+    assert_eq!(tab(&app), RepoTab::Files);
+    click_label(&mut app, "] forward");
+    assert_eq!(tab(&app), RepoTab::Commits);
+    click_label(&mut app, " 1 Files ");
+    assert_eq!(tab(&app), RepoTab::Files);
+    // The switch names what a click gives.
+    let tree = app.repo_view.as_ref().unwrap().tree;
+    click_label(&mut app, if tree { "` flat" } else { "` tree" });
+    assert_eq!(app.repo_view.as_ref().unwrap().tree, !tree);
+    click_label(&mut app, if tree { "` tree" } else { "` flat" });
+    assert_eq!(app.repo_view.as_ref().unwrap().tree, tree);
+    // With the keys in the pane Tab and Esc give them back, and say so.
+    click_label(&mut app, "Tab pane");
+    assert!(app.gui.pane_focus);
+    click_label(&mut app, "Tab list");
+    assert!(!app.gui.pane_focus);
+    click_label(&mut app, "Tab pane");
+    click_label(&mut app, "Esc list");
+    assert!(!app.gui.pane_focus);
+    assert!(app.repo_view.is_some());
+    let read = *backend.details_read.lock().unwrap();
+    click_label(&mut app, "r refresh");
+    crate::app::tests::settle(&mut app, |_| *backend.details_read.lock().unwrap() > read);
+    // Nothing is staged, so the commit asks first; the box then takes the
+    // clicks, and the view under it none.
+    click_label(&mut app, "c commit");
+    assert!(app.confirm.is_some());
+    let lines = screen(&mut app, 100, 30);
+    let column = column_of(&lines[1], " 2 Commits ");
+    click(&mut app, column + 1, 1);
+    assert!(app.confirm.is_some());
+    assert_eq!(tab(&app), RepoTab::Files);
+    press(&mut app, KeyCode::Esc);
+    assert!(app.confirm.is_none());
+    click_label(&mut app, "Esc close");
+    assert!(app.repo_view.is_none());
+}
+
+#[test]
+fn the_wheel_scrolls_what_lies_under_it_and_reads_the_history_on() {
+    let backend = Arc::new(FakeBackend::default());
+    *backend.details.lock().unwrap() = Some(Default::default());
+    *backend.log_length.lock().unwrap() = 230;
+    let mut app = app_on_front::<Tui>(backend, Arc::new(FakeDesktop::default()), None);
+    app.cards
+        .push(card("alpha", Counts::default(), Upstream::None));
+    open_view(&mut app);
+    let commits = |app: &App| {
+        app.repo_view
+            .as_ref()
+            .unwrap()
+            .details
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .commits
+            .len()
+    };
+    let at = |app: &App| super::repo::cursor(app, usize::MAX);
+    screen(&mut app, 120, 30);
+    let list = app.gui.list_area;
+    let pane = app.gui.pane_area;
+    assert!(pane.x > list.x && pane.y == list.y, "{list:?} {pane:?}");
+    // Over the head and the tab lines the wheel does nothing.
+    for row in [0, 1] {
+        wheel(&mut app, true, list.x + 1, row);
+        wheel(&mut app, true, pane.x + 1, row);
+    }
+    assert_eq!(at(&app), 0);
+    assert_eq!(app.gui.pane_scroll, 0);
+    // Over the pane it scrolls the pane, over the list the list.
+    wheel(&mut app, true, pane.x + 1, pane.y);
+    assert_eq!(app.gui.pane_scroll, 3);
+    assert_eq!(at(&app), 0);
+    wheel(&mut app, false, pane.x + 1, pane.y);
+    assert_eq!(app.gui.pane_scroll, 0);
+    wheel(&mut app, true, list.x + 1, list.y);
+    assert_eq!(at(&app), 3);
+    assert_eq!(app.gui.pane_scroll, 0);
+    wheel(&mut app, false, list.x + 1, list.y);
+    assert_eq!(at(&app), 0);
+    // At the end of the list the history reads on, as with the keys.
+    let before = commits(&app);
+    for _ in 0..=before / 3 {
+        wheel(&mut app, true, list.x + 1, list.y);
+    }
+    crate::app::tests::settle(&mut app, |app| commits(app) > before);
+}
+
+#[test]
+fn shift_a_amends_the_newest_commit_and_its_menu_offers_it() {
+    use crate::domain::status::RepoState;
+    let (mut app, backend) = repo_app();
+    let mut snap = snapshot(
+        Counts::default(),
+        Upstream::Tracking {
+            ahead: 0,
+            behind: 0,
+        },
+        &["main"],
+    );
+    snap.status.tracking = Some("origin/main".into());
+    let labels = |app: &App| -> Vec<String> {
+        let super::state::Mode::Menu(menu) = &app.gui.mode else {
+            panic!("the right click opens the menu of the commit");
+        };
+        menu.shown().iter().map(|i| i.label.clone()).collect()
+    };
+
+    // In a rebase nothing is amended: no key, no entry.
+    let mut rebasing = snap.clone();
+    rebasing.state = RepoState::Rebasing;
+    *backend.snapshot.lock().unwrap() = Some(rebasing.clone());
+    app.cards[0].probe = Some(Ok(rebasing));
+    open_view(&mut app);
+    press(&mut app, KeyCode::Char('2'));
+    press(&mut app, KeyCode::Char('A'));
+    assert!(app.commit_dialog.is_none());
+    assert!(!app.repo_view.as_ref().unwrap().amend_wanted);
+    screen(&mut app, 120, 30);
+    let list = app.gui.list_area;
+    right_click(&mut app, list.x + 1, list.y);
+    assert!(!labels(&app).contains(&"Amend\u{2026}".to_owned()));
+    press(&mut app, KeyCode::Esc);
+
+    // The box opens with the whole message and says the commit is pushed.
+    *backend.snapshot.lock().unwrap() = Some(snap.clone());
+    app.cards[0].probe = Some(Ok(snap));
+    press(&mut app, KeyCode::Char('A'));
+    crate::app::tests::settle(&mut app, |a| a.commit_dialog.is_some());
+    let lines = screen(&mut app, 120, 30);
+    assert!(shown(&lines, " Amend the last commit "));
+    assert!(shown(&lines, "Fix the thing"));
+    assert!(shown(&lines, "Because it was broken."));
+    assert!(shown(
+        &lines,
+        "This commit is already on origin/main; amending it needs a force push."
+    ));
+    type_line(&mut app, " Really.");
+    ctrl(&mut app, 's');
+    crate::app::tests::settle(&mut app, |a| a.commit_dialog.is_none());
+    {
+        let runs = backend.runs.lock().unwrap();
+        let args = &runs.last().unwrap().1;
+        assert_eq!(args[..3], ["commit", "--amend", "--file"]);
+        assert_eq!(
+            std::fs::read_to_string(&args[3]).unwrap(),
+            "Fix the thing\n\nBecause it was broken. Really."
+        );
+    }
+
+    // The menu of the row offers the same.
+    screen(&mut app, 120, 30);
+    let list = app.gui.list_area;
+    right_click(&mut app, list.x + 1, list.y);
+    assert!(labels(&app).contains(&"Amend\u{2026}".to_owned()));
+    pick(&mut app, "Amend\u{2026}");
+    crate::app::tests::settle(&mut app, |a| a.commit_dialog.is_some());
+    assert!(app.commit_dialog.as_ref().unwrap().amend);
+    press(&mut app, KeyCode::Esc);
+    assert!(app.commit_dialog.is_none());
+}
+
+#[test]
+fn a_stopped_rebase_takes_its_keys_and_clicks_and_a_conflicted_file_offers_its_sides() {
+    use crate::domain::details::ChangeKind;
+    use crate::domain::staging::FileState;
+    use crate::domain::status::RepoState;
+    let (mut app, backend) = repo_app();
+    if let Some(details) = backend.details.lock().unwrap().as_mut() {
+        details.files[0].kind = ChangeKind::Conflict;
+        let both = FileState {
+            index: 'U',
+            worktree: 'U',
+        };
+        details.states.insert("src/main.rs".to_owned(), both);
+    }
+    // The card is read again after every command, and what was read before
+    // may still be on its way: the state is set anew before each step.
+    let in_state = |app: &mut App, state: RepoState| {
+        let counts = Counts {
+            conflicts: 1,
+            ..Counts::default()
+        };
+        let mut snap = snapshot(counts, Upstream::None, &["main"]);
+        snap.state = state;
+        *backend.snapshot.lock().unwrap() = Some(snap.clone());
+        app.cards[0].probe = Some(Ok(snap));
+    };
+    let ran = |at: usize| backend.runs.lock().unwrap()[at].1.join(" ");
+    let labels = |app: &App| -> Vec<String> {
+        let super::state::Mode::Menu(menu) = &app.gui.mode else {
+            panic!("no menu is open");
+        };
+        menu.shown().iter().map(|i| i.label.clone()).collect()
+    };
+
+    // Nothing is in progress: nothing is offered, and the keys do nothing.
+    in_state(&mut app, RepoState::Normal);
+    open_view(&mut app);
+    press(&mut app, KeyCode::Char('1'));
+    let lines = screen(&mut app, 100, 30);
+    assert!(!shown(&lines, "stopped"), "{lines:#?}");
+    assert!(!shown(&lines, "C continue"));
+    for key in ['C', 'S', 'X'] {
+        press(&mut app, KeyCode::Char(key));
+    }
+    assert!(app.confirm.is_none());
+    assert!(backend.runs.lock().unwrap().is_empty());
+
+    in_state(&mut app, RepoState::Rebasing);
+    let lines = screen(&mut app, 100, 30);
+    assert!(shown(&lines, "rebase stopped"), "{lines:#?}");
+    for label in ["C continue", "S skip", "X abort", "r refresh"] {
+        assert!(shown(&lines, label), "{label}: {lines:#?}");
+    }
+    click_label(&mut app, "C continue");
+    settle_runs(&mut app, &backend, 1);
+    assert_eq!(ran(0), "-c core.editor=true rebase --continue");
+    in_state(&mut app, RepoState::Rebasing);
+    press(&mut app, KeyCode::Char('S'));
+    settle_runs(&mut app, &backend, 2);
+    assert_eq!(ran(1), "rebase --skip");
+
+    // An abort asks first.
+    in_state(&mut app, RepoState::Rebasing);
+    click_label(&mut app, "X abort");
+    assert!(app.confirm.is_some());
+    let lines = screen(&mut app, 100, 30);
+    assert!(shown(&lines, " Abort rebase "), "{lines:#?}");
+    assert!(shown(&lines, "Abort the rebase?"), "{lines:#?}");
+    press(&mut app, KeyCode::Esc);
+    assert!(app.confirm.is_none());
+    assert!(app.repo_view.is_some());
+    in_state(&mut app, RepoState::Rebasing);
+    press(&mut app, KeyCode::Char('X'));
+    assert!(app.confirm.is_some());
+    press(&mut app, KeyCode::Enter);
+    settle_runs(&mut app, &backend, 3);
+    assert_eq!(ran(2), "rebase --abort");
+
+    // A merge has nothing to skip, and names the sides its own way.
+    in_state(&mut app, RepoState::Merging);
+    let lines = screen(&mut app, 100, 30);
+    assert!(shown(&lines, "merge stopped"), "{lines:#?}");
+    assert!(shown(&lines, "C continue") && shown(&lines, "X abort"));
+    assert!(!shown(&lines, "S skip"));
+    press(&mut app, KeyCode::Char('S'));
+    put_cursor(&mut app, "main.rs");
+    press(&mut app, KeyCode::Char('d'));
+    assert_eq!(
+        labels(&app)[..2],
+        ["Take my version", "Take the merged-in version"]
+    );
+    assert_eq!(labels(&app).len(), 4, "the sides and the discards");
+    press(&mut app, KeyCode::Esc);
+    // A file that is not in conflict has the discards alone.
+    put_cursor(&mut app, "notes.txt");
+    press(&mut app, KeyCode::Char('d'));
+    assert_eq!(labels(&app).len(), 2, "{:?}", labels(&app));
+    press(&mut app, KeyCode::Esc);
+
+    // In a rebase the sides are the branch's and the commit's; the right
+    // click has them after Edit.
+    in_state(&mut app, RepoState::Rebasing);
+    screen(&mut app, 120, 30);
+    let list = app.gui.list_area;
+    let at = row_of(&app, "main.rs");
+    right_click(&mut app, list.x + 1, list.y + u16::try_from(at).unwrap());
+    let offered = labels(&app);
+    assert_eq!(offered[0], "Edit (not in the working tree)", "{offered:?}");
+    assert_eq!(
+        offered[1..3],
+        ["Take the branch's version", "Take the commit's version"]
+    );
+    assert!(offered.iter().any(|l| l == "Stage"), "{offered:?}");
+    pick(&mut app, "Take the commit's version");
+    settle_runs(&mut app, &backend, 5);
+    assert_eq!(
+        ran(3),
+        "--literal-pathspecs checkout --theirs -- src/main.rs"
+    );
+    assert_eq!(ran(4), "--literal-pathspecs add -- src/main.rs");
+}
+
+#[test]
+fn a_right_click_on_a_commit_or_a_reflog_step_offers_what_its_keys_do() {
+    use crate::domain::details::{DiffTarget, parse_reflog};
+    let (mut app, backend) = repo_app();
+    if let Some(details) = backend.details.lock().unwrap().as_mut() {
+        details.reflog =
+            parse_reflog("aaaabbbb\taaaabbb\tHEAD@{0}\tcheckout: moving from main to side\n");
+    }
+    app.cards
+        .push(card("beta", Counts::default(), Upstream::None));
+    open_view(&mut app);
+    for tab in ['5', '2'] {
+        press(&mut app, KeyCode::Char(tab));
+        screen(&mut app, 120, 34);
+        let list = app.gui.list_area;
+        right_click(&mut app, list.x + 1, list.y);
+        let super::state::Mode::Menu(menu) = &app.gui.mode else {
+            panic!("the right click opens the menu of the row in tab {tab}");
+        };
+        assert_eq!(menu.title, "aaaabbbb");
+        let labels: Vec<String> = menu.shown().iter().map(|i| i.label.clone()).collect();
+        let mut offered = vec![
+            "Apply to repositories\u{2026}",
+            "Copy\u{2026}",
+            "Go to parent\u{2026}",
+        ];
+        // The newest commit of the branch can be amended, a step cannot.
+        // It is the first of the repository too: reworded, not dropped.
+        if tab == '2' {
+            offered.push("Amend\u{2026}");
+            offered.push("Revert");
+            offered.push("Reword\u{2026}");
+        }
+        offered.push("Reset to here\u{2026}");
+        assert_eq!(labels, offered);
+        assert_eq!(
+            app.repo_view.as_ref().unwrap().selected,
+            Some(DiffTarget::Commit("aaaabbbb".to_owned())),
+            "the row is picked"
+        );
+        press(&mut app, KeyCode::Esc);
+    }
+    settle_diff(&mut app);
+    screen(&mut app, 120, 34);
+    let list = app.gui.list_area;
+    right_click(&mut app, list.x + 1, list.y);
+    assert!(
+        app.repo_view.as_ref().unwrap().diff.is_some(),
+        "a picked row is not read again"
+    );
+    pick(&mut app, "Copy\u{2026}");
+    pick(&mut app, "Copy mail ada@example.org");
+    assert_eq!(app.gui.copies, vec!["ada@example.org".to_owned()]);
+    right_click(&mut app, list.x + 1, list.y);
+    pick(&mut app, "Go to parent\u{2026}");
+    assert!(
+        matches!(&app.gui.mode, super::state::Mode::Menu(m) if m.title == "go to parent"),
+        "{:?}",
+        app.gui.mode
+    );
+    press(&mut app, KeyCode::Esc);
+    right_click(&mut app, list.x + 1, list.y);
+    pick(&mut app, "Apply to repositories\u{2026}");
+    assert!(app.repo_view.is_none());
+    assert_eq!(app.apply.as_ref().unwrap().hash, "aaaabbbb");
+}
+
+#[test]
+fn the_menu_of_a_graph_row_applies_its_commit_too() {
+    let (mut app, _) = graph_app();
+    open_view(&mut app);
+    press(&mut app, KeyCode::Char('3'));
+    crate::app::tests::settle(&mut app, |app| {
+        app.repo_view.as_ref().is_some_and(|v| v.graph.is_some())
+    });
+    screen(&mut app, 140, 34);
+    let list = app.gui.list_area;
+    let at = row_of(&app, "Tip of main");
+    let row = list.y + u16::try_from(at).unwrap() - u16::try_from(app.gui.list_top).unwrap();
+    right_click(&mut app, list.x + 1, row);
+    let super::state::Mode::Menu(menu) = &app.gui.mode else {
+        panic!("the right click opens the checkout menu");
+    };
+    let labels: Vec<String> = menu.shown().iter().map(|i| i.label.clone()).collect();
+    assert_eq!(
+        labels[labels.len() - 2..],
+        ["Apply to repositories\u{2026}", "Reset to here\u{2026}"]
+    );
+    pick(&mut app, "Apply to repositories\u{2026}");
+    assert!(app.repo_view.is_none());
+    assert_eq!(app.apply.as_ref().unwrap().hash, "aa01");
+}
+
+#[test]
+fn shift_r_resets_the_branch_to_the_commit_of_the_row_and_hard_asks_first() {
+    use super::state::Mode;
+    use crate::domain::details::{StashEntry, parse_reflog};
+    use crate::domain::status::RepoState;
+    let (mut app, backend) = graph_app();
+    if let Some(details) = backend.details.lock().unwrap().as_mut() {
+        details.reflog =
+            parse_reflog("ccccdddd\tccccddd\tHEAD@{0}\tcommit (amend): Fix the thing\n");
+        details.stashes.push(StashEntry {
+            hash: "cafe".into(),
+            name: "stash@{0}".into(),
+            subject: "On main: src/".into(),
+        });
+    }
+    // The card is read again after every command, and what was read before
+    // may still be on its way: the state is set anew before each step.
+    let in_state = |app: &mut App, state: RepoState| {
+        let mut snap = snapshot(Counts::default(), Upstream::None, &["main"]);
+        snap.state = state;
+        *backend.snapshot.lock().unwrap() = Some(snap.clone());
+        app.cards[0].probe = Some(Ok(snap));
+    };
+    let ran = |at: usize| backend.runs.lock().unwrap()[at].1.join(" ");
+    let menu_of = |app: &App| -> (String, Vec<String>) {
+        let Mode::Menu(menu) = &app.gui.mode else {
+            panic!("no menu is open");
+        };
+        let labels = menu.shown().iter().map(|i| i.label.clone()).collect();
+        (menu.title.clone(), labels)
+    };
+    let ways = [
+        "Soft: keep the changes since, staged",
+        "Mixed: keep the changes since, unstaged",
+        "Hard: throw the changes since away",
+    ];
+
+    // In a rebase the branch is not reset: no key, no entry.
+    in_state(&mut app, RepoState::Rebasing);
+    open_view(&mut app);
+    press(&mut app, KeyCode::Char('2'));
+    press(&mut app, KeyCode::Char('R'));
+    assert_eq!(app.gui.mode, Mode::Board);
+    screen(&mut app, 120, 30);
+    let list = app.gui.list_area;
+    right_click(&mut app, list.x + 1, list.y);
+    let (_, labels) = menu_of(&app);
+    assert!(!labels.contains(&"Reset to here\u{2026}".to_owned()));
+    press(&mut app, KeyCode::Esc);
+
+    // The key offers the three ways; soft runs without a question.
+    in_state(&mut app, RepoState::Normal);
+    press(&mut app, KeyCode::Char('R'));
+    let (title, labels) = menu_of(&app);
+    assert_eq!(title, "reset to aaaabbbb");
+    assert_eq!(labels, ways);
+    pick(&mut app, ways[0]);
+    assert!(app.confirm.is_none());
+    settle_runs(&mut app, &backend, 1);
+    assert_eq!(ran(0), "reset --soft aaaabbbb");
+
+    // The menu of the row offers the same; mixed does not ask either.
+    in_state(&mut app, RepoState::Normal);
+    screen(&mut app, 120, 30);
+    let list = app.gui.list_area;
+    right_click(&mut app, list.x + 1, list.y);
+    pick(&mut app, "Reset to here\u{2026}");
+    assert_eq!(menu_of(&app).0, "reset to aaaabbbb");
+    pick(&mut app, ways[1]);
+    assert!(app.confirm.is_none());
+    settle_runs(&mut app, &backend, 2);
+    assert_eq!(ran(1), "reset --mixed aaaabbbb");
+
+    // Hard asks first and names the files that lose their changes.
+    in_state(&mut app, RepoState::Normal);
+    press(&mut app, KeyCode::Char('R'));
+    pick(&mut app, ways[2]);
+    let (heading, question) = app.confirm.clone().expect("hard asks").ask.unwrap();
+    assert_eq!(heading, "Reset hard");
+    assert_eq!(
+        question,
+        "Reset hard to aaaabbb? 3 files with uncommitted changes are thrown away."
+    );
+    let lines = screen(&mut app, 120, 30);
+    assert!(shown(&lines, " Reset hard "), "{lines:#?}");
+    assert!(shown(&lines, "Reset hard to aaaabbb?"), "{lines:#?}");
+    press(&mut app, KeyCode::Esc);
+    assert!(app.confirm.is_none());
+    assert!(app.repo_view.is_some());
+    assert_eq!(backend.runs.lock().unwrap().len(), 2);
+    in_state(&mut app, RepoState::Normal);
+    press(&mut app, KeyCode::Char('R'));
+    pick(&mut app, ways[2]);
+    assert!(app.confirm.is_some());
+    press(&mut app, KeyCode::Enter);
+    settle_runs(&mut app, &backend, 3);
+    assert_eq!(ran(2), "reset --hard aaaabbbb");
+
+    // A step of the Reflog and a commit of the Graph take the key too; the
+    // menu of a Graph row has the entry after its checkouts.
+    in_state(&mut app, RepoState::Normal);
+    press(&mut app, KeyCode::Char('5'));
+    put_cursor(&mut app, "commit (amend)");
+    press(&mut app, KeyCode::Char('R'));
+    assert_eq!(menu_of(&app).0, "reset to ccccdddd");
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Char('3'));
+    crate::app::tests::settle(&mut app, |app| {
+        app.repo_view.as_ref().is_some_and(|v| v.graph.is_some())
+    });
+    in_state(&mut app, RepoState::Normal);
+    put_cursor(&mut app, "Work on the side");
+    press(&mut app, KeyCode::Char('R'));
+    assert_eq!(
+        menu_of(&app),
+        ("reset to 51de".to_owned(), ways.map(String::from).to_vec())
+    );
+    press(&mut app, KeyCode::Esc);
+
+    // A stash is no place for the branch.
+    press(&mut app, KeyCode::Char('4'));
+    put_cursor(&mut app, "stash@{0}");
+    press(&mut app, KeyCode::Char('R'));
+    assert_eq!(app.gui.mode, Mode::Board);
+}
+
+#[test]
+fn shift_v_reverts_the_commit_of_the_row_at_once_and_a_merge_is_not_offered() {
+    use super::state::Mode;
+    use crate::domain::details::{parse_log, parse_reflog};
+    use crate::domain::status::RepoState;
+    let (mut app, backend) = repo_app();
+    if let Some(details) = backend.details.lock().unwrap().as_mut() {
+        details.commits = parse_log(
+            "aaaabbbb\taaaabbb\tAda Lovelace\t1700000000\t2023-11-14 22:13\t\tFix the thing\tccccdddd\n\
+             ccccdddd\tccccddd\tAda Lovelace\t1600000000\t2020-09-13 12:26\t\tMerge side\teeee0000 ffff1111\n",
+        );
+        details.reflog = parse_reflog("aaaabbbb\taaaabbb\tHEAD@{0}\tcommit: Fix the thing\n");
+    }
+    // The card is read again after every command, and what was read before
+    // may still be on its way: the state is set anew before each step.
+    let in_state = |app: &mut App, state: RepoState| {
+        let mut snap = snapshot(Counts::default(), Upstream::None, &["main"]);
+        snap.state = state;
+        *backend.snapshot.lock().unwrap() = Some(snap.clone());
+        app.cards[0].probe = Some(Ok(snap));
+    };
+    let ran = |at: usize| backend.runs.lock().unwrap()[at].1.join(" ");
+    let labels = |app: &App| -> Vec<String> {
+        let Mode::Menu(menu) = &app.gui.mode else {
+            panic!("no menu is open");
+        };
+        menu.shown().iter().map(|i| i.label.clone()).collect()
+    };
+    let revert = "Revert".to_owned();
+
+    // In a rebase nothing is reverted: no key, no entry.
+    in_state(&mut app, RepoState::Rebasing);
+    open_view(&mut app);
+    press(&mut app, KeyCode::Char('2'));
+    press(&mut app, KeyCode::Char('V'));
+    screen(&mut app, 120, 30);
+    let list = app.gui.list_area;
+    right_click(&mut app, list.x + 1, list.y);
+    assert!(!labels(&app).contains(&revert));
+    press(&mut app, KeyCode::Esc);
+
+    // The key reverts at once: no menu, no question.
+    in_state(&mut app, RepoState::Normal);
+    press(&mut app, KeyCode::Char('V'));
+    assert_eq!(app.gui.mode, Mode::Board);
+    assert!(app.confirm.is_none());
+    settle_runs(&mut app, &backend, 1);
+    assert_eq!(ran(0), "revert --no-edit aaaabbbb");
+
+    // The menu of the row does the same, after Amend and before the
+    // rewrites and the reset.
+    in_state(&mut app, RepoState::Normal);
+    screen(&mut app, 120, 30);
+    let list = app.gui.list_area;
+    right_click(&mut app, list.x + 1, list.y);
+    let offered = labels(&app);
+    assert_eq!(
+        offered[offered.len() - 5..],
+        [
+            "Amend\u{2026}",
+            "Revert",
+            "Reword\u{2026}",
+            "Drop\u{2026}",
+            "Reset to here\u{2026}"
+        ]
+    );
+    pick(&mut app, "Revert");
+    assert!(app.confirm.is_none());
+    settle_runs(&mut app, &backend, 2);
+    assert_eq!(ran(1), "revert --no-edit aaaabbbb");
+
+    // A merge is not reverted: no key, no entry.
+    in_state(&mut app, RepoState::Normal);
+    put_cursor(&mut app, "Merge side");
+    press(&mut app, KeyCode::Char('V'));
+    screen(&mut app, 120, 30);
+    let list = app.gui.list_area;
+    let row = u16::try_from(row_of(&app, "Merge side")).unwrap();
+    right_click(&mut app, list.x + 1, list.y + row);
+    let offered = labels(&app);
+    assert!(offered.contains(&"Reset to here\u{2026}".to_owned()));
+    assert!(!offered.contains(&revert));
+    press(&mut app, KeyCode::Esc);
+
+    // Nor is a step of the Reflog, though its commit is one of the branch.
+    press(&mut app, KeyCode::Char('5'));
+    press(&mut app, KeyCode::Char('V'));
+    screen(&mut app, 120, 30);
+    let list = app.gui.list_area;
+    right_click(&mut app, list.x + 1, list.y);
+    assert!(!labels(&app).contains(&revert));
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(backend.runs.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn shift_w_rewords_and_shift_d_drops_the_commit_of_the_row_after_asking() {
+    use super::state::Mode;
+    use crate::domain::details::{parse_log, parse_reflog};
+    use crate::domain::status::RepoState;
+    let (mut app, backend) = repo_app();
+    if let Some(details) = backend.details.lock().unwrap().as_mut() {
+        details.commits = parse_log(
+            "aaaabbbb\taaaabbb\tAda Lovelace\t1700000000\t2023-11-14 22:13\t\tFix the thing\tccccdddd\n\
+             ccccdddd\tccccddd\tAda Lovelace\t1600000000\t2020-09-13 12:26\t\tMerge side\teeee0000 ffff1111\n\
+             eeee0000\teeee000\tAda Lovelace\t1500000000\t2017-07-14 02:40\t\tOlder one\t99990000\n\
+             99990000\t9999000\tAda Lovelace\t1400000000\t2014-05-13 16:53\t\tFirst\t\n",
+        );
+        details.reflog = parse_reflog("aaaabbbb\taaaabbb\tHEAD@{0}\tcommit: Fix the thing\n");
+    }
+    // What git says is on the upstream branch.
+    *backend.pushed.lock().unwrap() = vec!["eeee0000".into(), "99990000".into()];
+    // The card is read again after every command, and what was read before
+    // may still be on its way: the state is set anew before each step.
+    let in_state = |app: &mut App, state: RepoState| {
+        let upstream = Upstream::Tracking {
+            ahead: 2,
+            behind: 0,
+        };
+        let mut snap = snapshot(Counts::default(), upstream, &["main"]);
+        snap.status.tracking = Some("origin/main".into());
+        snap.state = state;
+        *backend.snapshot.lock().unwrap() = Some(snap.clone());
+        app.cards[0].probe = Some(Ok(snap));
+    };
+    let ran = |at: usize| backend.runs.lock().unwrap()[at].1.join(" ");
+    let labels = |app: &App| -> Vec<String> {
+        let Mode::Menu(menu) = &app.gui.mode else {
+            panic!("no menu is open");
+        };
+        menu.shown().iter().map(|i| i.label.clone()).collect()
+    };
+    let (reword, drop) = ("Reword\u{2026}".to_owned(), "Drop\u{2026}".to_owned());
+    let waits = |app: &App| app.repo_view.as_ref().unwrap().rewrite_wanted.is_some();
+    // The menu of the row with this text.
+    let menu_of = |app: &mut App, text: &str| {
+        screen(app, 120, 30);
+        let list = app.gui.list_area;
+        let row = u16::try_from(row_of(app, text)).unwrap();
+        right_click(app, list.x + 1, list.y + row);
+    };
+
+    // In a rebase nothing is rewritten: no key, no entry.
+    in_state(&mut app, RepoState::Rebasing);
+    open_view(&mut app);
+    press(&mut app, KeyCode::Char('2'));
+    press(&mut app, KeyCode::Char('W'));
+    press(&mut app, KeyCode::Char('D'));
+    assert!(!waits(&app));
+    menu_of(&mut app, "Fix the thing");
+    assert!(!labels(&app).contains(&reword));
+    assert!(!labels(&app).contains(&drop));
+    press(&mut app, KeyCode::Esc);
+
+    // D asks first, and Enter drops the commit.
+    in_state(&mut app, RepoState::Normal);
+    press(&mut app, KeyCode::Char('D'));
+    assert!(app.confirm.is_none(), "git has not answered yet");
+    crate::app::tests::settle(&mut app, |a| a.confirm.is_some());
+    assert_eq!(
+        app.confirm.clone().unwrap().ask.unwrap().1,
+        "Drop aaaabbb \"Fix the thing\"? The commit is removed from the branch."
+    );
+    assert!(backend.runs.lock().unwrap().is_empty());
+    press(&mut app, KeyCode::Enter);
+    settle_runs(&mut app, &backend, 1);
+    assert_eq!(
+        ran(0),
+        "rebase --autostash --rebase-merges --onto aaaabbbb^ aaaabbbb"
+    );
+
+    // W opens the commit box on the commit; the newest is amended.
+    in_state(&mut app, RepoState::Normal);
+    press(&mut app, KeyCode::Char('W'));
+    crate::app::tests::settle(&mut app, |a| a.commit_dialog.is_some());
+    let lines = screen(&mut app, 120, 30);
+    assert!(shown(&lines, " Reword aaaabbb "));
+    assert!(shown(&lines, "Because it was broken."));
+    assert!(!shown(&lines, "needs a force push"));
+    type_line(&mut app, " Really.");
+    ctrl(&mut app, 's');
+    crate::app::tests::settle(&mut app, |a| a.commit_dialog.is_none());
+    {
+        let runs = backend.runs.lock().unwrap();
+        assert_eq!(runs.len(), 2);
+        let args = &runs[1].1;
+        assert_eq!(args[..4], ["commit", "--amend", "--only", "--file"]);
+        assert_eq!(
+            std::fs::read_to_string(&args[4]).unwrap(),
+            "Fix the thing\n\nBecause it was broken. Really."
+        );
+    }
+
+    // The menu of an older row does the same; a pushed commit warns.
+    in_state(&mut app, RepoState::Normal);
+    menu_of(&mut app, "Older one");
+    let offered = labels(&app);
+    assert_eq!(
+        offered[offered.len() - 5..],
+        [
+            "Revert",
+            "Reword\u{2026}",
+            "Drop\u{2026}",
+            "Fixup into parent\u{2026}",
+            "Reset to here\u{2026}"
+        ]
+    );
+    pick(&mut app, "Drop\u{2026}");
+    crate::app::tests::settle(&mut app, |a| a.confirm.is_some());
+    assert_eq!(
+        app.confirm.clone().unwrap().ask.unwrap().1,
+        "Drop eeee000 \"Older one\"? The commit is removed from the branch. \
+         This commit is already on origin/main; dropping it needs a force push."
+    );
+    press(&mut app, KeyCode::Esc);
+    assert!(app.confirm.is_none());
+    menu_of(&mut app, "Older one");
+    pick(&mut app, "Reword\u{2026}");
+    crate::app::tests::settle(&mut app, |a| a.commit_dialog.is_some());
+    let lines = screen(&mut app, 120, 30);
+    assert!(shown(&lines, " Reword eeee000 "));
+    assert!(shown(
+        &lines,
+        "This commit is already on origin/main; rewording it needs a force push."
+    ));
+    ctrl(&mut app, 's');
+    crate::app::tests::settle(&mut app, |a| a.commit_dialog.is_none());
+    assert_eq!(backend.runs.lock().unwrap().len(), 4);
+    assert!(ran(2).starts_with("commit --only --allow-empty --file "));
+    assert_eq!(
+        ran(3),
+        "-c sequence.editor=true rebase -i --autosquash --autostash --rebase-merges eeee0000^"
+    );
+
+    // A merge is neither reworded nor dropped: no key, no entry.
+    in_state(&mut app, RepoState::Normal);
+    put_cursor(&mut app, "Merge side");
+    press(&mut app, KeyCode::Char('W'));
+    press(&mut app, KeyCode::Char('D'));
+    assert!(!waits(&app));
+    menu_of(&mut app, "Merge side");
+    let offered = labels(&app);
+    assert!(offered.contains(&"Reset to here\u{2026}".to_owned()));
+    assert!(!offered.contains(&reword) && !offered.contains(&drop));
+    press(&mut app, KeyCode::Esc);
+
+    // The first commit of the repository is reworded, but not dropped.
+    put_cursor(&mut app, "First");
+    press(&mut app, KeyCode::Char('D'));
+    assert!(!waits(&app));
+    menu_of(&mut app, "First");
+    let offered = labels(&app);
+    assert!(offered.contains(&reword) && !offered.contains(&drop));
+    press(&mut app, KeyCode::Esc);
+
+    // Nor is a step of the Reflog, though its commit is one of the branch.
+    press(&mut app, KeyCode::Char('5'));
+    press(&mut app, KeyCode::Char('W'));
+    press(&mut app, KeyCode::Char('D'));
+    assert!(!waits(&app));
+    screen(&mut app, 120, 30);
+    let list = app.gui.list_area;
+    right_click(&mut app, list.x + 1, list.y);
+    assert!(!labels(&app).contains(&reword) && !labels(&app).contains(&drop));
+    press(&mut app, KeyCode::Esc);
+    assert!(app.commit_dialog.is_none() && app.confirm.is_none());
+    assert_eq!(backend.runs.lock().unwrap().len(), 4);
+}
+
+#[test]
+fn shift_m_amends_the_commit_of_the_row_with_what_is_staged() {
+    use super::state::Mode;
+    use crate::domain::details::{parse_log, parse_reflog};
+    use crate::domain::staging::FileState;
+    use crate::domain::status::RepoState;
+    let (mut app, backend) = repo_app();
+    if let Some(details) = backend.details.lock().unwrap().as_mut() {
+        details.commits = parse_log(
+            "aaaabbbb\taaaabbb\tAda Lovelace\t1700000000\t2023-11-14 22:13\t\tFix the thing\tccccdddd\n\
+             ccccdddd\tccccddd\tAda Lovelace\t1600000000\t2020-09-13 12:26\t\tMerge side\teeee0000 ffff1111\n\
+             eeee0000\teeee000\tAda Lovelace\t1500000000\t2017-07-14 02:40\t\tOlder one\t99990000\n\
+             99990000\t9999000\tAda Lovelace\t1400000000\t2014-05-13 16:53\t\tFirst\t\n",
+        );
+        details.reflog = parse_reflog("aaaabbbb\taaaabbb\tHEAD@{0}\tcommit: Fix the thing\n");
+    }
+    // What git says is on the upstream branch.
+    *backend.pushed.lock().unwrap() = vec!["eeee0000".into(), "99990000".into()];
+    // The card is read again after every command, and what was read before
+    // may still be on its way: the state is set anew before each step.
+    let in_state = |app: &mut App, state: RepoState| {
+        let upstream = Upstream::Tracking {
+            ahead: 2,
+            behind: 0,
+        };
+        let mut snap = snapshot(Counts::default(), upstream, &["main"]);
+        snap.status.tracking = Some("origin/main".into());
+        snap.state = state;
+        *backend.snapshot.lock().unwrap() = Some(snap.clone());
+        app.cards[0].probe = Some(Ok(snap));
+    };
+    let ran = |at: usize| backend.runs.lock().unwrap()[at].1.join(" ");
+    let labels = |app: &App| -> Vec<String> {
+        let Mode::Menu(menu) = &app.gui.mode else {
+            panic!("no menu is open");
+        };
+        menu.shown().iter().map(|i| i.label.clone()).collect()
+    };
+    let entry = "Amend with staged".to_owned();
+    let waits = |app: &App| app.repo_view.as_ref().unwrap().rewrite_wanted.is_some();
+    let told = |app: &App| app.toasts.iter().any(|t| t.text == "Nothing is staged");
+    // The menu of the row with this text.
+    let menu_of = |app: &mut App, text: &str| {
+        screen(app, 120, 30);
+        let list = app.gui.list_area;
+        let row = u16::try_from(row_of(app, text)).unwrap();
+        right_click(app, list.x + 1, list.y + row);
+    };
+
+    // With nothing staged a merge stays silent, and a commit that could be
+    // amended says what is missing; the menu leaves the entry out.
+    in_state(&mut app, RepoState::Normal);
+    open_view(&mut app);
+    press(&mut app, KeyCode::Char('2'));
+    put_cursor(&mut app, "Merge side");
+    press(&mut app, KeyCode::Char('M'));
+    assert!(!told(&app));
+    put_cursor(&mut app, "Fix the thing");
+    press(&mut app, KeyCode::Char('M'));
+    assert!(told(&app));
+    assert!(!waits(&app));
+    menu_of(&mut app, "Fix the thing");
+    assert!(!labels(&app).contains(&entry));
+    press(&mut app, KeyCode::Esc);
+    app.toasts.clear();
+
+    // Something is staged.
+    if let Some(details) = backend.details.lock().unwrap().as_mut() {
+        details.states.insert(
+            "src/main.rs".into(),
+            FileState {
+                index: 'M',
+                worktree: '.',
+            },
+        );
+    }
+    app.refresh_repo_view();
+    crate::app::tests::settle(
+        &mut app,
+        |a| matches!(&a.repo_view.as_ref().unwrap().details, Some(Ok(d)) if !d.states.is_empty()),
+    );
+
+    // In a rebase nothing is amended: no key, no entry, and nothing said.
+    in_state(&mut app, RepoState::Rebasing);
+    put_cursor(&mut app, "Fix the thing");
+    press(&mut app, KeyCode::Char('M'));
+    assert!(!waits(&app) && !told(&app));
+    menu_of(&mut app, "Fix the thing");
+    assert!(!labels(&app).contains(&entry));
+    press(&mut app, KeyCode::Esc);
+
+    // M on the newest commit amends it at once: no question, no box.
+    in_state(&mut app, RepoState::Normal);
+    put_cursor(&mut app, "Fix the thing");
+    press(&mut app, KeyCode::Char('M'));
+    assert!(waits(&app), "git has not answered yet");
+    settle_runs(&mut app, &backend, 1);
+    assert_eq!(ran(0), "commit --amend --no-edit");
+    assert!(app.confirm.is_none() && app.commit_dialog.is_none());
+    assert!(!told(&app));
+
+    // The menu of an older row has it after the fixup and before the
+    // reset; a pushed commit asks first, and Enter runs it.
+    in_state(&mut app, RepoState::Normal);
+    menu_of(&mut app, "Older one");
+    let offered = labels(&app);
+    assert_eq!(
+        offered[offered.len() - 3..],
+        [
+            "Fixup into parent\u{2026}",
+            "Amend with staged",
+            "Reset to here\u{2026}"
+        ]
+    );
+    pick(&mut app, "Amend with staged");
+    assert!(app.confirm.is_none(), "git has not answered yet");
+    crate::app::tests::settle(&mut app, |a| a.confirm.is_some());
+    let (heading, question) = app.confirm.clone().unwrap().ask.unwrap();
+    assert_eq!(heading, "Amend with staged");
+    assert_eq!(
+        question,
+        "Amend eeee000 with what is staged? \
+         This commit is already on origin/main; amending it needs a force push."
+    );
+    assert_eq!(backend.runs.lock().unwrap().len(), 1, "nothing ran yet");
+    press(&mut app, KeyCode::Enter);
+    settle_runs(&mut app, &backend, 3);
+    assert_eq!(ran(1), "commit --message fixup! eeee0000");
+    assert_eq!(
+        ran(2),
+        "-c sequence.editor=true rebase -i --autosquash --autostash --rebase-merges eeee0000^"
+    );
+
+    // A merge is not amended: no key, no entry.
+    in_state(&mut app, RepoState::Normal);
+    put_cursor(&mut app, "Merge side");
+    press(&mut app, KeyCode::Char('M'));
+    assert!(!waits(&app) && !told(&app));
+    menu_of(&mut app, "Merge side");
+    let offered = labels(&app);
+    assert!(offered.contains(&"Reset to here\u{2026}".to_owned()));
+    assert!(!offered.contains(&entry));
+    press(&mut app, KeyCode::Esc);
+
+    // The first commit of the repository is; Esc at the question runs
+    // nothing.
+    put_cursor(&mut app, "First");
+    press(&mut app, KeyCode::Char('M'));
+    crate::app::tests::settle(&mut app, |a| a.confirm.is_some());
+    assert_eq!(
+        app.confirm.clone().unwrap().ask.unwrap().1,
+        "Amend 9999000 with what is staged? \
+         This commit is already on origin/main; amending it needs a force push."
+    );
+    press(&mut app, KeyCode::Esc);
+    assert!(app.confirm.is_none());
+
+    // Nor is a step of the Reflog, though its commit is one of the branch.
+    press(&mut app, KeyCode::Char('5'));
+    press(&mut app, KeyCode::Char('M'));
+    assert!(!waits(&app) && !told(&app));
+    screen(&mut app, 120, 30);
+    let list = app.gui.list_area;
+    right_click(&mut app, list.x + 1, list.y);
+    assert!(!labels(&app).contains(&entry));
+    press(&mut app, KeyCode::Esc);
+    assert!(app.commit_dialog.is_none() && app.confirm.is_none());
+    assert_eq!(backend.runs.lock().unwrap().len(), 3);
+}
+
+#[test]
+fn shift_f_melds_the_commit_of_the_row_into_its_parent_with_the_picked_message() {
+    use super::state::Mode;
+    use crate::domain::details::{parse_log, parse_reflog};
+    use crate::domain::status::RepoState;
+    let (mut app, backend) = repo_app();
+    if let Some(details) = backend.details.lock().unwrap().as_mut() {
+        details.commits = parse_log(
+            "aaaabbbb\taaaabbb\tAda Lovelace\t1700000000\t2023-11-14 22:13\t\tFix a typo\tbbbb1111\n\
+             bbbb1111\tbbbb111\tAda Lovelace\t1650000000\t2022-04-15 05:20\t\tFix the thing\tccccdddd\n\
+             ccccdddd\tccccddd\tAda Lovelace\t1600000000\t2020-09-13 12:26\t\tMerge side\teeee0000 ffff1111\n\
+             eeee0000\teeee000\tAda Lovelace\t1500000000\t2017-07-14 02:40\t\tOlder one\t99990000\n\
+             99990000\t9999000\tAda Lovelace\t1400000000\t2014-05-13 16:53\t\tFirst\t\n",
+        );
+        details.reflog = parse_reflog("aaaabbbb\taaaabbb\tHEAD@{0}\tcommit: Fix a typo\n");
+    }
+    // What git says is on the upstream branch.
+    *backend.pushed.lock().unwrap() = vec!["99990000".into()];
+    // The card is read again after every command, and what was read before
+    // may still be on its way: the state is set anew before each step.
+    let in_state = |app: &mut App, state: RepoState| {
+        let upstream = Upstream::Tracking {
+            ahead: 4,
+            behind: 0,
+        };
+        let mut snap = snapshot(Counts::default(), upstream, &["main"]);
+        snap.status.tracking = Some("origin/main".into());
+        snap.state = state;
+        *backend.snapshot.lock().unwrap() = Some(snap.clone());
+        app.cards[0].probe = Some(Ok(snap));
+    };
+    let ran = |at: usize| backend.runs.lock().unwrap()[at].1.clone();
+    let labels = |app: &App| -> Vec<String> {
+        let Mode::Menu(menu) = &app.gui.mode else {
+            panic!("no menu is open");
+        };
+        menu.shown().iter().map(|i| i.label.clone()).collect()
+    };
+    let fixup = "Fixup into parent\u{2026}".to_owned();
+    let waits = |app: &App| app.repo_view.as_ref().unwrap().meld_wanted.is_some();
+    let asked = |app: &mut App| crate::app::tests::settle(app, |a| a.meld.is_some());
+    // The menu of the row with this text.
+    let menu_of = |app: &mut App, text: &str| {
+        screen(app, 120, 30);
+        let list = app.gui.list_area;
+        let row = u16::try_from(row_of(app, text)).unwrap();
+        right_click(app, list.x + 1, list.y + row);
+    };
+    // The line of the screen that shows this text.
+    let line_of = |lines: &[String], text: &str| {
+        let at = lines.iter().position(|line| line.contains(text));
+        u16::try_from(at.unwrap_or_else(|| panic!("no line with {text}"))).unwrap()
+    };
+    let warning = "This commit is already on origin/main; melding it needs a force push.";
+
+    // In a rebase nothing is melded: no key, no entry.
+    in_state(&mut app, RepoState::Rebasing);
+    open_view(&mut app);
+    press(&mut app, KeyCode::Char('2'));
+    press(&mut app, KeyCode::Char('F'));
+    assert!(!waits(&app));
+    menu_of(&mut app, "Fix a typo");
+    assert!(!labels(&app).contains(&fixup));
+    press(&mut app, KeyCode::Esc);
+
+    // F asks which message is kept, once git answered; the parent's is
+    // first, so Enter makes a plain fixup.
+    in_state(&mut app, RepoState::Normal);
+    put_cursor(&mut app, "Fix a typo");
+    press(&mut app, KeyCode::Char('F'));
+    assert!(app.meld.is_none(), "git has not answered yet");
+    asked(&mut app);
+    let lines = screen(&mut app, 120, 30);
+    assert!(shown(&lines, " Meld aaaabbb into bbbb111 "));
+    assert!(shown(&lines, "Keep \"Fix the thing\""));
+    assert!(shown(&lines, "Keep \"Fix a typo\""));
+    assert!(shown(&lines, "Both, edit\u{2026}"));
+    assert!(!shown(&lines, "needs a force push"));
+    assert!(backend.runs.lock().unwrap().is_empty());
+    press(&mut app, KeyCode::Enter);
+    assert!(app.meld.is_none() && app.commit_dialog.is_none());
+    settle_runs(&mut app, &backend, 1);
+    assert_eq!(ran(0)[..2], ["meld", "aaaabbbb"]);
+    assert_eq!(
+        std::fs::read_to_string(&ran(0)[2]).unwrap(),
+        "Subject of bbbb1111\n\nBody of bbbb1111.\n"
+    );
+
+    // The keys move between the three entries and stop at the ends; the
+    // second keeps the commit's own message.
+    in_state(&mut app, RepoState::Normal);
+    put_cursor(&mut app, "Fix a typo");
+    press(&mut app, KeyCode::Char('F'));
+    asked(&mut app);
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.meld.as_ref().unwrap().selected, 0);
+    for _ in 0..5 {
+        press(&mut app, KeyCode::Char('j'));
+    }
+    assert_eq!(app.meld.as_ref().unwrap().selected, 2);
+    press(&mut app, KeyCode::Char('k'));
+    assert_eq!(app.meld.as_ref().unwrap().selected, 1);
+    // Other keys are not the view's while the question is open.
+    press(&mut app, KeyCode::Char('D'));
+    assert!(app.meld.is_some() && app.confirm.is_none());
+    press(&mut app, KeyCode::Enter);
+    settle_runs(&mut app, &backend, 2);
+    assert_eq!(ran(1)[..2], ["meld", "aaaabbbb"]);
+    assert_eq!(
+        std::fs::read_to_string(&ran(1)[2]).unwrap(),
+        "Subject of aaaabbbb\n\nBody of aaaabbbb.\n"
+    );
+
+    // Esc melds nothing.
+    in_state(&mut app, RepoState::Normal);
+    put_cursor(&mut app, "Fix a typo");
+    press(&mut app, KeyCode::Char('F'));
+    asked(&mut app);
+    press(&mut app, KeyCode::Esc);
+    assert!(app.meld.is_none());
+    assert_eq!(app.gui.mode, Mode::Board);
+    assert!(app.repo_view.is_some());
+
+    // The menu of a row does the same, after Drop; a parent that is on
+    // the upstream branch warns, and the warning takes no click.
+    menu_of(&mut app, "Older one");
+    let offered = labels(&app);
+    assert_eq!(
+        offered[offered.len() - 3..],
+        ["Drop\u{2026}", fixup.as_str(), "Reset to here\u{2026}"]
+    );
+    pick(&mut app, &fixup);
+    asked(&mut app);
+    let lines = screen(&mut app, 120, 30);
+    assert!(shown(&lines, " Meld eeee000 into 9999000 "));
+    assert!(shown(&lines, warning));
+    assert_eq!(app.meld.as_ref().unwrap().selected, 0);
+    click(&mut app, 60, line_of(&lines, warning));
+    assert!(app.meld.is_some());
+    // A click on the third entry opens the commit box with both messages.
+    click(&mut app, 60, line_of(&lines, "Both, edit\u{2026}"));
+    assert!(app.meld.is_none());
+    let dialog = app.commit_dialog.clone().unwrap();
+    assert_eq!(
+        dialog.text,
+        "Subject of 99990000\n\nBody of 99990000.\n\n\
+         Subject of eeee0000\n\nBody of eeee0000."
+    );
+    let lines = screen(&mut app, 120, 30);
+    assert!(shown(&lines, " Meld eeee000 into 9999000 "));
+    assert!(shown(&lines, warning));
+    assert_eq!(backend.runs.lock().unwrap().len(), 2, "nothing ran yet");
+    type_line(&mut app, " Really.");
+    ctrl(&mut app, 's');
+    crate::app::tests::settle(&mut app, |a| a.commit_dialog.is_none());
+    assert_eq!(backend.runs.lock().unwrap().len(), 3);
+    assert_eq!(ran(2)[..2], ["meld", "eeee0000"]);
+    assert_eq!(
+        std::fs::read_to_string(&ran(2)[2]).unwrap(),
+        "Subject of 99990000\n\nBody of 99990000.\n\n\
+         Subject of eeee0000\n\nBody of eeee0000. Really.\n"
+    );
+
+    // A click beside the question closes it.
+    in_state(&mut app, RepoState::Normal);
+    put_cursor(&mut app, "Older one");
+    press(&mut app, KeyCode::Char('F'));
+    asked(&mut app);
+    screen(&mut app, 120, 30);
+    click(&mut app, 0, 0);
+    assert!(app.meld.is_none());
+    assert!(app.repo_view.is_some());
+
+    // A merge is not melded, nothing is melded into one, and the first
+    // commit of the repository has no parent: no key, no entry.
+    for text in ["Merge side", "Fix the thing", "First"] {
+        put_cursor(&mut app, text);
+        press(&mut app, KeyCode::Char('F'));
+        assert!(!waits(&app), "{text}");
+        menu_of(&mut app, text);
+        let offered = labels(&app);
+        assert!(offered.contains(&"Reset to here\u{2026}".to_owned()));
+        assert!(!offered.contains(&fixup), "{text}");
+        press(&mut app, KeyCode::Esc);
+    }
+
+    // Nor is a step of the Reflog, though its commit is one of the branch.
+    press(&mut app, KeyCode::Char('5'));
+    press(&mut app, KeyCode::Char('F'));
+    assert!(!waits(&app));
+    screen(&mut app, 120, 30);
+    let list = app.gui.list_area;
+    right_click(&mut app, list.x + 1, list.y);
+    assert!(!labels(&app).contains(&fixup));
+    press(&mut app, KeyCode::Esc);
+    assert!(app.meld.is_none() && app.commit_dialog.is_none());
+    assert_eq!(backend.runs.lock().unwrap().len(), 3);
+}
+
+#[test]
+fn clicks_in_the_commit_pane_copy_values_go_to_parents_and_unfold_files() {
+    use super::actions::Action;
+    use crate::domain::details::DiffTarget;
+    let (mut app, _) = repo_app();
+    // The files of a commit by their whole paths.
+    app.config.file_tree = false;
+    open_view(&mut app);
+    press(&mut app, KeyCode::Enter);
+    settle_diff(&mut app);
+    let lines = screen(&mut app, 120, 34);
+    // Each value that copies takes a click just where it is drawn.
+    for (value, drawn) in [
+        ("aaaabbbb", "aaaabbbb"),
+        ("main", "[main]"),
+        ("v9", "[v9]"),
+        ("Ada Lovelace", "Ada Lovelace"),
+        ("ada@example.org", "ada@example.org"),
+        ("2026-11-12 20:03", "2026-11-12 20:03"),
+    ] {
+        let area = spot_of(&app, MouseButton::Left, &Action::Copy(value.to_owned()));
+        assert_eq!(drawn_in(&lines, area), drawn);
+        click(&mut app, area.x + area.width - 1, area.y);
+        assert_eq!(app.gui.copies.last().map(String::as_str), Some(value));
+    }
+    assert_eq!(app.gui.copies.len(), 6);
+    assert!(!app.gui.pane_focus);
+    // A file unfolds what the commit did to it, and folds again; the pane
+    // has the keys then.
+    let file = pane_spot(&mut app, "M src/main.rs");
+    click(&mut app, file.x + 4, file.y);
+    assert!(app.gui.pane_focus);
+    crate::app::tests::settle(&mut app, |app| {
+        app.repo_view
+            .as_ref()
+            .is_some_and(|v| v.unfolded.values().any(Option::is_some))
+    });
+    let lines = screen(&mut app, 120, 34);
+    assert!(shown(&lines, "+after in src/main.rs"), "{lines:#?}");
+    // With the keys in the pane the wheel over it moves its cursor.
+    let pane = app.gui.pane_area;
+    let cursor = app.gui.pane_cursor;
+    wheel(&mut app, false, pane.x + 1, pane.y);
+    assert_eq!(app.gui.pane_cursor, cursor - 3);
+    wheel(&mut app, true, pane.x + 1, pane.y);
+    assert_eq!(app.gui.pane_cursor, cursor);
+    let file = pane_spot(&mut app, "M src/main.rs");
+    click(&mut app, file.x + 4, file.y);
+    assert!(app.repo_view.as_ref().unwrap().unfolded.is_empty());
+    // Under a menu the pane takes no click.
+    press(&mut app, KeyCode::Char('c'));
+    screen(&mut app, 120, 34);
+    assert!(app.gui.spots.is_empty());
+    assert!(app.gui.targets.is_empty());
+    press(&mut app, KeyCode::Esc);
+    // A click in the list gives the keys back to it.
+    screen(&mut app, 120, 34);
+    let list = app.gui.list_area;
+    click(&mut app, list.x + 1, list.y);
+    assert!(!app.gui.pane_focus);
+    settle_diff(&mut app);
+    // What names `p` lists the parents, and a parent is gone to.
+    let lines = screen(&mut app, 120, 34);
+    let hint = spot_of(&app, MouseButton::Left, &Action::Key(KeyCode::Char('p')));
+    assert_eq!(drawn_in(&lines, hint), "(p goes there)");
+    click(&mut app, hint.x, hint.y);
+    assert!(
+        matches!(&app.gui.mode, super::state::Mode::Menu(m) if m.title == "go to parent"),
+        "{:?}",
+        app.gui.mode
+    );
+    press(&mut app, KeyCode::Esc);
+    let parent = spot_of(
+        &app,
+        MouseButton::Left,
+        &Action::GoToCommit("bbbbcccc".to_owned()),
+    );
+    assert_eq!(drawn_in(&lines, parent), "bbbbcccc");
+    click(&mut app, parent.x, parent.y);
+    assert_eq!(
+        app.repo_view.as_ref().unwrap().selected,
+        Some(DiffTarget::Commit("bbbbcccc".to_owned()))
+    );
+}
+
+/// The Settings row the cursor is on.
+fn settings_at(app: &App) -> super::settings::Row {
+    let rows = super::settings::rows(app);
+    rows[super::settings::cursor(app, &rows)].clone()
+}
+
+/// Draw the Settings, and click this column of the first row that is `row`.
+fn click_settings_row(app: &mut App, row: &super::settings::Row, column: u16) {
+    screen(app, 100, 40);
+    let rows = super::settings::rows(app);
+    let at = rows.iter().position(|r| r == row).unwrap();
+    click(app, 1 + column, 1 + u16::try_from(at).unwrap());
+}
+
+#[test]
+fn a_click_selects_a_settings_row_and_does_what_the_selected_row_offers() {
+    use super::settings::Row;
+    let mut app = board_app();
+    press(&mut app, KeyCode::Char('S'));
+    let before = app.config.concurrency;
+    let right = 33 + u16::try_from(before.to_string().len()).unwrap();
+    click_settings_row(&mut app, &Row::Concurrency, right);
+    assert_eq!(settings_at(&app), Row::Concurrency);
+    assert_eq!(app.config.concurrency, before, "the first click selects");
+    click_settings_row(&mut app, &Row::Concurrency, 2);
+    assert_eq!(app.config.concurrency, before, "the name is no key");
+    click_settings_row(&mut app, &Row::Concurrency, right);
+    assert_eq!(app.config.concurrency, before + 1);
+    click_settings_row(&mut app, &Row::Concurrency, 30);
+    assert_eq!(app.config.concurrency, before);
+    let single = app.config.auto_insert_single_match;
+    click_settings_row(&mut app, &Row::SingleMatch, 1);
+    assert_eq!(settings_at(&app), Row::SingleMatch);
+    assert_eq!(app.config.auto_insert_single_match, single);
+    click_settings_row(&mut app, &Row::SingleMatch, 70);
+    assert_eq!(app.config.auto_insert_single_match, single, "beside it");
+    click_settings_row(&mut app, &Row::SingleMatch, 1);
+    assert_ne!(app.config.auto_insert_single_match, single);
+    let count = app.config.buttons.len();
+    click_settings_row(&mut app, &Row::AddButton, 4);
+    assert_eq!(settings_at(&app), Row::AddButton);
+    click_settings_row(&mut app, &Row::AddButton, 4);
+    assert_eq!(app.config.buttons.len(), count + 1);
+    // The cursor is on the new button now; its keys are in the hint line.
+    assert_eq!(settings_at(&app), Row::Button(count));
+    click_label(&mut app, "\u{2190}");
+    assert_eq!(app.config.buttons[count - 1].label, "new", "moved up");
+    click_label(&mut app, "d: remove");
+    assert_eq!(app.config.buttons.len(), count);
+    assert!(app.config.buttons.iter().all(|b| b.label != "new"));
+    click_label(&mut app, "Esc: close");
+    assert!(!app.settings_open);
+}
+
+#[test]
+fn the_wheel_moves_the_settings_cursor_and_not_the_board() {
+    use super::settings::Row;
+    let mut app = board_app();
+    press(&mut app, KeyCode::Char('S'));
+    screen(&mut app, 100, 40);
+    let selected = app.gui.selected.clone();
+    assert_eq!(settings_at(&app), Row::FetchInterval);
+    wheel(&mut app, true, 5, 5);
+    assert_eq!(settings_at(&app), Row::Theme);
+    wheel(&mut app, false, 5, 5);
+    assert_eq!(settings_at(&app), Row::FetchInterval);
+    assert_eq!(app.gui.selected, selected);
+    assert!(app.settings_open);
+}
+
+#[test]
+fn about_takes_clicks_where_it_has_keys() {
+    use super::settings::Row;
+    use crate::app::SettingsPage;
+    let mut app = board_app();
+    press(&mut app, KeyCode::Char('S'));
+    click_settings_row(&mut app, &Row::About, 2);
+    assert_eq!(app.settings_page, SettingsPage::Settings, "selected only");
+    click_settings_row(&mut app, &Row::About, 2);
+    assert_eq!(app.settings_page, SettingsPage::About);
+    let link = settings_at(&app);
+    let Row::Link(_, target) = link.clone() else {
+        panic!("the cursor starts on the first link");
+    };
+    // The heading above the links is no key.
+    screen(&mut app, 100, 40);
+    click(&mut app, 3, 1);
+    assert_eq!(settings_at(&app), link);
+    assert!(app.gui.copies.is_empty());
+    click_settings_row(&mut app, &link, 2);
+    assert_eq!(app.gui.copies, vec![target]);
+    click_settings_row(&mut app, &Row::Licenses, 2);
+    click_settings_row(&mut app, &Row::Licenses, 2);
+    assert_eq!(app.settings_page, SettingsPage::Licenses);
+    click_settings_row(&mut app, &Row::Back, 1);
+    assert_eq!(app.settings_page, SettingsPage::About);
+    // The copy's toast stands where the keys are named.
+    app.toasts.clear();
+    click_label(&mut app, "Esc: back");
+    assert_eq!(app.settings_page, SettingsPage::Settings);
+    assert!(app.settings_open);
+}
+
+#[test]
+fn a_prompt_over_the_settings_takes_the_mouse() {
+    use super::settings::Row;
+    use super::state::Mode;
+    let mut app = board_app();
+    press(&mut app, KeyCode::Char('S'));
+    settings_to(&mut app, Row::Editor);
+    press(&mut app, KeyCode::Enter);
+    assert!(matches!(app.gui.mode, Mode::Prompt(_)));
+    // A row of the page under the prompt.
+    screen(&mut app, 100, 30);
+    click(&mut app, 3, 2);
+    wheel(&mut app, true, 3, 2);
+    assert!(matches!(app.gui.mode, Mode::Prompt(_)));
+    assert_eq!(settings_at(&app), Row::Editor);
+    click_label(&mut app, "Esc: cancel");
+    assert_eq!(app.gui.mode, Mode::Board);
+    assert!(app.settings_open);
+    assert_eq!(settings_at(&app), Row::Editor);
+}
+
+#[test]
+fn m_lists_the_card_buttons_of_the_repository_view_and_a_digit_runs_one() {
+    use super::state::Mode;
+    use crate::domain::config::ButtonDef;
+    use crate::domain::details::RepoTab;
+    let (mut app, backend) = repo_app();
+    // The card is read again after every command.
+    let snap = snapshot(Counts::default(), Upstream::None, &["main"]);
+    *backend.snapshot.lock().unwrap() = Some(snap.clone());
+    app.cards[0].probe = Some(Ok(snap));
+    app.config.buttons = (1..=10)
+        .map(|n| ButtonDef::new(&format!("b{n}"), &format!("log -{n}")))
+        .collect();
+    open_view(&mut app);
+    let ran = |at: usize| backend.runs.lock().unwrap()[at].1.join(" ");
+    let labels = |app: &App| -> Vec<String> {
+        let Mode::Menu(menu) = &app.gui.mode else {
+            panic!("no menu is open");
+        };
+        menu.shown().iter().map(|i| i.label.clone()).collect()
+    };
+
+    // In the view itself the digits stay the tabs.
+    press(&mut app, KeyCode::Char('2'));
+    assert_eq!(app.repo_view.as_ref().unwrap().tab, RepoTab::Commits);
+    assert!(backend.runs.lock().unwrap().is_empty());
+
+    // The head line names the key, and takes the click.
+    click_label(&mut app, "m buttons");
+    let lines = screen(&mut app, 100, 30);
+    assert!(shown(&lines, " run in alpha "), "{lines:#?}");
+    let listed = labels(&app);
+    assert_eq!(listed.len(), 10);
+    assert_eq!(listed[0], "1 b1");
+    assert_eq!(listed[8], "9 b9");
+    assert_eq!(listed[9], "b10", "no digit past the ninth");
+
+    // A digit runs that button in this repository; the view reads again.
+    let read = *backend.details_read.lock().unwrap();
+    press(&mut app, KeyCode::Char('3'));
+    assert_eq!(app.gui.mode, Mode::Board);
+    settle_runs(&mut app, &backend, 1);
+    assert_eq!(ran(0), "log -3");
+    assert_eq!(
+        backend.runs.lock().unwrap()[0].0,
+        PathBuf::from("/repos/alpha")
+    );
+    assert!(!app.log.is_empty(), "the run is in the output panel");
+    crate::app::tests::settle(&mut app, |_| *backend.details_read.lock().unwrap() > read);
+    assert!(app.repo_view.is_some());
+
+    // Enter runs the selected one, the last has no digit.
+    press(&mut app, KeyCode::Char('m'));
+    press(&mut app, KeyCode::Enter);
+    settle_runs(&mut app, &backend, 2);
+    assert_eq!(ran(1), "log -1");
+    press(&mut app, KeyCode::Char('m'));
+    pick(&mut app, "b10");
+    settle_runs(&mut app, &backend, 3);
+    assert_eq!(ran(2), "log -10");
+
+    // A repository that could not be read runs nothing.
+    crate::app::tests::settle(&mut app, |app| !app.is_busy(&PathBuf::from("/repos/alpha")));
+    app.handle_events();
+    app.cards[0].probe = None;
+    press(&mut app, KeyCode::Char('m'));
+    assert_eq!(labels(&app), ["the repository is not read yet"]);
+    press(&mut app, KeyCode::Char('1'));
+    press(&mut app, KeyCode::Enter);
+    assert!(matches!(app.gui.mode, Mode::Menu(_)));
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.gui.mode, Mode::Board);
+    assert_eq!(backend.runs.lock().unwrap().len(), 3);
+    // No card buttons: the menu says so.
+    app.cards[0].probe = Some(Ok(snapshot(Counts::default(), Upstream::None, &["main"])));
+    app.config.buttons.clear();
+    press(&mut app, KeyCode::Char('m'));
+    assert_eq!(labels(&app), ["no card buttons: add them in the settings"]);
+}
+
+#[test]
+fn f_u_and_shift_u_fetch_pull_and_push_in_the_repository_view() {
+    use crate::domain::remote::Remote;
+    use crate::domain::repo::Snapshot;
+    use crate::domain::status::RepoState;
+    let (mut app, backend) = repo_app();
+    // The card is read again after every command: git and the card say
+    // the same.
+    let state = |app: &mut App, snap: Snapshot| {
+        crate::app::tests::settle(app, |app| !app.is_busy(&PathBuf::from("/repos/alpha")));
+        app.handle_events();
+        *backend.snapshot.lock().unwrap() = Some(snap.clone());
+        app.cards[0].probe = Some(Ok(snap));
+    };
+    let tracking = |ahead, behind| {
+        let mut snap = snapshot(
+            Counts::default(),
+            Upstream::Tracking { ahead, behind },
+            &["main"],
+        );
+        snap.status.tracking = Some("origin/main".into());
+        snap
+    };
+    let ran = |at: usize| backend.runs.lock().unwrap()[at].1.join(" ");
+    let count = || backend.runs.lock().unwrap().len();
+    let said = |app: &App, text: &str| app.toasts.iter().any(|t| t.text == text);
+    // The row of the open question's entry `index`.
+    let entry = |app: &mut App, index: usize| -> u16 {
+        screen(app, 100, 30);
+        let rows = &app.gui.menu_rows;
+        rows.iter().find(|(_, i)| *i == index).unwrap().0
+    };
+
+    // Behind: the head line names the three between refresh and the card
+    // buttons, and each takes the click.
+    state(&mut app, tracking(0, 2));
+    open_view(&mut app);
+    let lines = screen(&mut app, 100, 30);
+    let head = &lines[0];
+    let at = |label: &str| {
+        head.find(label)
+            .unwrap_or_else(|| panic!("no {label}: {head}"))
+    };
+    assert!(at("r refresh") < at("f fetch"));
+    assert!(at("f fetch") < at("u pull"));
+    assert!(at("u pull") < at("U push"));
+    assert!(at("U push") < at("m buttons"));
+    let read = *backend.details_read.lock().unwrap();
+    click_label(&mut app, "f fetch");
+    settle_runs(&mut app, &backend, 1);
+    assert_eq!(ran(0), "fetch --all --prune");
+    assert_eq!(app.log.len(), 1, "the run is in the output panel");
+    crate::app::tests::settle(&mut app, |_| *backend.details_read.lock().unwrap() > read);
+    click_label(&mut app, "u pull");
+    settle_runs(&mut app, &backend, 2);
+    assert_eq!(ran(1), "pull --ff-only");
+    click_label(&mut app, "U push");
+    assert!(said(&app, "Nothing to push; the branch is behind"));
+    assert_eq!(count(), 2);
+
+    // Ahead: U pushes.
+    state(&mut app, tracking(1, 0));
+    press(&mut app, KeyCode::Char('U'));
+    settle_runs(&mut app, &backend, 3);
+    assert_eq!(ran(2), "push");
+
+    // Both moved: u asks how. The menu has Cancel, and Esc closes it.
+    state(&mut app, tracking(2, 3));
+    press(&mut app, KeyCode::Char('u'));
+    assert!(app.run_ask.is_some());
+    let lines = screen(&mut app, 100, 30);
+    for label in ["Rebase onto upstream", "Merge upstream", "Cancel"] {
+        assert!(shown(&lines, label), "{label}: {lines:#?}");
+    }
+    press(&mut app, KeyCode::Esc);
+    assert!(app.run_ask.is_none());
+    assert!(app.repo_view.is_some(), "the view stays open");
+    press(&mut app, KeyCode::Char('u'));
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.run_ask.as_ref().unwrap().selected, 2, "Cancel");
+    press(&mut app, KeyCode::Enter);
+    assert!(app.run_ask.is_none());
+    assert_eq!(count(), 3);
+    // Other keys are the question's while it is open.
+    press(&mut app, KeyCode::Char('u'));
+    press(&mut app, KeyCode::Char('f'));
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Enter);
+    settle_runs(&mut app, &backend, 4);
+    assert_eq!(ran(3), "pull --no-rebase --no-edit --autostash");
+    assert!(app.run_ask.is_none());
+    // A click picks an entry; one beside the menu closes it.
+    state(&mut app, tracking(2, 3));
+    press(&mut app, KeyCode::Char('u'));
+    let row = entry(&mut app, 0);
+    click(&mut app, 50, row);
+    settle_runs(&mut app, &backend, 5);
+    assert_eq!(ran(4), "pull --rebase=merges --autostash");
+    state(&mut app, tracking(2, 3));
+    press(&mut app, KeyCode::Char('u'));
+    screen(&mut app, 100, 30);
+    click(&mut app, 0, 29);
+    assert!(app.run_ask.is_none());
+    assert_eq!(count(), 5);
+
+    // Parted: the head line says force push, and it asks first.
+    click_label(&mut app, "U force push");
+    let pending = app.confirm.clone().expect("asks");
+    assert_eq!(
+        pending.ask.unwrap().1,
+        "Force push main to origin/main? 3 commits on origin/main are replaced."
+    );
+    press(&mut app, KeyCode::Esc);
+    assert!(app.confirm.is_none());
+    assert_eq!(count(), 5);
+    press(&mut app, KeyCode::Char('U'));
+    press(&mut app, KeyCode::Enter);
+    settle_runs(&mut app, &backend, 6);
+    assert_eq!(ran(5), "push --force-with-lease --force-if-includes");
+
+    // No upstream, two remotes and no origin: U asks which one.
+    let mut new = snapshot(Counts::default(), Upstream::None, &["main"]);
+    new.remotes = ["fork", "mirror"]
+        .map(|name| Remote {
+            name: name.to_owned(),
+            url: String::new(),
+        })
+        .to_vec();
+    state(&mut app, new);
+    press(&mut app, KeyCode::Char('U'));
+    let lines = screen(&mut app, 100, 30);
+    for label in [" Publish main to ", "fork", "mirror", "Cancel"] {
+        assert!(shown(&lines, label), "{label}: {lines:#?}");
+    }
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    settle_runs(&mut app, &backend, 7);
+    assert_eq!(ran(6), "push -u mirror HEAD");
+
+    // A stopped operation: fetch only.
+    let mut stopped = tracking(1, 1);
+    stopped.state = RepoState::Rebasing;
+    state(&mut app, stopped);
+    let lines = screen(&mut app, 100, 30);
+    assert!(shown(&lines, "f fetch"), "{lines:#?}");
+    assert!(!shown(&lines, "u pull"));
+    assert!(!shown(&lines, "U push") && !shown(&lines, "U force push"));
+    press(&mut app, KeyCode::Char('u'));
+    press(&mut app, KeyCode::Char('U'));
+    assert!(said(&app, "Not while an operation is stopped"));
+    assert!(app.confirm.is_none() && app.run_ask.is_none());
+    assert_eq!(count(), 7);
+    press(&mut app, KeyCode::Char('f'));
+    settle_runs(&mut app, &backend, 8);
+    assert_eq!(ran(7), "fetch --all --prune");
+}
+
+#[test]
+fn a_click_on_no_upstream_publishes_the_branch_of_that_row() {
+    use super::actions::Action;
+    use super::state::Mode;
+    use crate::domain::remote::Remote;
+    use crate::domain::repo::Snapshot;
+    let backend = Arc::new(FakeBackend::default());
+    let mut app = app_on_front::<Tui>(backend.clone(), Arc::new(FakeDesktop::default()), None);
+    let new = |remotes: &[&str]| {
+        let mut snap = snapshot(Counts::default(), Upstream::None, &["main"]);
+        snap.remotes = remotes
+            .iter()
+            .map(|name| Remote {
+                name: (*name).to_owned(),
+                url: String::new(),
+            })
+            .collect();
+        snap
+    };
+    // alpha can be published; beta has no remote, gamma has an upstream.
+    for name in ["alpha", "beta", "gamma"] {
+        app.cards
+            .push(card(name, Counts::default(), Upstream::None));
+    }
+    let mut tracking = snapshot(
+        Counts::default(),
+        Upstream::Tracking {
+            ahead: 1,
+            behind: 0,
+        },
+        &["main"],
+    );
+    tracking.remotes = new(&["origin"]).remotes;
+    app.cards[2].probe = Some(Ok(tracking));
+    let alpha = PathBuf::from("/repos/alpha");
+    let beta = PathBuf::from("/repos/beta");
+    // The card is read again after every command: git and the card say
+    // the same.
+    let state = |app: &mut App, snap: Snapshot| {
+        crate::app::tests::settle(app, |app| !app.is_busy(&PathBuf::from("/repos/alpha")));
+        app.handle_events();
+        *backend.snapshot.lock().unwrap() = Some(snap.clone());
+        app.cards[0].probe = Some(Ok(snap));
+    };
+    let ran = |at: usize| {
+        let (repo, args) = backend.runs.lock().unwrap()[at].clone();
+        (repo, args.join(" "))
+    };
+    let count = || backend.runs.lock().unwrap().len();
+    // What publishes alpha on a click: its cell in the table, and the
+    // text in the detail strip while alpha is the selected row.
+    let cells = |app: &mut App| -> Vec<ratatui::layout::Rect> {
+        let lines = screen(app, 100, 30);
+        let publish = Action::Publish(PathBuf::from("/repos/alpha"));
+        let cells: Vec<_> = app
+            .gui
+            .spots
+            .iter()
+            .filter(|spot| spot.button == MouseButton::Left && spot.action == publish)
+            .map(|spot| spot.area)
+            .collect();
+        for cell in &cells {
+            assert_eq!(drawn_in(&lines, *cell), "no upstream");
+        }
+        cells
+    };
+    let labels = |app: &App| -> Vec<String> {
+        let Mode::Menu(menu) = &app.gui.mode else {
+            panic!("no menu is open");
+        };
+        menu.shown().iter().map(|i| i.label.clone()).collect()
+    };
+
+    state(&mut app, new(&["fork", "origin"]));
+    app.marked.insert(PathBuf::from("/repos/gamma"));
+    let found = cells(&mut app);
+    assert_eq!(found.len(), 2, "the row and the detail strip");
+    let publishing = app
+        .gui
+        .spots
+        .iter()
+        .filter(|spot| matches!(spot.action, Action::Publish(_)))
+        .count();
+    assert_eq!(publishing, 2, "beta and gamma cannot be published");
+    let (alpha_y, _) = app.gui.rows_at[0].clone();
+    let (beta_y, _) = app.gui.rows_at[1].clone();
+    let cell = *found.iter().find(|cell| cell.y == alpha_y).unwrap();
+
+    // The same cell of a row without remote marks the row, as any click.
+    click(&mut app, cell.x, beta_y);
+    assert!(app.marked.contains(&beta));
+    assert_eq!(count(), 0);
+    // Beside the text the click on alpha's row marks it, too.
+    click(&mut app, cell.x + cell.width, alpha_y);
+    assert!(app.marked.contains(&alpha));
+    app.marked.remove(&alpha);
+    app.gui.last_click = None;
+    assert_eq!(count(), 0);
+
+    // On the text it publishes that one repository, whatever is marked,
+    // and marks nothing. The run is in the output panel.
+    screen(&mut app, 100, 30);
+    click(&mut app, cell.x + cell.width - 1, alpha_y);
+    settle_runs(&mut app, &backend, 1);
+    assert_eq!(ran(0), (alpha.clone(), "push -u origin HEAD".to_owned()));
+    assert!(!app.marked.contains(&alpha));
+    assert!(app.confirm.is_none(), "no question first");
+    assert_eq!(app.log.len(), 1);
+
+    // The text in the detail strip does the same.
+    state(&mut app, new(&["fork", "origin"]));
+    app.gui.selected = Some(alpha.clone());
+    let found = cells(&mut app);
+    let strip = *found.iter().find(|cell| cell.y != alpha_y).unwrap();
+    click(&mut app, strip.x, strip.y);
+    settle_runs(&mut app, &backend, 2);
+    assert_eq!(ran(1), (alpha.clone(), "push -u origin HEAD".to_owned()));
+
+    // The key path: Publish in the row's menu, only where it can be done.
+    state(&mut app, new(&["upstream"]));
+    press(&mut app, KeyCode::Char('x'));
+    assert!(labels(&app).contains(&"Publish".to_owned()));
+    pick(&mut app, "Publish");
+    assert_eq!(app.gui.mode, Mode::Board);
+    settle_runs(&mut app, &backend, 3);
+    assert_eq!(ran(2), (alpha.clone(), "push -u upstream HEAD".to_owned()));
+    app.gui.selected = Some(beta.clone());
+    press(&mut app, KeyCode::Char('x'));
+    assert!(!labels(&app).contains(&"Publish".to_owned()));
+    press(&mut app, KeyCode::Esc);
+    app.gui.selected = Some(PathBuf::from("/repos/gamma"));
+    press(&mut app, KeyCode::Char('x'));
+    assert!(!labels(&app).contains(&"Publish".to_owned()));
+    press(&mut app, KeyCode::Esc);
+
+    // Several remotes and no origin: the menu of the remotes asks, over
+    // the board.
+    state(&mut app, new(&["fork", "mirror"]));
+    app.gui.selected = Some(alpha.clone());
+    let found = cells(&mut app);
+    let cell = *found.iter().find(|cell| cell.y == alpha_y).unwrap();
+    click(&mut app, cell.x, cell.y);
+    assert!(app.run_ask.is_some());
+    assert!(app.repo_view.is_none());
+    let lines = screen(&mut app, 100, 30);
+    for label in [" Publish main to ", "fork", "mirror", "Cancel"] {
+        assert!(shown(&lines, label), "{label}: {lines:#?}");
+    }
+    press(&mut app, KeyCode::Esc);
+    assert!(app.run_ask.is_none());
+    assert_eq!(count(), 3);
+    screen(&mut app, 100, 30);
+    click(&mut app, cell.x, cell.y);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    settle_runs(&mut app, &backend, 4);
+    assert_eq!(ran(3), (alpha.clone(), "push -u mirror HEAD".to_owned()));
+    assert!(app.run_ask.is_none());
+
+    // No branch checked out: the text takes no click, the menu has no
+    // entry.
+    let mut detached = new(&["origin"]);
+    detached.status.head = crate::domain::status::Head::Detached("abc1234".into());
+    state(&mut app, detached);
+    assert!(cells(&mut app).is_empty());
+    press(&mut app, KeyCode::Char('x'));
+    assert!(!labels(&app).contains(&"Publish".to_owned()));
+}
+
+#[test]
+fn a_click_on_upstream_gone_takes_that_row_back_to_main() {
+    use super::actions::Action;
+    use super::state::Mode;
+    use crate::domain::repo::Snapshot;
+    use crate::domain::status::{Head, RepoState};
+    let backend = Arc::new(FakeBackend::default());
+    let mut app = app_on_front::<Tui>(backend.clone(), Arc::new(FakeDesktop::default()), None);
+    // On the branch topic, whose upstream is gone; the main branch is
+    // known or not.
+    let gone = |heads: &[&str]| {
+        let mut snap = snapshot(Counts::default(), Upstream::Gone, &["main", "topic"]);
+        snap.status.head = Head::Branch("topic".into());
+        snap.status.tracking = Some("origin/topic".into());
+        snap.remote_heads = heads.iter().map(|head| (*head).to_owned()).collect();
+        snap
+    };
+    // alpha can go back; beta is the main branch itself, gamma has no
+    // upstream at all.
+    for name in ["alpha", "beta", "gamma"] {
+        app.cards
+            .push(card(name, Counts::default(), Upstream::None));
+    }
+    let mut main = gone(&["origin/main"]);
+    main.status.head = Head::Branch("main".into());
+    app.cards[1].probe = Some(Ok(main));
+    let alpha = PathBuf::from("/repos/alpha");
+    let beta = PathBuf::from("/repos/beta");
+    // The card is read again after every command: git and the card say
+    // the same.
+    let state = |app: &mut App, snap: Snapshot| {
+        crate::app::tests::settle(app, |app| !app.is_busy(&PathBuf::from("/repos/alpha")));
+        app.handle_events();
+        *backend.snapshot.lock().unwrap() = Some(snap.clone());
+        app.cards[0].probe = Some(Ok(snap));
+    };
+    let ran = |at: usize| {
+        let (repo, args) = backend.runs.lock().unwrap()[at].clone();
+        (repo, args.join(" "))
+    };
+    let count = || backend.runs.lock().unwrap().len();
+    // What takes alpha back on a click: its cell in the table, and the
+    // text in the detail strip while alpha is the selected row.
+    let cells = |app: &mut App| -> Vec<ratatui::layout::Rect> {
+        let lines = screen(app, 100, 30);
+        let back = Action::BackToMain(PathBuf::from("/repos/alpha"));
+        let cells: Vec<_> = app
+            .gui
+            .spots
+            .iter()
+            .filter(|spot| spot.button == MouseButton::Left && spot.action == back)
+            .map(|spot| spot.area)
+            .collect();
+        for cell in &cells {
+            assert_eq!(drawn_in(&lines, *cell), "upstream gone");
+        }
+        cells
+    };
+    let labels = |app: &App| -> Vec<String> {
+        let Mode::Menu(menu) = &app.gui.mode else {
+            panic!("no menu is open");
+        };
+        menu.shown().iter().map(|i| i.label.clone()).collect()
+    };
+    let entry = "Back to main".to_owned();
+
+    state(&mut app, gone(&["origin/main"]));
+    app.marked.insert(PathBuf::from("/repos/gamma"));
+    let found = cells(&mut app);
+    assert_eq!(found.len(), 2, "the row and the detail strip");
+    let going_back = app
+        .gui
+        .spots
+        .iter()
+        .filter(|spot| matches!(spot.action, Action::BackToMain(_)))
+        .count();
+    assert_eq!(going_back, 2, "beta and gamma do not go back");
+    let (alpha_y, _) = app.gui.rows_at[0].clone();
+    let (beta_y, _) = app.gui.rows_at[1].clone();
+    let cell = *found.iter().find(|cell| cell.y == alpha_y).unwrap();
+
+    // The same cell of the row on the main branch marks the row, as any
+    // click.
+    click(&mut app, cell.x, beta_y);
+    assert!(app.marked.contains(&beta));
+    assert_eq!(count(), 0);
+    // Beside the text the click on alpha's row marks it, too.
+    click(&mut app, cell.x + cell.width, alpha_y);
+    assert!(app.marked.contains(&alpha));
+    app.marked.remove(&alpha);
+    app.gui.last_click = None;
+    assert_eq!(count(), 0);
+
+    // On the text it takes that one repository back, whatever is marked,
+    // and marks nothing. Nothing is asked; the run is in the output panel.
+    screen(&mut app, 100, 30);
+    click(&mut app, cell.x + cell.width - 1, alpha_y);
+    settle_runs(&mut app, &backend, 1);
+    assert_eq!(ran(0), (alpha.clone(), "back origin topic Stop".to_owned()));
+    assert!(!app.marked.contains(&alpha));
+    assert!(app.confirm.is_none(), "no question first");
+    assert_eq!(app.log.len(), 1);
+    assert_eq!(
+        app.log.last().map(|run| run.command.as_str()),
+        Some("switch main && git pull --ff-only && git branch -d topic")
+    );
+
+    // The text in the detail strip does the same.
+    state(&mut app, gone(&["origin/main"]));
+    app.gui.selected = Some(alpha.clone());
+    let found = cells(&mut app);
+    let strip = *found.iter().find(|cell| cell.y != alpha_y).unwrap();
+    click(&mut app, strip.x, strip.y);
+    settle_runs(&mut app, &backend, 2);
+    assert_eq!(ran(1), (alpha.clone(), "back origin topic Stop".to_owned()));
+
+    // The key path: Back to main in the row's menu, only where it is
+    // offered. A clone that does not know the main branch has it too.
+    state(&mut app, gone(&[]));
+    press(&mut app, KeyCode::Char('x'));
+    assert!(labels(&app).contains(&entry));
+    assert!(!labels(&app).contains(&"Publish".to_owned()));
+    pick(&mut app, "Back to main");
+    assert_eq!(app.gui.mode, Mode::Board);
+    settle_runs(&mut app, &backend, 3);
+    assert_eq!(ran(2), (alpha.clone(), "back origin topic Stop".to_owned()));
+    for other in ["beta", "gamma"] {
+        app.gui.selected = Some(PathBuf::from(format!("/repos/{other}")));
+        press(&mut app, KeyCode::Char('x'));
+        assert!(!labels(&app).contains(&entry), "{other}");
+        press(&mut app, KeyCode::Esc);
+    }
+
+    // A stopped operation: the text takes no click, the menu has no
+    // entry.
+    let mut stopped = gone(&["origin/main"]);
+    stopped.state = RepoState::Rebasing;
+    state(&mut app, stopped);
+    app.gui.selected = Some(alpha.clone());
+    assert!(cells(&mut app).is_empty());
+    press(&mut app, KeyCode::Char('x'));
+    assert!(!labels(&app).contains(&entry));
+    assert_eq!(count(), 3);
+}
+
+#[test]
+fn n_and_u_mark_and_filter_new_and_gone_rows_and_m_runs_publish_and_back_to_main() {
+    use super::state::Mode;
+    use crate::app::MarkBy;
+    use crate::domain::remote::Remote;
+    use crate::domain::status::Head;
+    let backend = Arc::new(FakeBackend::default());
+    let mut app = app_on_front::<Tui>(backend.clone(), Arc::new(FakeDesktop::default()), None);
+    for name in ["alpha", "beta", "gamma"] {
+        app.cards
+            .push(card(name, Counts::default(), Upstream::None));
+    }
+    let origin = vec![Remote {
+        name: "origin".to_owned(),
+        url: String::new(),
+    }];
+    // alpha is on a new branch, the upstream of beta's branch is gone,
+    // gamma has no remote.
+    let mut new = snapshot(Counts::default(), Upstream::None, &["main"]);
+    new.remotes = origin.clone();
+    let mut gone = snapshot(Counts::default(), Upstream::Gone, &["main", "topic"]);
+    gone.status.head = Head::Branch("topic".into());
+    gone.status.tracking = Some("origin/topic".into());
+    gone.remote_heads = vec!["origin/main".to_owned()];
+    gone.remotes = origin;
+    app.cards[0].probe = Some(Ok(new));
+    app.cards[1].probe = Some(Ok(gone));
+    let alpha = PathBuf::from("/repos/alpha");
+    let beta = PathBuf::from("/repos/beta");
+    let gamma = PathBuf::from("/repos/gamma");
+    let labels = |app: &App| -> Vec<String> {
+        let Mode::Menu(menu) = &app.gui.mode else {
+            panic!("no menu is open");
+        };
+        menu.shown().iter().map(|i| i.label.clone()).collect()
+    };
+    let ran = |at: usize| {
+        let (repo, args) = backend.runs.lock().unwrap()[at].clone();
+        (repo, args.join(" "))
+    };
+    let count = || backend.runs.lock().unwrap().len();
+
+    // The keys, drawn in the toolbar beside the others.
+    let lines = screen(&mut app, 120, 30);
+    assert!(shown(&lines, "mark a d b p n u"), "{lines:#?}");
+    assert!(shown(&lines, "[N] new (1) [U] gone (1)"), "{lines:#?}");
+    press(&mut app, KeyCode::Char('n'));
+    assert_eq!(app.marked_repos(), vec![alpha.clone()]);
+    alt(&mut app, 'n');
+    assert_eq!(app.marked_repos(), vec![beta.clone(), gamma.clone()]);
+    press(&mut app, KeyCode::Char('u'));
+    assert_eq!(app.marked_repos(), vec![beta.clone()]);
+    assert_eq!(app.status_filter, None, "marking never filters");
+    press(&mut app, KeyCode::Char('N'));
+    assert_eq!(app.status_filter, Some(MarkBy::New));
+    assert_eq!(app.shown_cards().len(), 1);
+    assert_eq!(app.marked_repos(), vec![alpha.clone()]);
+    press(&mut app, KeyCode::Char('U'));
+    assert_eq!(app.status_filter, Some(MarkBy::Gone));
+    assert_eq!(app.marked_repos(), vec![beta.clone()]);
+    press(&mut app, KeyCode::Char('A'));
+    assert_eq!(app.status_filter, None);
+
+    // They take clicks as the others do; a right click on a mark key
+    // marks the other rows.
+    let lines = screen(&mut app, 120, 30);
+    let n = column_of(&lines[1], " n ") + 1;
+    let u = column_of(&lines[1], " u ") + 1;
+    click(&mut app, n, 1);
+    assert_eq!(app.marked_repos(), vec![alpha.clone()]);
+    click(&mut app, u, 1);
+    assert_eq!(app.marked_repos(), vec![beta.clone()]);
+    right_click(&mut app, u, 1);
+    assert_eq!(app.marked_repos(), vec![alpha.clone(), gamma.clone()]);
+    click(&mut app, column_of(&lines[1], "[U]"), 1);
+    assert_eq!(app.status_filter, Some(MarkBy::Gone));
+    screen(&mut app, 120, 30);
+    click(&mut app, column_of(&lines[1], "[N]"), 1);
+    assert_eq!(app.status_filter, Some(MarkBy::New));
+    press(&mut app, KeyCode::Char('A'));
+
+    // Nothing marked: the menu has nothing to run.
+    alt(&mut app, 'a');
+    press(&mut app, KeyCode::Char('m'));
+    assert_eq!(labels(&app), ["mark repositories first"]);
+    press(&mut app, KeyCode::Esc);
+
+    // Publish and Back to main stand after the card buttons.
+    press(&mut app, KeyCode::Char('a'));
+    press(&mut app, KeyCode::Char('m'));
+    let entries = labels(&app);
+    assert_eq!(entries.len(), app.config.buttons.len() + 2);
+    assert_eq!(
+        entries[app.config.buttons.len()..],
+        ["Publish", "Back to main"]
+    );
+    let lines = screen(&mut app, 120, 30);
+    assert!(shown(&lines, "Publish") && shown(&lines, "Back to main"));
+
+    // Publish runs where the branch is new and names the rest.
+    pick(&mut app, "Publish");
+    assert_eq!(app.gui.mode, Mode::Board);
+    assert!(
+        app.run_ask.is_none() && app.confirm.is_none(),
+        "nobody asks"
+    );
+    let skipped = app.log.last().unwrap();
+    assert_eq!(skipped.command, "# Publish: skipped");
+    let text = skipped.text("", None);
+    assert!(
+        text.contains("beta: skipped, the branch has an upstream"),
+        "{text}"
+    );
+    assert!(text.contains("gamma: skipped, no remote"), "{text}");
+    assert!(!text.contains("alpha"), "{text}");
+    settle_runs(&mut app, &backend, 1);
+    assert_eq!(ran(0), (alpha.clone(), "push -u origin HEAD".to_owned()));
+
+    // Back to main runs where the upstream is gone, and leaves local
+    // changes alone without a question.
+    crate::app::tests::settle(&mut app, |app| !app.is_busy(&alpha));
+    app.handle_events();
+    app.marked.remove(&alpha);
+    press(&mut app, KeyCode::Char('m'));
+    pick(&mut app, "Back to main");
+    assert!(
+        app.run_ask.is_none() && app.confirm.is_none(),
+        "nobody asks"
+    );
+    let skipped = app.log.last().unwrap();
+    assert_eq!(skipped.command, "# Back to main: skipped");
+    let text = skipped.text("", None);
+    assert!(
+        text.contains("gamma: skipped, the upstream is not gone"),
+        "{text}"
+    );
+    settle_runs(&mut app, &backend, 2);
+    assert_eq!(ran(1), (beta.clone(), "back origin topic Skip".to_owned()));
+
+    // Nothing marked fits: nothing runs, and a toast says so.
+    crate::app::tests::settle(&mut app, |app| !app.is_busy(&beta));
+    app.handle_events();
+    app.marked.clear();
+    app.marked.insert(gamma);
+    let runs = app.log.len();
+    for (entry, toast) in [
+        ("Publish", "No marked repository has a new branch"),
+        ("Back to main", "No marked repository has a gone upstream"),
+    ] {
+        press(&mut app, KeyCode::Char('m'));
+        pick(&mut app, entry);
+        assert_eq!(app.toasts.last().map(|t| t.text.as_str()), Some(toast));
+    }
+    assert_eq!(app.log.len(), runs);
+    assert_eq!(count(), 2);
 }

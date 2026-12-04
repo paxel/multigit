@@ -2,21 +2,27 @@
 //! the selected row under it, and a status line.
 
 use super::App;
+use super::actions::Action;
 use super::cli;
 use super::output;
-use super::state::{Mode, selected_index};
-use super::widgets::{Input, Menu};
+use super::state::{Mode, Tui, selected_index};
+use super::widgets::{Input, Menu, Spot, Target, button, plain};
 use crate::app::{Card, MarkBy};
+use crate::domain::back::can_go_back;
+use crate::domain::board::SortKey;
 use crate::domain::command::{Job, display};
 use crate::domain::naming::title;
 use crate::domain::remote::short_url;
 use crate::domain::repo::Snapshot;
 use crate::domain::status::{Head, RepoState, Upstream};
+use crate::domain::sync::can_publish;
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton};
+use ratatui::layout::{Constraint, Flex, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState};
+use std::path::{Path, PathBuf};
 
 /// Columns of the Kawaii theme's critters in front of the rows.
 pub const KAWAII_WIDTH: u16 = 16;
@@ -35,12 +41,24 @@ pub const HELP: &[(&str, &str)] = &[
     ("  J / K, PgDn / PgUp", "scroll the right pane"),
     ("  [ / ]", "back / forward"),
     ("  r / y / Esc", "refresh / copy the pane / close"),
+    ("  f / u / U", "fetch / pull / push (or force push)"),
+    ("  m", "the card buttons; a digit there runs one"),
     ("  Tab", "keys to the right pane and back"),
     ("  c / p", "a commit's values to copy / its parents"),
     ("  `", "file lists: a tree of folders or flat"),
     ("  space / d", "Files: stage or unstage / discard"),
     ("  e", "edit the file in $EDITOR (in the pane too)"),
     ("  c", "Files: commit what is staged (Ctrl+S sends)"),
+    ("  A", "Commits: amend the newest commit"),
+    ("  V", "Commits: revert the commit"),
+    ("  W / D", "Commits: reword / drop the commit"),
+    ("  F", "Commits: meld the commit into its parent"),
+    ("  M", "Commits: amend the commit with what is staged"),
+    ("  R", "a commit: reset the branch to it (not in Stash)"),
+    (
+        "  C / S / X",
+        "a stopped rebase or the like: continue / skip / abort",
+    ),
     (
         "  space / P / d",
         "Stash: apply / pop / drop (right click: menu)",
@@ -50,21 +68,30 @@ pub const HELP: &[(&str, &str)] = &[
         "Graph: check out the branch or commit (right click: menu)",
     ),
     ("  a", "apply the picked commit to other repositories"),
-    ("  right click", "Files: stage, unstage, discard"),
-    ("a d b p", "mark all / dirty / behind / ahead"),
+    ("  right click", "the row's menu, in every tab"),
+    ("  wheel", "scroll the list or the right pane under it"),
     (
-        "Alt+a d b p",
-        "mark the opposite: none / not dirty / not behind / not ahead",
+        "  click in the pane",
+        "file: unfold / parent: go there / value: copy",
+    ),
+    ("a d b p", "mark all / dirty / behind / ahead"),
+    ("n u", "mark new (no upstream) / gone (upstream gone)"),
+    (
+        "Alt+a d b p n u",
+        "mark the opposite: none / not dirty / not behind / \u{2026}",
     ),
     ("A D B P", "show all / only dirty / behind / ahead"),
+    ("N U", "show only new / gone"),
     ("/", "filter by name (Enter, Esc: done)"),
     ("s", "sort"),
     ("x, right click", "the row's menu: copy, and more"),
+    ("click no upstream", "publish the branch (in x: Publish)"),
+    ("click upstream gone", "back to main (in x: Back to main)"),
     ("f", "favorites: show, edit, add marked, delete"),
     ("+", "add a repository or scan a folder"),
     ("S", "Settings and About"),
     ("1 .. 9", "run that card button on the row"),
-    ("m", "run a card button on all marked rows"),
+    ("m", "card buttons, Publish, Back to main on marked rows"),
     ("t", "a shell in the row's folder (exit: back)"),
     ("o", "hide or show the output panel"),
     ("Tab", "to the output panel and back"),
@@ -80,12 +107,18 @@ pub const HELP: &[(&str, &str)] = &[
         "  Enter / Esc",
         "run in the marked rows / back to the board",
     ),
-    ("?", "show or hide this help"),
+    ("a box's keys", "a click on their labels too"),
+    ("what names a key", "a click on it does what the key does"),
+    ("a column's heading", "a click sorts by that column"),
+    ("?", "show or hide this help (the wheel too)"),
     ("q", "quit"),
 ];
 
 /// Draw everything.
 pub fn draw(frame: &mut Frame, app: &mut App) {
+    app.gui.targets.clear();
+    app.gui.right_targets.clear();
+    app.gui.spots.clear();
     if app.settings_open {
         super::settings::draw(frame, app);
     } else if app.repo_view.is_some() {
@@ -98,22 +131,113 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         app.gui.menu_rows = draw_menu(frame, &menu);
     }
     if let Mode::Prompt(prompt) = &app.gui.mode {
-        draw_prompt(frame, &prompt.title, &prompt.input);
+        draw_prompt(frame, &mut app.gui.targets, &prompt.title, &prompt.input);
     }
     if let Mode::Favorite(form) = &app.gui.mode {
-        draw_favorite_form(frame, app, form);
+        let form = form.clone();
+        draw_favorite_form(frame, app, &form);
     }
     if app.commit_dialog.is_some() {
         super::commit::draw(frame, app);
+    }
+    if let Some(ask) = &app.meld {
+        app.gui.menu_rows = draw_menu(frame, &super::repo::meld_menu(ask));
+    }
+    if let Some(ask) = &app.run_ask {
+        app.gui.menu_rows = draw_menu(frame, &super::repo::run_ask_menu(ask));
     }
     if app.confirm.is_some() {
         draw_confirm(frame, app);
     }
     if app.gui.help {
-        draw_help(frame, &mut app.gui.help_scroll);
+        draw_help(frame, &mut app.gui.help_scroll, &mut app.gui.targets);
     }
     if app.is_kawaii() {
         super::kawaii::tint(frame.buffer_mut());
+    }
+}
+
+/// A part of a drawn line that takes a click: its line, the column it
+/// starts at and its width, the button, and what the click does.
+pub struct Part {
+    line: u16,
+    from: usize,
+    width: usize,
+    button: MouseButton,
+    does: Does,
+}
+
+/// What a click does: the keys it stands for, or what no key does.
+pub enum Does {
+    Keys(Vec<KeyEvent>),
+    Act(Action),
+}
+
+impl Part {
+    /// A left click that is this key.
+    pub(super) fn key(line: u16, from: usize, width: usize, key: KeyEvent) -> Self {
+        Self {
+            line,
+            from,
+            width,
+            button: MouseButton::Left,
+            does: Does::Keys(vec![key]),
+        }
+    }
+
+    pub(super) fn act(
+        line: u16,
+        from: usize,
+        width: usize,
+        button: MouseButton,
+        action: Action,
+    ) -> Self {
+        Self {
+            line,
+            from,
+            width,
+            button,
+            does: Does::Act(action),
+        }
+    }
+}
+
+/// The columns these spans take.
+pub(super) fn width_of(spans: &[Span]) -> usize {
+    spans.iter().map(Span::width).sum()
+}
+
+/// The columns this text takes.
+pub(super) fn cols(text: &str) -> usize {
+    Span::raw(text).width()
+}
+
+/// Record the parts of the lines drawn in `area` as things to click, as
+/// far as they lie in it.
+pub(super) fn record(gui: &mut Tui, area: Rect, parts: Vec<Part>) {
+    let cell = |n: usize| u16::try_from(n).unwrap_or(u16::MAX);
+    for part in parts {
+        let at = Rect {
+            x: area.x.saturating_add(cell(part.from)),
+            y: area.y.saturating_add(part.line),
+            width: cell(part.width),
+            height: 1,
+        }
+        .intersection(area);
+        if at.is_empty() {
+            continue;
+        }
+        match (part.does, part.button) {
+            (Does::Keys(keys), MouseButton::Right) => {
+                gui.right_targets.push(Target { area: at, keys });
+            }
+            (Does::Keys(keys), _) => gui.targets.push(Target { area: at, keys }),
+            (Does::Act(action), button) => gui.spots.push(Spot {
+                area: at,
+                button,
+                action,
+            }),
+        }
     }
 }
 
@@ -148,21 +272,54 @@ fn draw_board(frame: &mut Frame, app: &mut App) {
         Constraint::Length(1),
     ])
     .areas(frame.area());
-    frame.render_widget(Paragraph::new(toolbar_lines(app)), top);
+    let (lines, filter_start, filter_end, parts) = toolbar_lines(app);
+    frame.render_widget(Paragraph::new(lines), top);
+    record(&mut app.gui, top, parts);
+    let filter_start = top
+        .x
+        .saturating_add(u16::try_from(filter_start).unwrap_or(u16::MAX));
+    let filter_end = top
+        .x
+        .saturating_add(u16::try_from(filter_end).unwrap_or(u16::MAX));
     if app.gui.mode == Mode::Filter {
-        // The filter text ends the first line; the cursor stands after it.
-        let before = toolbar_lines(app).first().map_or(0, Line::width);
-        let x = u16::try_from(before).unwrap_or(u16::MAX);
-        frame.set_cursor_position((top.x.saturating_add(x), top.y));
+        // The cursor stands after the filter text.
+        frame.set_cursor_position((filter_end, top.y));
     }
+    // The x stands one column after the filter text.
+    app.gui.filter_clear_at = if app.filter.is_empty() {
+        None
+    } else {
+        Some((filter_end.saturating_add(1), top.y))
+    };
+    // The field's key to click, after the x; drawn once the rest is dimmed.
+    let filter_keys = Rect {
+        x: filter_end.saturating_add(4),
+        y: top.y,
+        width: top.right().saturating_sub(filter_end.saturating_add(4)),
+        height: 1,
+    }
+    .intersection(top);
     if let Some(apply) = &app.apply {
-        let bar = Line::from(vec![
+        let mut bar = vec![
             Span::styled("Apply ", Style::new().add_modifier(Modifier::BOLD)),
             Span::styled(apply.title.clone(), Style::new().fg(Color::Yellow)),
             Span::raw(format!(" from {} to the marked rows", title(&apply.source))),
-            Span::styled("   Ctrl+S applies  Esc cancels", dim()),
-        ]);
-        frame.render_widget(Paragraph::new(bar), apply_line);
+            Span::raw(" "),
+        ];
+        let mut parts = Vec::new();
+        for (label, key) in [
+            (
+                "Ctrl+S applies",
+                KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
+            ),
+            ("Esc cancels", plain(KeyCode::Esc)),
+        ] {
+            bar.push(Span::raw("  "));
+            parts.push(Part::key(0, width_of(&bar), cols(label), key));
+            bar.push(Span::styled(label, dim()));
+        }
+        frame.render_widget(Paragraph::new(Line::from(bar)), apply_line);
+        record(&mut app.gui, apply_line, parts);
     }
     if favorites > 0 {
         let (line, at) = super::favorites::line(app);
@@ -179,10 +336,59 @@ fn draw_board(frame: &mut Frame, app: &mut App) {
     } else {
         app.gui.output_area = Rect::default();
     }
+    // What has the keys stays bright, the rest steps back. Before the
+    // command line is drawn: its popup lies over the dimmed table.
+    let lit = match app.gui.mode {
+        Mode::Command => Some(command),
+        Mode::Output => Some(out),
+        Mode::Filter => Some(
+            Rect {
+                x: filter_start,
+                y: top.y,
+                width: filter_end.saturating_sub(filter_start),
+                height: 1,
+            }
+            .intersection(top),
+        ),
+        _ => None,
+    };
+    if let Some(lit) = lit {
+        let all = frame.area();
+        let buffer = frame.buffer_mut();
+        buffer.set_style(all, Style::new().add_modifier(Modifier::DIM));
+        buffer.set_style(lit, Style::new().remove_modifier(Modifier::DIM));
+    }
+    if !matches!(app.gui.mode, Mode::Board | Mode::Output) {
+        // Without the keys the board takes no click; what has them records
+        // its own things to click.
+        app.gui.targets.clear();
+        app.gui.right_targets.clear();
+        app.gui.spots.clear();
+    }
+    if app.gui.mode == Mode::Filter {
+        if let Some((x, y)) = app.gui.filter_clear_at {
+            // While the field has the keys the x is its Ctrl+U.
+            app.gui.targets.push(Target {
+                area: Rect::new(x, y, 1, 1),
+                keys: vec![KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL)],
+            });
+        }
+        button(
+            frame,
+            &mut app.gui.targets,
+            filter_keys,
+            "Enter, Esc: done",
+            vec![plain(KeyCode::Enter)],
+        );
+    }
     draw_cli(frame, app, command);
 }
 
-fn toolbar_lines(app: &App) -> Vec<Line<'static>> {
+/// The two toolbar lines, where in the first the filter field (its `/`
+/// and text) starts and ends, and what of them takes a click.
+fn toolbar_lines(app: &App) -> (Vec<Line<'static>>, usize, usize, Vec<Part>) {
+    let key = |c: char| plain(KeyCode::Char(c));
+    let mut parts = Vec::new();
     let shown = app.shown_cards().len();
     let all = app.cards.len();
     let count = if shown == all {
@@ -201,30 +407,75 @@ fn toolbar_lines(app: &App) -> Vec<Line<'static>> {
             Style::new().fg(Color::Cyan),
         ));
     }
-    first.push(Span::styled(format!("  sort: {}", app.sort.label()), dim()));
+    let sort = format!("sort: {}", app.sort.label());
+    first.push(Span::raw("  "));
+    parts.push(Part::key(0, width_of(&first), cols(&sort), key('s')));
+    first.push(Span::styled(sort, dim()));
     let filtering = app.gui.mode == Mode::Filter;
+    let mut filter_start = 0;
     if filtering || !app.filter.is_empty() {
         let style = if filtering {
             Style::new().add_modifier(Modifier::UNDERLINED)
         } else {
             Style::new()
         };
-        first.push(Span::raw("  /"));
+        first.push(Span::raw("  "));
+        filter_start = Line::from(first.clone()).width();
+        first.push(Span::raw("/"));
         first.push(Span::styled(app.filter.clone(), style));
-    } else {
-        first.push(Span::styled("   ? keys  q quit", dim()));
+        // A click on the field goes into it.
+        let width = width_of(&first).saturating_sub(filter_start);
+        parts.push(Part::key(0, filter_start, width, key('/')));
     }
-    let mut second = vec![Span::styled("mark a d b p  filter ", dim())];
-    for (key, by) in [
+    let filter_end = Line::from(first.clone()).width();
+    if !app.filter.is_empty() {
+        // A click on it clears the filter.
+        first.push(Span::styled(" x", dim()));
+    } else if !filtering {
+        first.push(Span::raw(" "));
+        for (hint, c) in [("/ filter", '/'), ("? keys", '?'), ("q quit", 'q')] {
+            first.push(Span::raw("  "));
+            parts.push(Part::key(0, width_of(&first), cols(hint), key(c)));
+            first.push(Span::styled(hint, dim()));
+        }
+    }
+    let mut second = vec![Span::styled("mark", dim())];
+    for c in ['a', 'd', 'b', 'p', 'n', 'u'] {
+        second.push(Span::raw(" "));
+        let from = width_of(&second);
+        parts.push(Part::key(1, from, 1, key(c)));
+        // A right click marks the other rows, as Alt with the key.
+        parts.push(Part {
+            button: MouseButton::Right,
+            ..Part::key(
+                1,
+                from,
+                1,
+                KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT),
+            )
+        });
+        second.push(Span::styled(c.to_string(), dim()));
+    }
+    second.push(Span::styled("  filter ", dim()));
+    for (c, by) in [
         ('A', MarkBy::All),
         ('D', MarkBy::Dirty),
         ('B', MarkBy::Behind),
         ('P', MarkBy::Ahead),
+        ('N', MarkBy::New),
+        ('U', MarkBy::Gone),
     ] {
-        second.push(filter_button(app, key, by));
+        let button = filter_button(app, c, by);
+        parts.push(Part::key(1, width_of(&second), button.width(), key(c)));
+        second.push(button);
         second.push(Span::raw(" "));
     }
-    vec![Line::from(first), Line::from(second)]
+    (
+        vec![Line::from(first), Line::from(second)],
+        filter_start,
+        filter_end,
+        parts,
+    )
 }
 
 /// A filter button: its key, name and the number of cards it shows,
@@ -295,6 +546,9 @@ pub fn tree_text(snap: &Snapshot) -> String {
     match snap.state {
         RepoState::Rebasing => text.push_str(" rebasing"),
         RepoState::Merging => text.push_str(" merging"),
+        RepoState::Reverting => text.push_str(" reverting"),
+        RepoState::CherryPicking => text.push_str(" cherry-picking"),
+        RepoState::Applying => text.push_str(" applying"),
         RepoState::Normal => {}
     }
     text
@@ -377,6 +631,17 @@ fn draw_table(frame: &mut Frame, app: &mut App, area: Rect) {
     let cards = app.shown_cards();
     let rows: Vec<Row> = cards.iter().map(|c| table_row(app, c)).collect();
     let paths: Vec<_> = cards.iter().map(|c| c.path.clone()).collect();
+    // The rows whose `no upstream` publishes the branch, or whose
+    // `upstream gone` takes the repository back to main: how wide the
+    // text is, and what its click does.
+    let sync_clicks: Vec<(PathBuf, u16, Action)> = cards
+        .iter()
+        .filter_map(|c| {
+            let snap = c.snapshot()?;
+            let width = u16::try_from(cols(&sync_text(snap))).unwrap_or(u16::MAX);
+            Some((c.path.clone(), width, sync_click(&c.path, snap)?))
+        })
+        .collect();
     let kawaii = app.is_kawaii();
     let mut names = vec!["  repository", "branch", "tag", "tree", "sync", "last"];
     let mut widths = vec![
@@ -387,10 +652,30 @@ fn draw_table(frame: &mut Frame, app: &mut App, area: Rect) {
         Constraint::Length(13),
         Constraint::Length(7),
     ];
+    // What a click on a heading sorts by; nothing sorts by the last command.
+    let mut sorts = vec![
+        Some(SortKey::Name),
+        Some(SortKey::Branch),
+        Some(SortKey::Tag),
+        Some(SortKey::DirtyFirst),
+        Some(SortKey::BehindFirst),
+        None,
+    ];
     if kawaii {
         names.insert(0, "");
         widths.insert(0, Constraint::Length(KAWAII_WIDTH));
+        sorts.insert(0, None);
     }
+    // The columns as the table lays them out.
+    let heading = Rect { height: 1, ..area }.intersection(area);
+    let columns = Layout::horizontal(widths.clone())
+        .flex(Flex::Start)
+        .spacing(1)
+        .split(heading);
+    let sync = names
+        .iter()
+        .position(|name| *name == "sync")
+        .and_then(|index| columns.get(index).copied());
     let header = Row::new(names).style(dim());
     let table = Table::new(rows, widths)
         .header(header)
@@ -403,6 +688,17 @@ fn draw_table(frame: &mut Frame, app: &mut App, area: Rect) {
         frame.render_widget(empty, area);
     } else {
         frame.render_stateful_widget(table, area, &mut state);
+        for (column, sort) in columns.iter().zip(sorts) {
+            if let Some(sort) = sort
+                && !column.is_empty()
+            {
+                app.gui.spots.push(Spot {
+                    area: *column,
+                    button: MouseButton::Left,
+                    action: Action::Sort(sort),
+                });
+            }
+        }
     }
     app.gui.offset = state.offset();
     app.gui.table = area;
@@ -415,10 +711,48 @@ fn draw_table(frame: &mut Frame, app: &mut App, area: Rect) {
         .zip(first_row..)
         .map(|(path, y)| (y, path))
         .collect();
+    // A click on a row's `no upstream` publishes, one on its `upstream
+    // gone` goes back to main, instead of marking.
+    if let Some(sync) = sync {
+        for (y, path) in &app.gui.rows_at {
+            let Some((_, text, action)) = sync_clicks.iter().find(|(row, ..)| row == path) else {
+                continue;
+            };
+            let cell = Rect {
+                x: sync.x,
+                y: *y,
+                width: (*text).min(sync.width),
+                height: 1,
+            }
+            .intersection(area);
+            if !cell.is_empty() {
+                app.gui.spots.push(Spot {
+                    area: cell,
+                    button: MouseButton::Left,
+                    action: action.clone(),
+                });
+            }
+        }
+    }
 }
 
-/// The full card of a repository, as lines.
-pub fn detail_lines(app: &App, card: &Card) -> Vec<Line<'static>> {
+/// What a click on the sync text of the row of `path` does: `no upstream`
+/// publishes the branch, `upstream gone` takes the repository back to
+/// main. `None` where the text is only text.
+fn sync_click(path: &Path, snap: &Snapshot) -> Option<Action> {
+    if can_publish(snap) {
+        Some(Action::Publish(path.to_path_buf()))
+    } else if can_go_back(snap) {
+        Some(Action::BackToMain(path.to_path_buf()))
+    } else {
+        None
+    }
+}
+
+/// The full card of a repository, as lines, and what of them takes a
+/// click.
+pub fn detail_lines(app: &App, card: &Card) -> (Vec<Line<'static>>, Vec<Part>) {
+    let mut parts = Vec::new();
     let mut first = vec![
         Span::styled(title(&card.path), Style::new().add_modifier(Modifier::BOLD)),
         Span::styled(format!("  {}", card.path.display()), dim()),
@@ -426,29 +760,40 @@ pub fn detail_lines(app: &App, card: &Card) -> Vec<Line<'static>> {
     for index in crate::domain::favorites::favorites_of(&app.config.favorites, &card.path) {
         if let Some(favorite) = app.config.favorites.get(index) {
             first.push(Span::raw(" "));
-            first.push(super::favorites::chip(
-                favorite,
-                app.active_favorite == Some(index),
+            let chip = super::favorites::chip(favorite, app.active_favorite == Some(index));
+            // As a click on it in the line of favorites.
+            parts.push(Part::act(
+                0,
+                width_of(&first),
+                chip.width(),
+                MouseButton::Left,
+                Action::ToggleFavorite(index),
             ));
+            first.push(chip);
         }
     }
     // The card buttons with their keys.
-    for (key, button) in (1..=9).zip(&app.config.buttons) {
-        first.push(Span::styled(
-            format!("  {key}"),
-            Style::new().fg(Color::Cyan),
+    for (key, button) in ('1'..='9').zip(&app.config.buttons) {
+        first.push(Span::raw("  "));
+        let label = format!(" {}", button.label);
+        parts.push(Part::key(
+            0,
+            width_of(&first),
+            cols(&label).saturating_add(1),
+            plain(KeyCode::Char(key)),
         ));
-        first.push(Span::raw(format!(" {}", button.label)));
+        first.push(Span::styled(key.to_string(), Style::new().fg(Color::Cyan)));
+        first.push(Span::raw(label));
     }
     let mut lines = vec![Line::from(first)];
     let snap = match &card.probe {
         None => {
             lines.push(Line::styled("loading", dim()));
-            return lines;
+            return (lines, parts);
         }
         Some(Err(e)) => {
             lines.push(Line::styled(e.to_string(), bad()));
-            return lines;
+            return (lines, parts);
         }
         Some(Ok(snap)) => snap,
     };
@@ -472,31 +817,73 @@ pub fn detail_lines(app: &App, card: &Card) -> Vec<Line<'static>> {
     let mut status = vec![
         label("status"),
         Span::raw(tree_text(snap)),
-        Span::raw(format!("   {}", sync_text(snap))),
+        Span::raw("   "),
     ];
+    if let Some(action) = sync_click(&card.path, snap) {
+        // As on the row: a click on `no upstream` publishes the branch,
+        // one on `upstream gone` goes back to main.
+        parts.push(Part::act(
+            u16::try_from(lines.len()).unwrap_or(u16::MAX),
+            width_of(&status),
+            cols(&sync_text(snap)),
+            MouseButton::Left,
+            action,
+        ));
+    }
+    status.push(Span::raw(sync_text(snap)));
     let (last, style) = last_text(card, app.is_busy(&card.path));
     if !last.is_empty() {
         status.push(Span::styled(format!("   last command: {last}"), style));
     }
     lines.push(Line::from(status));
+    // What the row's menu does with the remote and the chips: a click
+    // copies the URL or the link, a right click lists the remotes to track.
+    let line = u16::try_from(lines.len()).unwrap_or(u16::MAX);
     let mut remote = vec![label("remote")];
+    let from = width_of(&remote);
     match snap.remote() {
-        Some(r) => remote.push(Span::raw(short_url(&r.url))),
+        Some(r) => {
+            let url = short_url(&r.url);
+            parts.push(Part::act(
+                line,
+                from,
+                cols(&url),
+                MouseButton::Left,
+                Action::Copy(r.url.clone()),
+            ));
+            remote.push(Span::raw(url));
+        }
         None if snap.remotes.is_empty() => remote.push(Span::styled("no remote", dim())),
         None => remote.push(Span::styled("no remote for this branch", dim())),
     }
     if let Some(push) = snap.push_remote() {
         remote.push(Span::styled(format!("  push: {}", push.name), warn()));
     }
+    parts.push(Part::act(
+        line,
+        from,
+        width_of(&remote).saturating_sub(from),
+        MouseButton::Right,
+        Action::Remotes(card.path.clone()),
+    ));
     for chip in &card.chips {
         remote.push(Span::raw("  "));
+        if let Some(url) = &chip.url {
+            parts.push(Part::act(
+                line,
+                width_of(&remote),
+                cols(&chip.text),
+                MouseButton::Left,
+                Action::Copy(url.clone()),
+            ));
+        }
         remote.push(Span::styled(chip.text.clone(), light_style(chip.light)));
     }
     lines.push(Line::from(remote));
     if let Some(error) = &card.fetch_error {
         lines.push(Line::styled(error.card_text(), bad()));
     }
-    lines
+    (lines, parts)
 }
 
 /// The color of a PR or CI chip's light.
@@ -510,14 +897,16 @@ fn light_style(light: crate::domain::services::Light) -> Style {
     }
 }
 
-fn draw_detail(frame: &mut Frame, app: &App, area: Rect) {
+fn draw_detail(frame: &mut Frame, app: &mut App, area: Rect) {
     let block = Block::new().borders(Borders::TOP).border_style(dim());
     let selected = selected_index(app).and_then(|i| app.shown_cards().into_iter().nth(i));
-    let lines = match selected {
+    let (lines, parts) = match selected {
         Some(card) => detail_lines(app, card),
-        None => Vec::new(),
+        None => (Vec::new(), Vec::new()),
     };
+    let inner = block.inner(area);
     frame.render_widget(Paragraph::new(lines).block(block), area);
+    record(&mut app.gui, inner, parts);
 }
 
 fn status_line(app: &App) -> Line<'static> {
@@ -527,7 +916,7 @@ fn status_line(app: &App) -> Line<'static> {
     }
 }
 
-fn draw_help(frame: &mut Frame, scroll: &mut usize) {
+fn draw_help(frame: &mut Frame, scroll: &mut usize, targets: &mut Vec<Target>) {
     let width = 64.min(frame.area().width);
     let height = u16::try_from(HELP.len())
         .unwrap_or(u16::MAX)
@@ -557,9 +946,17 @@ fn draw_help(frame: &mut Frame, scroll: &mut usize) {
         " keys "
     };
     let shown: Vec<Line> = lines.into_iter().skip(*scroll).collect();
-    let block = Block::bordered().title(title);
+    let block = Block::bordered()
+        .title(title)
+        .title_bottom(" a click or any other key closes ");
     frame.render_widget(Clear, area);
     frame.render_widget(Paragraph::new(shown).block(block), area);
+    // All of it takes the click, as any key closes it.
+    targets.clear();
+    targets.push(Target {
+        area,
+        keys: vec![plain(KeyCode::Esc)],
+    });
 }
 
 /// Draw an open menu in the middle of the screen; returns the screen line
@@ -667,9 +1064,28 @@ fn draw_cli(frame: &mut Frame, app: &mut App, area: Rect) {
             spans.push(Span::styled(rest, dim()));
         }
     }
-    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+    let line = Line::from(spans);
+    let used = u16::try_from(line.width()).unwrap_or(u16::MAX);
+    frame.render_widget(Paragraph::new(line), area);
     if !focused {
         return;
+    }
+    // The keys to click, at the right end while the line leaves room.
+    let (enter, esc) = if app.gui.cli.popup.is_some() {
+        ("Enter: take", "Esc: close")
+    } else {
+        ("Enter: run", "Esc: board")
+    };
+    let wide = u16::try_from(enter.len() + esc.len() + 2).unwrap_or(u16::MAX);
+    if used.saturating_add(2).saturating_add(wide) <= area.width {
+        let room = Rect {
+            x: area.right().saturating_sub(wide),
+            width: wide,
+            ..area
+        };
+        let targets = &mut app.gui.targets;
+        let room = button(frame, targets, room, enter, vec![plain(KeyCode::Enter)]);
+        button(frame, targets, room, esc, vec![plain(KeyCode::Esc)]);
     }
     let start = u16::try_from(label.chars().count() + 1).unwrap_or(u16::MAX);
     let x = area
@@ -727,11 +1143,31 @@ fn draw_cli(frame: &mut Frame, app: &mut App, area: Rect) {
         Paragraph::new(lines).block(Block::bordered().title(title)),
         popup_area,
     );
+    // A click on a row is the keys that go to it, and Enter.
+    let shown = rows.len().saturating_sub(skip).min(listed);
+    for (at, y) in (skip..skip.saturating_add(shown)).zip(popup_area.y.saturating_add(1)..) {
+        let (step, steps) = if at < selected {
+            (KeyCode::Up, selected - at)
+        } else {
+            (KeyCode::Down, at - selected)
+        };
+        let mut keys = vec![plain(step); steps];
+        keys.push(plain(KeyCode::Enter));
+        app.gui.targets.push(Target {
+            area: Rect {
+                x: popup_area.x.saturating_add(1),
+                y,
+                width: popup_area.width.saturating_sub(2),
+                height: 1,
+            },
+            keys,
+        });
+    }
 }
 
 /// The question before a shell line, or a destructive command in more than
 /// one repository, runs.
-fn draw_confirm(frame: &mut Frame, app: &App) {
+fn draw_confirm(frame: &mut Frame, app: &mut App) {
     let Some(pending) = &app.confirm else {
         return;
     };
@@ -746,7 +1182,10 @@ fn draw_confirm(frame: &mut Frame, app: &App) {
                 repositories(names.len())
             ),
         ),
-        (None, Job::Git(_) | Job::Steps(_) | Job::Apply { .. }) => (
+        (
+            None,
+            Job::Git(_) | Job::Steps(_) | Job::Apply { .. } | Job::Meld { .. } | Job::BackToMain(_),
+        ) => (
             " Destructive command ".to_owned(),
             format!(
                 "Run `{}` in {}? This can discard work.",
@@ -763,33 +1202,59 @@ fn draw_confirm(frame: &mut Frame, app: &App) {
         width,
         height: 8.min(screen.height),
     };
-    let lines = vec![
-        Line::raw(question),
-        Line::styled(names.join(", "), dim()),
-        Line::default(),
-        Line::from(vec![
-            Span::styled("Enter", Style::new().add_modifier(Modifier::BOLD)),
-            Span::raw(" runs, "),
-            Span::styled("Esc", Style::new().add_modifier(Modifier::BOLD)),
-            Span::raw(" cancels"),
-        ]),
-    ];
+    let lines = vec![Line::raw(question), Line::styled(names.join(", "), dim())];
+    let block = Block::bordered().title(heading);
+    let inner = block.inner(area);
     frame.render_widget(Clear, area);
+    frame.render_widget(block, area);
+    // The keys to click stay on the last line, however the text wraps.
+    let [text, keys] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(inner);
     frame.render_widget(
-        Paragraph::new(lines)
-            .wrap(ratatui::widgets::Wrap { trim: true })
-            .block(Block::bordered().title(heading)),
-        area,
+        Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: true }),
+        text,
+    );
+    app.gui.targets.clear();
+    let targets = &mut app.gui.targets;
+    let keys = button(
+        frame,
+        targets,
+        keys,
+        "Enter runs",
+        vec![plain(KeyCode::Enter)],
+    );
+    button(
+        frame,
+        targets,
+        keys,
+        "Esc cancels",
+        vec![plain(KeyCode::Esc)],
     );
 }
 
 fn draw_output(frame: &mut Frame, app: &mut App, area: Rect) {
     let focused = app.gui.mode == Mode::Output;
-    let hint = if focused {
-        " output  Tab: board  e/E: pager  C: clear "
+    // The title names the panel's keys; a click on one is that key.
+    let keys: &[(&str, KeyCode)] = if focused {
+        &[
+            ("Tab: board", KeyCode::Tab),
+            ("e/E: pager", KeyCode::Char('e')),
+            ("C: clear", KeyCode::Char('C')),
+        ]
     } else {
-        " output  Tab: focus  o: hide "
+        &[
+            ("Tab: focus", KeyCode::Tab),
+            ("o: hide", KeyCode::Char('o')),
+        ]
     };
+    let mut hint = " output".to_owned();
+    let mut parts = Vec::new();
+    for &(label, key) in keys {
+        hint.push_str("  ");
+        parts.push(Part::key(0, cols(&hint), cols(label), plain(key)));
+        hint.push_str(label);
+    }
+    hint.push(' ');
+    record(&mut app.gui, area, parts);
     let border = if focused {
         Style::new().fg(Color::Cyan)
     } else {
@@ -831,7 +1296,7 @@ fn draw_output(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 /// A question that wants a line of text, in the middle of the screen.
-pub fn draw_prompt(frame: &mut Frame, title: &str, input: &Input) {
+pub fn draw_prompt(frame: &mut Frame, targets: &mut Vec<Target>, title: &str, input: &Input) {
     let screen = frame.area();
     let width = 60.min(screen.width);
     let area = Rect {
@@ -844,15 +1309,28 @@ pub fn draw_prompt(frame: &mut Frame, title: &str, input: &Input) {
     let block = Block::bordered().title(format!(" {title} "));
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let lines = vec![
-        Line::raw(input.text.clone()),
-        Line::styled("Enter: done  Esc: cancel", dim()),
-    ];
-    frame.render_widget(Paragraph::new(lines), inner);
+    let [text, keys] =
+        Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(inner);
+    frame.render_widget(Paragraph::new(input.text.clone()), text);
+    targets.clear();
+    let keys = button(
+        frame,
+        targets,
+        keys,
+        "Enter: done",
+        vec![plain(KeyCode::Enter)],
+    );
+    button(
+        frame,
+        targets,
+        keys,
+        "Esc: cancel",
+        vec![plain(KeyCode::Esc)],
+    );
     frame.set_cursor_position((inner.x.saturating_add(input.cursor_column()), inner.y));
 }
 
-fn draw_favorite_form(frame: &mut Frame, app: &App, form: &super::favorites::Form) {
+fn draw_favorite_form(frame: &mut Frame, app: &mut App, form: &super::favorites::Form) {
     let screen = frame.area();
     let width = 66.min(screen.width);
     let area = Rect {
@@ -873,6 +1351,39 @@ fn draw_favorite_form(frame: &mut Frame, app: &App, form: &super::favorites::For
         Paragraph::new(super::favorites::form_lines(app, form)),
         inner,
     );
+    let arrows = super::favorites::arrow_targets(app, form, inner);
+    app.gui.targets.clear();
+    app.gui.targets.extend(arrows);
+    // The keys to click, under the fields and the preview.
+    let keys = Rect {
+        y: inner.y.saturating_add(4),
+        height: 1,
+        ..inner
+    }
+    .intersection(inner);
+    let targets = &mut app.gui.targets;
+    let keys = button(
+        frame,
+        targets,
+        keys,
+        "Tab: next field",
+        vec![plain(KeyCode::Tab)],
+    );
+    let keys = button(
+        frame,
+        targets,
+        keys,
+        "Enter: save",
+        vec![plain(KeyCode::Enter)],
+    );
+    let keys = button(
+        frame,
+        targets,
+        keys,
+        "Esc: cancel",
+        vec![plain(KeyCode::Esc)],
+    );
+    frame.render_widget(Span::styled("\u{2190}/\u{2192}: change", dim()), keys);
     if form.field == super::favorites::Field::Name {
         let x = inner
             .x

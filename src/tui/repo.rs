@@ -4,15 +4,20 @@
 use super::App;
 use super::actions::Action;
 use super::actions::copy;
+use super::board::{Part, cols, record, width_of};
 use super::commits::PaneRow;
 use super::state::Mode;
-use super::widgets::{Item, Menu};
-use crate::app::{RepoView, TextOf};
+use super::widgets::{Item, Menu, plain};
+use crate::app::{MeldAsk, RepoView, RunAsk, TextOf};
 use crate::domain::details::{ChangeKind, DiffTarget, LineKind, RepoTab, file_lines, file_rows};
 use crate::domain::naming::title;
+use crate::domain::rewrite::{MeldKeep, ResetMode, RewriteAct};
 use crate::domain::staging::{FileAct, FileState, StashAct};
+use crate::domain::status::RepoState;
+use crate::domain::stopped::{Side, StopAct, stop_acts, stopped_text};
+use crate::domain::sync::Push;
 use ratatui::Frame;
-use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, MouseButton};
 use ratatui::layout::{Constraint, Layout};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -105,8 +110,10 @@ fn row_path(row: &ViewRow) -> Option<String> {
 }
 
 /// The menu of a Files tab row: stage, unstage and the two discards, or
-/// the discards alone.
-fn file_menu(path: &str, discard_only: bool, editable: bool) -> Menu {
+/// the discards alone. A file in conflict has `sides`: what the repository
+/// is in the middle of, which names the two versions it can be solved
+/// with; they come first.
+fn file_menu(path: &str, discard_only: bool, editable: bool, sides: Option<RepoState>) -> Menu {
     let acts: &[FileAct] = if discard_only {
         &[FileAct::DiscardAll, FileAct::DiscardUnstaged]
     } else {
@@ -135,7 +142,62 @@ fn file_menu(path: &str, discard_only: bool, editable: bool) -> Menu {
             items.insert(0, edit);
         }
     }
+    if let Some(state) = sides {
+        let at = usize::from(items.first().is_some_and(|i| i.label.starts_with("Edit")));
+        for side in [Side::Theirs, Side::Ours] {
+            let take = Item::new(side.label(state), Action::Take(side, path.to_owned()));
+            items.insert(at, take);
+        }
+    }
     Menu::new(path.to_owned(), items)
+}
+
+/// What the repository is in the middle of, when the Files tab row at
+/// `path` is a file in conflict.
+fn sides_of(app: &App, path: &str) -> Option<RepoState> {
+    app.conflicted(path).then(|| app.view_state())
+}
+
+/// The key that does `act` to a stopped operation, and how the head line
+/// names it.
+fn stop_key(act: StopAct) -> (char, &'static str) {
+    match act {
+        StopAct::Continue => ('C', "C continue"),
+        StopAct::Skip => ('S', "S skip"),
+        StopAct::Abort => ('X', "X abort"),
+    }
+}
+
+/// The card buttons, for the repository of the open view: the first nine
+/// with the digit that runs them while the menu is open.
+fn buttons_menu(app: &App) -> Menu {
+    let repo = app.repo_view.as_ref().map(|view| view.repo.clone());
+    let card = app
+        .cards
+        .iter()
+        .find(|card| Some(&card.path) == repo.as_ref());
+    // As on the board: no button on a repository that could not be read.
+    let items = if card.is_none_or(|card| card.snapshot().is_none()) {
+        vec![Item::disabled("the repository is not read yet")]
+    } else if app.config.buttons.is_empty() {
+        vec![Item::disabled("no card buttons: add them in the settings")]
+    } else {
+        app.config
+            .buttons
+            .iter()
+            .enumerate()
+            .map(|(i, button)| {
+                let label = if i < 9 {
+                    format!("{} {}", i + 1, button.label)
+                } else {
+                    button.label.clone()
+                };
+                Item::new(label, Action::Button(i))
+            })
+            .collect()
+    };
+    let name = repo.as_deref().map(title).unwrap_or_default();
+    Menu::new(format!("run in {name}"), items)
 }
 
 /// The name git gives the stash of a Stash tab row (`stash@{0}`).
@@ -184,6 +246,240 @@ fn check_out_row(app: &mut App, hash: &str) {
         }
         _ => app.gui.mode = Mode::Menu(checkout_menu(app, hash)),
     }
+}
+
+/// "Apply to repositories…" for this commit, as in the window's menus.
+fn apply_item(hash: &str) -> Item {
+    Item::new(
+        "Apply to repositories\u{2026}",
+        Action::Apply(hash.to_owned()),
+    )
+}
+
+/// The commit of a Commits or Reflog tab row.
+fn listed_commit(app: &App, row: &ViewRow) -> Option<String> {
+    let Pick::Select(DiffTarget::Commit(hash)) = &row.pick else {
+        return None;
+    };
+    app.repo_view
+        .as_ref()
+        .filter(|v| matches!(v.tab, RepoTab::Commits | RepoTab::Reflog))
+        .map(|_| hash.clone())
+}
+
+/// The commit of a Commits, Graph or Reflog row, when the branch can be
+/// reset to it. A stash is a commit too, and no place for a branch.
+fn reset_commit(app: &App, row: &ViewRow) -> Option<String> {
+    let Pick::Select(DiffTarget::Commit(hash)) = &row.pick else {
+        return None;
+    };
+    let tab = app.repo_view.as_ref()?.tab;
+    let listed = matches!(tab, RepoTab::Commits | RepoTab::Graph | RepoTab::Reflog);
+    (listed && app.can_reset()).then(|| hash.clone())
+}
+
+/// "Reset to here…" in the menu of a commit: what `R` does.
+fn reset_item() -> Item {
+    Item::new("Reset to here\u{2026}", Action::Key(KeyCode::Char('R')))
+}
+
+/// The three ways to reset the branch to this commit.
+fn reset_menu(hash: &str) -> Menu {
+    let short: String = hash.chars().take(10).collect();
+    let items = ResetMode::ALL
+        .into_iter()
+        .map(|mode| Item::new(mode.label(), Action::Reset(mode, hash.to_owned())))
+        .collect();
+    Menu::new(format!("reset to {short}"), items)
+}
+
+/// The commit of a Commits row, when it can be reverted.
+fn revert_commit(app: &App, row: &ViewRow) -> Option<String> {
+    let Pick::Select(DiffTarget::Commit(hash)) = &row.pick else {
+        return None;
+    };
+    app.can_revert(hash).then(|| hash.clone())
+}
+
+/// The commit of a Commits row, when it can be reworded, dropped or
+/// amended with what is staged.
+fn rewrite_commit(app: &App, row: &ViewRow, act: RewriteAct) -> Option<String> {
+    let Pick::Select(DiffTarget::Commit(hash)) = &row.pick else {
+        return None;
+    };
+    app.can_rewrite_commit(act, hash).then(|| hash.clone())
+}
+
+/// The commit of a Commits row, when it can be melded into its parent.
+fn meld_commit(app: &App, row: &ViewRow) -> Option<String> {
+    let Pick::Select(DiffTarget::Commit(hash)) = &row.pick else {
+        return None;
+    };
+    app.can_meld(hash).then(|| hash.clone())
+}
+
+/// The question which message a meld keeps, as a menu: the warning when
+/// there is one, greyed, then the three entries.
+pub fn meld_menu(ask: &MeldAsk) -> Menu {
+    let mut items: Vec<Item> = ask.warning.iter().map(Item::disabled).collect();
+    let offset = items.len();
+    items.extend(
+        ask.labels()
+            .into_iter()
+            .map(|label| Item::new(label, Action::Nothing)),
+    );
+    let mut menu = Menu::new(ask.title(), items);
+    menu.selected = offset + ask.selected;
+    menu
+}
+
+/// A key in the question of a meld: up and down, Enter picks, Esc closes.
+pub fn meld_key(app: &mut App, key: KeyEvent) {
+    let Some(ask) = &mut app.meld else {
+        return;
+    };
+    let last = MeldKeep::ALL.len().saturating_sub(1);
+    match key.code {
+        KeyCode::Char('j') | KeyCode::Down => ask.selected = (ask.selected + 1).min(last),
+        KeyCode::Char('k') | KeyCode::Up => ask.selected = ask.selected.saturating_sub(1),
+        KeyCode::Enter => {
+            if let Some(keep) = MeldKeep::ALL.get(ask.selected).copied() {
+                app.meld_with(keep);
+            }
+        }
+        KeyCode::Esc => app.cancel_meld(),
+        _ => {}
+    }
+}
+
+/// A click while the question of a meld is open: on an entry it picks it,
+/// beside the menu it closes it.
+pub fn meld_click(app: &mut App, row: u16) {
+    let Some(ask) = &app.meld else {
+        return;
+    };
+    let offset = usize::from(ask.warning.is_some());
+    let hit = app.gui.menu_rows.iter().find(|(y, _)| *y == row);
+    match hit {
+        Some(&(_, index)) => {
+            let keep = index.checked_sub(offset).and_then(|i| MeldKeep::ALL.get(i));
+            if let Some(keep) = keep.copied() {
+                app.meld_with(keep);
+            }
+        }
+        None => app.cancel_meld(),
+    }
+}
+
+/// The question how to pull, or where to publish, as a menu: its entries
+/// and Cancel.
+pub fn run_ask_menu(ask: &RunAsk) -> Menu {
+    let mut items: Vec<Item> = ask
+        .choices
+        .iter()
+        .map(|(label, _)| Item::new(label.clone(), Action::Nothing))
+        .collect();
+    items.push(Item::new("Cancel", Action::Nothing));
+    let mut menu = Menu::new(ask.title.clone(), items);
+    menu.selected = ask.selected;
+    menu
+}
+
+/// A key in that question: up and down, Enter picks, Esc closes.
+pub fn run_ask_key(app: &mut App, key: KeyEvent) {
+    let Some(ask) = &mut app.run_ask else {
+        return;
+    };
+    // Cancel is the entry after the last.
+    let last = ask.choices.len();
+    match key.code {
+        KeyCode::Char('j') | KeyCode::Down => ask.selected = (ask.selected + 1).min(last),
+        KeyCode::Char('k') | KeyCode::Up => ask.selected = ask.selected.saturating_sub(1),
+        KeyCode::Enter => {
+            let selected = ask.selected;
+            app.answer_run_ask(selected);
+        }
+        KeyCode::Esc => app.cancel_run_ask(),
+        _ => {}
+    }
+}
+
+/// A click while that question is open: on an entry it picks it, beside
+/// the menu it closes it.
+pub fn run_ask_click(app: &mut App, row: u16) {
+    let hit = app.gui.menu_rows.iter().find(|(y, _)| *y == row);
+    match hit {
+        Some(&(_, index)) => app.answer_run_ask(index),
+        None => app.cancel_run_ask(),
+    }
+}
+
+/// What the menu of a commit offers besides what every commit has.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Offered {
+    amend: bool,
+    revert: bool,
+    reword: bool,
+    drop: bool,
+    meld: bool,
+    amend_staged: bool,
+    reset: bool,
+}
+
+/// The menu of a Commits or Reflog row: what `a`, `c` and `p` do there,
+/// and of what is offered what `A`, `V`, `W`, `D`, `F`, `M` and `R` do.
+fn commit_menu(hash: &str, offered: Offered) -> Menu {
+    let Offered {
+        amend,
+        revert,
+        reword,
+        drop,
+        meld,
+        amend_staged,
+        reset,
+    } = offered;
+    let short: String = hash.chars().take(10).collect();
+    let mut items = vec![
+        apply_item(hash),
+        Item::new("Copy\u{2026}", Action::Key(KeyCode::Char('c'))),
+        Item::new("Go to parent\u{2026}", Action::Key(KeyCode::Char('p'))),
+    ];
+    if amend {
+        items.push(Item::new("Amend\u{2026}", Action::Key(KeyCode::Char('A'))));
+    }
+    if revert {
+        items.push(Item::new("Revert", Action::Key(KeyCode::Char('V'))));
+    }
+    if reword {
+        items.push(Item::new("Reword\u{2026}", Action::Key(KeyCode::Char('W'))));
+    }
+    if drop {
+        items.push(Item::new("Drop\u{2026}", Action::Key(KeyCode::Char('D'))));
+    }
+    if meld {
+        items.push(Item::new(
+            "Fixup into parent\u{2026}",
+            Action::Key(KeyCode::Char('F')),
+        ));
+    }
+    if amend_staged {
+        items.push(Item::new(
+            "Amend with staged",
+            Action::Key(KeyCode::Char('M')),
+        ));
+    }
+    if reset {
+        items.push(reset_item());
+    }
+    Menu::new(short, items)
+}
+
+/// The row is the newest commit of the Commits tab and can be amended.
+fn amendable_row(app: &App, row: &ViewRow) -> bool {
+    let Pick::Select(DiffTarget::Commit(hash)) = &row.pick else {
+        return false;
+    };
+    app.amendable() == Some(hash.as_str())
 }
 
 /// The menu of a stash: apply, pop, drop.
@@ -377,6 +673,14 @@ fn pane_lines(view: &RepoView) -> Vec<PaneRow> {
     lines.into_iter().map(PaneRow::text).collect()
 }
 
+/// Give the right pane the keys and pick this row of it, as Tab, moving
+/// there and Enter do.
+pub fn pick_pane_row(app: &mut App, index: usize) {
+    app.gui.pane_focus = true;
+    app.gui.pane_cursor = index;
+    pane_key(app, plain(KeyCode::Enter));
+}
+
 /// A key while the right pane has the keys: move, and fold a commit's
 /// file.
 fn pane_key(app: &mut App, key: KeyEvent) {
@@ -445,6 +749,10 @@ fn list_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('[') | KeyCode::Backspace => app.repo_view_back(),
         KeyCode::Char(']') => app.repo_view_forward(),
         KeyCode::Char('r') => app.refresh_repo_view_and_chips(),
+        KeyCode::Char('f') => app.fetch_in_view(),
+        KeyCode::Char('u') => app.pull_in_view(),
+        KeyCode::Char('U') => app.push_in_view(),
+        KeyCode::Char('m') => app.gui.mode = Mode::Menu(buttons_menu(app)),
         KeyCode::Char('`') => app.toggle_file_tree(),
         KeyCode::Char('?') => app.gui.help = true,
         KeyCode::Tab => {
@@ -477,6 +785,58 @@ fn list_key(app: &mut App, key: KeyEvent) {
                 app.gui.mode = Mode::Menu(super::commits::parents_menu(&commit));
             }
         }
+        KeyCode::Char('A') => {
+            if all.get(at).is_some_and(|row| amendable_row(app, row)) {
+                app.gui.commit_cursor = usize::MAX;
+                app.start_amend();
+            }
+        }
+        KeyCode::Char('R') => {
+            if let Some(hash) = all.get(at).and_then(|row| reset_commit(app, row)) {
+                app.gui.mode = Mode::Menu(reset_menu(&hash));
+            }
+        }
+        KeyCode::Char('V') => {
+            if let Some(hash) = all.get(at).and_then(|row| revert_commit(app, row)) {
+                app.revert(&hash);
+            }
+        }
+        KeyCode::Char('W') => {
+            let row = all.get(at);
+            if let Some(hash) = row.and_then(|row| rewrite_commit(app, row, RewriteAct::Reword)) {
+                app.gui.commit_cursor = usize::MAX;
+                app.start_rewrite(RewriteAct::Reword, &hash);
+            }
+        }
+        KeyCode::Char('D') => {
+            let row = all.get(at);
+            if let Some(hash) = row.and_then(|row| rewrite_commit(app, row, RewriteAct::Drop)) {
+                app.start_rewrite(RewriteAct::Drop, &hash);
+            }
+        }
+        KeyCode::Char('F') => {
+            if let Some(hash) = all.get(at).and_then(|row| meld_commit(app, row)) {
+                // The commit box of "Both, edit…" starts at its end.
+                app.gui.commit_cursor = usize::MAX;
+                app.start_meld(&hash);
+            }
+        }
+        KeyCode::Char('M') => {
+            let row = all.get(at);
+            if let Some(hash) =
+                row.and_then(|row| rewrite_commit(app, row, RewriteAct::AmendStaged))
+            {
+                app.start_rewrite(RewriteAct::AmendStaged, &hash);
+            } else if row.is_some_and(|row| rewrite_commit(app, row, RewriteAct::Reword).is_some())
+            {
+                // Only what is staged keeps the commit from being amended.
+                app.toast("Nothing is staged");
+            }
+        }
+        // Nothing happens while no operation is stopped.
+        KeyCode::Char('C') => app.stop_act(StopAct::Continue),
+        KeyCode::Char('S') => app.stop_act(StopAct::Skip),
+        KeyCode::Char('X') => app.stop_act(StopAct::Abort),
         KeyCode::Char('j') | KeyCode::Down => {
             set_cursor(app, at.saturating_add(1).min(last));
             read_on(app, last);
@@ -516,7 +876,8 @@ fn list_key(app: &mut App, key: KeyEvent) {
         }
         KeyCode::Char('d') if files_tab(app) => {
             if let Some(path) = all.get(at).and_then(row_path) {
-                app.gui.mode = Mode::Menu(file_menu(&path, true, false));
+                let sides = sides_of(app, &path);
+                app.gui.mode = Mode::Menu(file_menu(&path, true, false, sides));
             }
         }
         KeyCode::Enter | KeyCode::Char(' ') => {
@@ -551,38 +912,126 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Constraint::Length(1),
     ])
     .areas(frame.area());
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled(title(&view.repo), Style::new().add_modifier(Modifier::BOLD)),
-            Span::styled(format!("  {}", view.repo.display()), dim()),
-            Span::styled(
-                app.view_detached()
-                    .map(|d| format!("  {d}"))
-                    .unwrap_or_default(),
-                Style::new().fg(Color::Yellow),
-            ),
-            Span::styled("   Tab pane  r refresh  y copy all  Esc close", dim()),
-        ])),
-        head,
-    );
+    // Under a menu or a box the view takes no click.
+    let live = app.gui.mode == Mode::Board
+        && app.confirm.is_none()
+        && app.meld.is_none()
+        && app.run_ask.is_none()
+        && app.commit_dialog.is_none()
+        && !app.gui.help;
+    let focused = app.gui.pane_focus;
+    let mut head_spans = vec![
+        Span::styled(title(&view.repo), Style::new().add_modifier(Modifier::BOLD)),
+        Span::styled(
+            app.view_detached()
+                .map(|d| format!("  {d}"))
+                .unwrap_or_default(),
+            Style::new().fg(Color::Yellow),
+        ),
+        Span::raw(" "),
+    ];
+    let path = Span::styled(format!("  {}", view.repo.display()), dim());
+    // A stopped operation comes first: the head line has no room to spare.
+    let state = app.view_state();
+    if let Some(stopped) = stopped_text(state) {
+        head_spans.push(Span::styled(
+            format!(" {stopped}"),
+            Style::new().fg(Color::Yellow),
+        ));
+    }
+    let mut hints: Vec<(&str, KeyCode)> = stop_acts(state)
+        .iter()
+        .map(|act| {
+            let (key, label) = stop_key(*act);
+            (label, KeyCode::Char(key))
+        })
+        .collect();
+    // What each key does now: with the keys in the pane Tab and Esc give
+    // them back.
+    // Keys added to this line go between refresh and the card buttons.
+    hints.extend([
+        ("r refresh", KeyCode::Char('r')),
+        ("f fetch", KeyCode::Char('f')),
+    ]);
+    // A stopped operation is ended first: no pull and no push meanwhile.
+    if state == RepoState::Normal {
+        let push = match app.view_push() {
+            Push::Force { .. } => "U force push",
+            _ => "U push",
+        };
+        hints.extend([("u pull", KeyCode::Char('u')), (push, KeyCode::Char('U'))]);
+    }
+    hints.extend([
+        ("m buttons", KeyCode::Char('m')),
+        (
+            if view.tree { "` flat" } else { "` tree" },
+            KeyCode::Char('`'),
+        ),
+    ]);
+    if view.tab == RepoTab::Files {
+        hints.push(("c commit", KeyCode::Char('c')));
+    }
+    hints.extend([
+        (if focused { "Esc list" } else { "Esc close" }, KeyCode::Esc),
+        (if focused { "Tab list" } else { "Tab pane" }, KeyCode::Tab),
+        ("y copy", KeyCode::Char('y')),
+    ]);
+    // The keys come before the path: it is left out when both do not fit.
+    let keys: usize = hints.iter().map(|(label, _)| cols(label) + 2).sum();
+    if width_of(&head_spans) + path.width() + keys <= usize::from(head.width) {
+        head_spans.insert(1, path);
+    }
+    let mut head_parts = Vec::new();
+    for (label, code) in hints {
+        head_spans.push(Span::raw("  "));
+        head_parts.push(Part::key(
+            0,
+            width_of(&head_spans),
+            cols(label),
+            plain(code),
+        ));
+        head_spans.push(Span::styled(label, dim()));
+    }
+    frame.render_widget(Paragraph::new(Line::from(head_spans)), head);
     let mut tab_spans = Vec::new();
+    let mut tab_parts = Vec::new();
     let nav = |enabled: bool, text: &str| {
         Span::styled(text.to_owned(), if enabled { Style::new() } else { dim() })
     };
+    tab_parts.push(Part::key(0, 0, cols("[ back"), plain(KeyCode::Char('['))));
     tab_spans.push(nav(view.trail.can_back(), "[ back"));
     tab_spans.push(Span::raw("  "));
+    tab_parts.push(Part::key(
+        0,
+        width_of(&tab_spans),
+        cols("] forward"),
+        plain(KeyCode::Char(']')),
+    ));
     tab_spans.push(nav(view.trail.can_forward(), "] forward"));
     tab_spans.push(Span::raw("   "));
-    for (key, tab) in (1..).zip(RepoTab::ALL) {
+    for (key, tab) in (1u32..).zip(RepoTab::ALL) {
         let style = if tab == view.tab {
             Style::new().add_modifier(Modifier::REVERSED)
         } else {
             Style::new()
         };
-        tab_spans.push(Span::styled(format!(" {key} {} ", tab.label()), style));
+        let label = format!(" {key} {} ", tab.label());
+        if let Some(digit) = char::from_digit(key, 10) {
+            tab_parts.push(Part::key(
+                0,
+                width_of(&tab_spans),
+                cols(&label),
+                plain(KeyCode::Char(digit)),
+            ));
+        }
+        tab_spans.push(Span::styled(label, style));
         tab_spans.push(Span::raw(" "));
     }
     frame.render_widget(Paragraph::new(Line::from(tab_spans)), tabs);
+    if live {
+        record(&mut app.gui, head, head_parts);
+        record(&mut app.gui, tabs, tab_parts);
+    }
     // The graph needs room for lanes, names and titles.
     let share = if view.tab == RepoTab::Graph { 60 } else { 40 };
     let [list_area, pane_area] = Layout::horizontal([
@@ -628,7 +1077,6 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     app.gui.list_top = top;
     let pane = pane_rows(&view);
     let room = usize::from(pane_area.height.saturating_sub(1));
-    let focused = app.gui.pane_focus;
     let cursor_at = app.gui.pane_cursor.min(pane.len().saturating_sub(1));
     // With the keys the pane follows its cursor.
     if focused {
@@ -640,6 +1088,29 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
     let scroll = app.gui.pane_scroll.min(pane.len().saturating_sub(room));
     app.gui.pane_scroll = scroll;
+    // What a click in the pane does: a file's or folder's row folds, a
+    // value copies, a parent is gone to.
+    let mut pane_parts = Vec::new();
+    for (line, (i, row)) in (0u16..).zip(pane.iter().enumerate().skip(scroll).take(room)) {
+        if row.file.is_some() || row.folder.is_some() {
+            pane_parts.push(Part::act(
+                line,
+                0,
+                usize::from(pane_area.width),
+                MouseButton::Left,
+                Action::PaneRow(i),
+            ));
+        }
+        for (from, width, action) in &row.clicks {
+            pane_parts.push(Part::act(
+                line,
+                *from,
+                *width,
+                MouseButton::Left,
+                action.clone(),
+            ));
+        }
+    }
     let shown: Vec<Line> = pane
         .into_iter()
         .enumerate()
@@ -660,7 +1131,12 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         dim()
     };
     let block = Block::new().borders(Borders::TOP).border_style(border);
+    let inner = block.inner(pane_area);
     frame.render_widget(Paragraph::new(shown).block(block), pane_area);
+    app.gui.pane_area = inner;
+    if live {
+        record(&mut app.gui, inner, pane_parts);
+    }
     let toast = app
         .toasts
         .last()
@@ -672,49 +1148,95 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     );
 }
 
-/// A click in the list picks its row; the wheel scrolls the list, or the
-/// pane under the pointer.
+/// A click in the list picks its row and a right click opens its menu;
+/// the wheel scrolls the list or the pane, whichever lies under the
+/// pointer.
 pub fn mouse(app: &mut App, column: u16, row: u16, kind: MouseAt) {
     let area = app.gui.list_area;
-    let in_list = column >= area.x
-        && column < area.x.saturating_add(area.width)
-        && row >= area.y
-        && row < area.y.saturating_add(area.height);
+    let in_list = area.contains((column, row).into());
+    let in_pane = app.gui.pane_area.contains((column, row).into());
     let all = rows(app);
     let at = cursor(app, all.len());
     let last = all.len().saturating_sub(1);
-    match (kind, in_list) {
-        (MouseAt::Click, true) => {
-            let index = app.gui.list_top + usize::from(row.saturating_sub(area.y));
+    let index = app.gui.list_top + usize::from(row.saturating_sub(area.y));
+    match kind {
+        MouseAt::Click if in_list => {
             if let Some(entry) = all.get(index) {
+                app.gui.pane_focus = false;
                 set_cursor(app, index);
                 pick(app, entry);
             }
         }
-        (MouseAt::RightClick, true) => {
-            let index = app.gui.list_top + usize::from(row.saturating_sub(area.y));
-            if let Some(name) = all.get(index).and_then(|r| stash_name(app, r)) {
+        MouseAt::RightClick if in_list => {
+            let Some(entry) = all.get(index) else {
+                return;
+            };
+            app.gui.pane_focus = false;
+            if let Some(name) = stash_name(app, entry) {
                 set_cursor(app, index);
                 app.gui.mode = Mode::Menu(stash_menu(&name));
                 return;
             }
-            if let Some(hash) = all.get(index).and_then(|r| graph_commit(app, r)) {
+            if let Some(hash) = graph_commit(app, entry) {
                 set_cursor(app, index);
-                app.gui.mode = Mode::Menu(checkout_menu(app, &hash));
+                let mut items = checkout_menu(app, &hash).items;
+                items.push(apply_item(&hash));
+                if reset_commit(app, entry).is_some() {
+                    items.push(reset_item());
+                }
+                app.gui.mode = Mode::Menu(Menu::new("check out", items));
                 return;
             }
-            if let Some(path) = all.get(index).filter(|_| files_tab(app)).and_then(row_path) {
+            if let Some(hash) = listed_commit(app, entry) {
+                set_cursor(app, index);
+                // Copy and the parents are those of the picked commit.
+                let picked = app.repo_view.as_ref().and_then(|v| v.selected.as_ref())
+                    == Some(&DiffTarget::Commit(hash.clone()));
+                if !picked {
+                    pick(app, entry);
+                }
+                let offered = Offered {
+                    amend: amendable_row(app, entry),
+                    revert: revert_commit(app, entry).is_some(),
+                    reword: rewrite_commit(app, entry, RewriteAct::Reword).is_some(),
+                    drop: rewrite_commit(app, entry, RewriteAct::Drop).is_some(),
+                    meld: meld_commit(app, entry).is_some(),
+                    amend_staged: rewrite_commit(app, entry, RewriteAct::AmendStaged).is_some(),
+                    reset: reset_commit(app, entry).is_some(),
+                };
+                app.gui.mode = Mode::Menu(commit_menu(&hash, offered));
+                return;
+            }
+            if files_tab(app)
+                && let Some(path) = row_path(entry)
+            {
                 set_cursor(app, index);
                 let editable = app.can_edit(&path);
-                app.gui.mode = Mode::Menu(file_menu(&path, false, editable));
+                let sides = sides_of(app, &path);
+                app.gui.mode = Mode::Menu(file_menu(&path, false, editable, sides));
             }
         }
-        (MouseAt::RightClick, false) => {}
-        (MouseAt::Down, true) => set_cursor(app, at.saturating_add(3).min(last)),
-        (MouseAt::Up, true) => set_cursor(app, at.saturating_sub(3)),
-        (MouseAt::Down, false) => app.gui.pane_scroll = app.gui.pane_scroll.saturating_add(3),
-        (MouseAt::Up, false) => app.gui.pane_scroll = app.gui.pane_scroll.saturating_sub(3),
-        (MouseAt::Click, false) => {}
+        MouseAt::Down if in_list => {
+            set_cursor(app, at.saturating_add(3).min(last));
+            read_on(app, last);
+        }
+        MouseAt::Up if in_list => set_cursor(app, at.saturating_sub(3)),
+        MouseAt::Down | MouseAt::Up if in_pane => {
+            let down = kind == MouseAt::Down;
+            // With the keys the pane follows its cursor, so that moves.
+            let (place, end) = if app.gui.pane_focus {
+                let rows = app.repo_view.as_ref().map_or(0, |v| pane_rows(v).len());
+                (&mut app.gui.pane_cursor, rows.saturating_sub(1))
+            } else {
+                (&mut app.gui.pane_scroll, usize::MAX)
+            };
+            *place = if down {
+                place.saturating_add(3).min(end)
+            } else {
+                place.saturating_sub(3)
+            };
+        }
+        _ => {}
     }
 }
 

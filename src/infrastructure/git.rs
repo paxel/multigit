@@ -2,6 +2,8 @@
 
 use crate::domain::command::{shell_flag, shell_program};
 use crate::domain::output::ProcessOutput;
+use crate::domain::rewrite::KEEP_TODO;
+use crate::domain::stopped::KEEP_MESSAGES;
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::Path;
@@ -112,6 +114,15 @@ impl GitRunner {
         let mut cmd = self.command(dir);
         if let Some(ssh) = self.batch_ssh_command(dir) {
             cmd.env("GIT_SSH_COMMAND", ssh);
+        }
+        // The editor of the environment comes before the one a command
+        // names, so the stand-in gives way to "keep the messages".
+        if sets(args, KEEP_MESSAGES) {
+            cmd.env_remove("GIT_EDITOR");
+        }
+        // The same for a rebase that takes its list of steps as it is.
+        if sets(args, KEEP_TODO) {
+            cmd.env_remove("GIT_SEQUENCE_EDITOR");
         }
         cmd.args(args);
         Self::output(cmd)
@@ -257,6 +268,17 @@ fn is_ssh_url(url: &str) -> bool {
         .is_some_and(|(host, _)| !host.is_empty() && !host.contains('/'))
 }
 
+/// Whether the command asks with `-c <setting>` for an editor that leaves
+/// things as they are: `core.editor=true` for the messages,
+/// `sequence.editor=true` for the steps of a rebase. Any other editor a
+/// command names stays the stand-in: there is no terminal for it.
+fn sets<S: AsRef<OsStr>>(args: &[S], setting: &str) -> bool {
+    args.windows(2).any(|pair| {
+        matches!(pair, [option, value]
+            if option.as_ref() == OsStr::new("-c") && value.as_ref() == OsStr::new(setting))
+    })
+}
+
 fn append_batch_mode(ssh: &OsStr) -> OsString {
     let mut cmd = ssh.to_owned();
     cmd.push(" ");
@@ -293,6 +315,195 @@ mod tests {
                 .contains("multigit: this command needs an editor"),
             "{out:?}"
         );
+    }
+
+    #[test]
+    fn a_stopped_rebase_continues_with_its_message_and_any_other_editor_stays_away() {
+        let repo = TestRepo::new();
+        repo.commit("a.txt", "base\n");
+        repo.git(&["switch", "-q", "-c", "other"]);
+        repo.commit("a.txt", "other\n");
+        repo.git(&["switch", "-q", "main"]);
+        repo.commit("a.txt", "main\n");
+        repo.git(&["switch", "-q", "other"]);
+        let runner = isolated_runner();
+        let rebase = runner.run(repo.path(), &["rebase", "main"]).unwrap();
+        assert!(!rebase.success(), "{rebase:?}");
+        repo.write("a.txt", "both\n");
+        repo.git(&["add", "a.txt"]);
+        // Without the setting the commit of the solved conflict wants an editor.
+        let out = runner.run(repo.path(), &["rebase", "--continue"]).unwrap();
+        assert!(!out.success(), "{out:?}");
+        let named = ["-c", "core.editor=touch", "rebase", "--continue"];
+        let out = runner.run(repo.path(), &named).unwrap();
+        assert!(!out.success(), "{out:?}");
+        let keep = ["-c", KEEP_MESSAGES, "rebase", "--continue"];
+        let out = runner.run(repo.path(), &keep).unwrap();
+        assert!(out.success(), "{out:?}");
+        assert_eq!(repo.git(&["log", "-1", "--format=%s"]).trim(), "a.txt");
+        assert_eq!(repo.git(&["log", "-2", "--format=%s"]).lines().count(), 2);
+        assert!(!repo.path().join(".git/rebase-merge").exists());
+    }
+
+    #[test]
+    fn commits_are_reworded_and_dropped_without_an_editor_and_local_changes_stay() {
+        use crate::domain::rewrite::{drop_args, reword_note, reword_steps};
+        let repo = TestRepo::new();
+        repo.commit("a.txt", "a\n");
+        repo.commit("b.txt", "b\n");
+        repo.commit("c.txt", "c\n");
+        // Work that is not committed: a changed file and a staged new one.
+        repo.write("a.txt", "changed\n");
+        repo.write("d.txt", "d\n");
+        repo.git(&["add", "d.txt"]);
+        let runner = isolated_runner();
+        let file = repo.path().with_file_name("message.txt");
+        let path = file.to_string_lossy().into_owned();
+        let hash_of = |rev: &str| repo.git(&["rev-parse", rev]).trim().to_owned();
+        let subjects = || repo.git(&["log", "--format=%s"]);
+        let files_of = |rev: &str| repo.git(&["show", "--format=", "--name-only", rev]);
+        let run_all = |steps: Vec<Vec<String>>| {
+            for step in steps {
+                let out = runner.run(repo.path(), &step).unwrap();
+                assert!(out.success(), "{step:?}: {out:?}");
+            }
+        };
+
+        // A rebase that asks for its steps finds no editor, and ends.
+        let asks = ["rebase", "-i", "--autostash", "HEAD~1"];
+        let out = runner.run(repo.path(), &asks).unwrap();
+        assert!(!out.success(), "{out:?}");
+        assert!(!repo.path().join(".git/rebase-merge").exists());
+
+        // An older commit gets its new message; what is staged is not in it.
+        let older = hash_of("HEAD~1");
+        std::fs::write(&file, reword_note(&older, "B reworded\n\nWith a body.")).unwrap();
+        run_all(reword_steps(&older, &path, false, false));
+        assert_eq!(subjects(), "c.txt\nB reworded\na.txt\n");
+        let body = repo.git(&["log", "-1", "--format=%b", "HEAD~1"]);
+        assert_eq!(body.trim(), "With a body.");
+        assert_eq!(files_of("HEAD~1").trim(), "b.txt");
+        assert!(!repo.path().join(".git/rebase-merge").exists());
+
+        // The first commit of the repository too.
+        let root = hash_of("HEAD~2");
+        std::fs::write(&file, reword_note(&root, "A reworded")).unwrap();
+        run_all(reword_steps(&root, &path, false, true));
+        assert_eq!(subjects(), "c.txt\nB reworded\nA reworded\n");
+
+        // The newest is amended, without what is staged.
+        std::fs::write(&file, "C reworded").unwrap();
+        run_all(reword_steps(&hash_of("HEAD"), &path, true, false));
+        assert_eq!(subjects(), "C reworded\nB reworded\nA reworded\n");
+        assert_eq!(files_of("HEAD").trim(), "c.txt");
+
+        // A dropped commit is gone, and what followed it stays.
+        run_all(vec![drop_args(&hash_of("HEAD~1"))]);
+        assert_eq!(subjects(), "C reworded\nA reworded\n");
+        assert!(!repo.path().join("b.txt").exists());
+
+        // The local changes came back each time.
+        let read = |name: &str| std::fs::read_to_string(repo.path().join(name)).unwrap();
+        assert_eq!(read("a.txt"), "changed\n");
+        assert_eq!(read("d.txt"), "d\n");
+        assert_eq!(read("c.txt"), "c\n");
+    }
+
+    #[test]
+    fn what_is_staged_goes_into_the_picked_commit_and_the_unstaged_stays() {
+        use crate::domain::rewrite::amend_staged_steps;
+        let repo = TestRepo::new();
+        repo.commit("a.txt", "1\n2\n3\n4\n5\n6\n7\n8\n9\n");
+        repo.commit("b.txt", "b\n");
+        repo.commit("c.txt", "c\n");
+        let runner = isolated_runner();
+        let hash_of = |rev: &str| repo.git(&["rev-parse", rev]).trim().to_owned();
+        let subjects = || repo.git(&["log", "--format=%s"]);
+        let files_of = |rev: &str| repo.git(&["show", "--format=", "--name-only", rev]);
+        let status = || repo.git(&["status", "--porcelain"]);
+        let read = |name: &str| std::fs::read_to_string(repo.path().join(name)).unwrap();
+        let run_all = |steps: Vec<Vec<String>>| {
+            for step in steps {
+                let out = runner.run(repo.path(), &step).unwrap();
+                assert!(out.success(), "{step:?}: {out:?}");
+            }
+        };
+
+        // Staged: the first line of a.txt and a new file. Not staged: the
+        // last line of the same file, another file, and one git does not
+        // know.
+        repo.write("a.txt", "one\n2\n3\n4\n5\n6\n7\n8\n9\n");
+        repo.write("s.txt", "s\n");
+        repo.git(&["add", "a.txt", "s.txt"]);
+        repo.write("a.txt", "one\n2\n3\n4\n5\n6\n7\n8\nnine\n");
+        repo.write("c.txt", "c\nmore\n");
+        repo.write("u.txt", "u\n");
+        let left = " M a.txt\n M c.txt\n?? u.txt\n";
+
+        // An older commit takes what is staged and keeps its message; the
+        // commit that carried it is gone, and what was not staged is as
+        // it was, in the same file too.
+        run_all(amend_staged_steps(&hash_of("HEAD~1"), false, false));
+        assert_eq!(subjects(), "c.txt\nb.txt\na.txt\n");
+        assert_eq!(files_of("HEAD~1"), "a.txt\nb.txt\ns.txt\n");
+        assert_eq!(
+            repo.git(&["show", "HEAD~1:a.txt"]),
+            "one\n2\n3\n4\n5\n6\n7\n8\n9\n"
+        );
+        assert_eq!(status(), left);
+        assert_eq!(read("a.txt"), "one\n2\n3\n4\n5\n6\n7\n8\nnine\n");
+        assert_eq!(read("c.txt"), "c\nmore\n");
+        assert!(!repo.path().join(".git/rebase-merge").exists());
+        assert_eq!(repo.git(&["stash", "list"]), "");
+
+        // The first commit of the repository too.
+        repo.write("r.txt", "r\n");
+        repo.git(&["add", "r.txt"]);
+        run_all(amend_staged_steps(&hash_of("HEAD~2"), false, true));
+        assert_eq!(subjects(), "c.txt\nb.txt\na.txt\n");
+        assert_eq!(files_of("HEAD~2"), "a.txt\nr.txt\n");
+        assert_eq!(status(), left);
+
+        // The newest is amended, and keeps its message.
+        repo.write("n.txt", "n\n");
+        repo.git(&["add", "n.txt"]);
+        run_all(amend_staged_steps(&hash_of("HEAD"), true, false));
+        assert_eq!(subjects(), "c.txt\nb.txt\na.txt\n");
+        assert_eq!(files_of("HEAD"), "c.txt\nn.txt\n");
+        assert_eq!(status(), left);
+        assert_eq!(read("a.txt"), "one\n2\n3\n4\n5\n6\n7\n8\nnine\n");
+    }
+
+    #[test]
+    fn what_is_staged_goes_into_the_picked_commit_not_one_with_the_same_subject() {
+        use crate::domain::rewrite::amend_staged_steps;
+        // A side branch that is merged later has a commit with the subject
+        // of the picked one.
+        let repo = TestRepo::new();
+        repo.commit("a.txt", "a\n");
+        repo.git(&["checkout", "-q", "-b", "side"]);
+        repo.write("x.txt", "x\n");
+        repo.git(&["add", "x.txt"]);
+        repo.git(&["commit", "-q", "-m", "b.txt"]);
+        repo.git(&["checkout", "-q", "main"]);
+        repo.commit("b.txt", "b\n");
+        let picked = repo.git(&["rev-parse", "HEAD"]).trim().to_owned();
+        repo.git(&["merge", "-q", "--no-ff", "-m", "Merge side", "side"]);
+        repo.commit("c.txt", "c\n");
+        repo.write("s.txt", "s\n");
+        repo.git(&["add", "s.txt"]);
+        let runner = isolated_runner();
+        for step in amend_staged_steps(&picked, false, false) {
+            let out = runner.run(repo.path(), &step).unwrap();
+            assert!(out.success(), "{step:?}: {out:?}");
+        }
+        let files_of = |rev: &str| repo.git(&["show", "--format=", "--name-only", rev]);
+        assert_eq!(
+            repo.git(&["log", "--first-parent", "--format=%s"]),
+            "c.txt\nMerge side\nb.txt\na.txt\n"
+        );
+        assert_eq!(files_of("HEAD~2"), "b.txt\ns.txt\n");
+        assert_eq!(files_of("HEAD~1^2"), "x.txt\n");
     }
 
     #[test]

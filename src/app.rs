@@ -2,12 +2,17 @@
 //! no toolkit here. The egui window and the terminal both drive an [`App`].
 
 use crate::application::desktop::Desktop;
-use crate::application::engine::{Backend, Engine, Event, Notify, ProbeCause};
+use crate::application::engine::{Backend, Engine, Event, FETCH_ARGS, Notify, ProbeCause};
 use crate::application::music::Music;
 use crate::application::schedule::{Due, Schedule};
 use crate::domain::audio::{self, SAMPLE_RATE, Sound};
+use crate::domain::back::{
+    BackToMain, LocalChanges, back_line, back_skip, can_go_back, known_main, stopped_in, way_back,
+};
 use crate::domain::board::{SortKey, Sorted, compare, is_ahead, matches_filter};
-use crate::domain::checkout::{Checkout, checkouts, refused_for_changes, stash_before};
+use crate::domain::checkout::{
+    Checkout, STASH_AND_CHECK_OUT, checkouts, refused_for_changes, stash_before, stash_question,
+};
 use crate::domain::command::{Job, display, shell_line};
 use crate::domain::commit_message::{finish, prefill};
 use crate::domain::completion::{RepoValues, Vocabulary, strip_git_prefix};
@@ -15,23 +20,35 @@ use crate::domain::config::{Config, Theme};
 use crate::domain::critters::{News, Troupe};
 use crate::domain::destructive::is_destructive;
 use crate::domain::details::{
-    CommitDetail, Details, DiffTarget, FileChange, LineKind, LogEntry, Place, RepoTab, Trail,
-    TreeRow, file_lines, file_rows, parse_commit,
+    ChangeKind, CommitDetail, Details, DiffTarget, FileChange, LineKind, LogEntry, Place, RepoTab,
+    Trail, TreeRow, file_lines, file_rows, parse_commit,
 };
 use crate::domain::favorites::{FavoriteDraft, active_after_delete, forget};
 use crate::domain::graph::GraphData;
 use crate::domain::history::History;
 use crate::domain::kawaii;
 use crate::domain::naming::{board_order, title};
-use crate::domain::output::{OutputLog, ProcessOutput, SectionState};
+use crate::domain::output::{OutputLog, ProcessOutput, SectionState, skipped_line, skipped_title};
 use crate::domain::remote::host_and_path;
 use crate::domain::repo::{FetchError, ProbeError, Snapshot};
+use crate::domain::rewrite::{
+    MELDING, MeldFacts, MeldKeep, ResetMode, RewriteAct, amend_staged_question, amend_staged_steps,
+    can_rewrite, commit_args, drop_args, drop_question, hard_reset_question, meld_both, meld_line,
+    meld_parent, meld_title, on_upstream, revert_args, reword_note, reword_steps, reword_title,
+    upstream_warning,
+};
 use crate::domain::services::{ChipQuery, ServiceChip};
 use crate::domain::songs::{STYLES, styles_on};
 use crate::domain::staging::{
-    FileAct, Staged, StashAct, file_steps, files_of, staged, stash_push, states_of,
+    FileAct, FileState, Staged, StashAct, file_steps, files_of, staged, stash_push, states_of,
 };
 use crate::domain::status::{Head, RepoState, Upstream};
+use crate::domain::stopped::{Side, StopAct, abort_question, take_steps};
+use crate::domain::sync::{
+    Pull, Push, RECONCILE_TITLE, Reconcile, both_moved, can_publish, force_push_args,
+    force_push_question, publish_args, publish_title, publish_unasked, pull_args, pull_way,
+    push_args, push_way,
+};
 use crate::infrastructure::audio::decode;
 use crate::infrastructure::desktop::{scratch_dir, write_scratch_file};
 use crate::infrastructure::scan::{is_repo, scan};
@@ -131,17 +148,106 @@ enum AfterRun {
     /// The same; when local changes stopped the checkout, the offer to
     /// stash them and check out.
     Checkout(Checkout),
+    /// The same; when git says that both sides moved, the question how to
+    /// pull.
+    Pull,
+    /// The way back to main: when local changes stopped the switch, the
+    /// offer to stash them and go.
+    Back(BackToMain),
 }
+
+/// A question whose every answer is a git command in one repository: how
+/// to pull when both sides moved, or the remote a branch is published on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunAsk {
+    /// The repository the answer runs in.
+    pub repo: PathBuf,
+    /// What stands over the question.
+    pub title: String,
+    /// The entries: the label and the git arguments.
+    pub choices: Vec<(String, Vec<String>)>,
+    /// The entry the keys are on; one past the last is Cancel.
+    pub selected: usize,
+}
+
+/// Why Pull and Push do nothing before the repository was read.
+const NOT_READ: &str = "The repository is not read yet";
 
 /// The commit dialog of the repository view: one box whose first line is
 /// the subject.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CommitDialog {
     pub text: String,
+    /// The commit replaces the last one instead of following it.
+    pub amend: bool,
+    /// The commit with this hash gets the message; nothing is committed.
+    pub reword: Option<String>,
+    /// The first commit is melded into the second, its parent, and the
+    /// melded commit gets the message; nothing else is committed.
+    pub meld: Option<(String, String)>,
+    /// What is said over the box: the commit is already on the upstream
+    /// branch.
+    pub warning: Option<String>,
     /// git's error from the last try; the message stays.
     pub error: Option<String>,
     /// The commit runs as this run of the output panel.
     pub running: Option<u64>,
+}
+
+impl CommitDialog {
+    /// What stands over the box.
+    pub fn title(&self) -> String {
+        if let Some((hash, parent)) = &self.meld {
+            return meld_title(hash, parent);
+        }
+        match &self.reword {
+            Some(hash) => reword_title(hash),
+            None if self.amend => "Amend the last commit".to_owned(),
+            None => "Commit".to_owned(),
+        }
+    }
+}
+
+/// The question which message the commit keeps that a commit and its
+/// parent are melded into.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MeldAsk {
+    /// The full hash of the commit, and of its parent.
+    pub hash: String,
+    pub parent: String,
+    /// The subject of the commit, and of its parent.
+    pub subject: String,
+    pub parent_subject: String,
+    /// The whole message of the commit, and of its parent.
+    pub message: String,
+    pub parent_message: String,
+    /// What is said when the parent is already on the upstream branch.
+    pub warning: Option<String>,
+    /// The entry the keys are on, counted in [`MeldKeep::ALL`].
+    pub selected: usize,
+}
+
+impl MeldAsk {
+    /// What stands over the question.
+    pub fn title(&self) -> String {
+        meld_title(&self.hash, &self.parent)
+    }
+
+    /// The entries, in their order.
+    pub fn labels(&self) -> [String; 3] {
+        MeldKeep::ALL.map(|keep| keep.label(&self.parent_subject, &self.subject))
+    }
+}
+
+/// A commit that is to be reworded or dropped once git said whether it is
+/// on the upstream branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RewriteWanted {
+    pub act: RewriteAct,
+    /// The full hash of the commit.
+    pub hash: String,
+    /// Whether it is on the upstream branch; `None` while that is read.
+    pub pushed: Option<bool>,
 }
 
 /// A commit on its way to other repositories: the board shows it in a bar
@@ -218,6 +324,14 @@ pub struct RepoView {
     pub loading_commits: bool,
     /// The diff of `selected`; `None` while it is read.
     pub diff: Option<Result<String, String>>,
+    /// The newest commit is to be amended once it is read: the commit box
+    /// opens with its whole message.
+    pub amend_wanted: bool,
+    /// The commit that waits to be reworded or dropped.
+    pub rewrite_wanted: Option<RewriteWanted>,
+    /// The commit that waits to be melded into its parent, by its hash,
+    /// until git said what the question about the message needs.
+    pub meld_wanted: Option<String>,
 }
 
 impl RepoView {
@@ -237,6 +351,8 @@ impl RepoView {
     fn drop_what_is_gone(&mut self) {
         if self.selected.as_ref().is_some_and(|t| !self.holds(t)) {
             self.selected = None;
+            self.amend_wanted = false;
+            self.rewrite_wanted = None;
             self.diff = None;
             self.unfolded.clear();
             self.commit_closed.clear();
@@ -291,10 +407,21 @@ pub enum MarkBy {
     Dirty,
     Behind,
     Ahead,
+    /// On a branch without upstream that can be published.
+    New,
+    /// On a branch whose upstream is gone, which is not the main branch.
+    Gone,
 }
 
 impl MarkBy {
-    pub const EACH: [MarkBy; 4] = [MarkBy::All, MarkBy::Dirty, MarkBy::Behind, MarkBy::Ahead];
+    pub const EACH: [MarkBy; 6] = [
+        MarkBy::All,
+        MarkBy::Dirty,
+        MarkBy::Behind,
+        MarkBy::Ahead,
+        MarkBy::New,
+        MarkBy::Gone,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -302,6 +429,8 @@ impl MarkBy {
             MarkBy::Dirty => "dirty",
             MarkBy::Behind => "behind",
             MarkBy::Ahead => "ahead",
+            MarkBy::New => "new",
+            MarkBy::Gone => "gone",
         }
     }
 
@@ -312,6 +441,8 @@ impl MarkBy {
             MarkBy::Dirty => "the repositories with changes or an operation in progress",
             MarkBy::Behind => "the repositories with unpulled commits",
             MarkBy::Ahead => "the repositories with unpushed commits",
+            MarkBy::New => "the repositories whose branch has no upstream",
+            MarkBy::Gone => "the repositories whose upstream is gone",
         }
     }
 
@@ -321,6 +452,8 @@ impl MarkBy {
             MarkBy::Dirty => card.is_dirty(),
             MarkBy::Behind => card.is_behind(),
             MarkBy::Ahead => card.is_ahead(),
+            MarkBy::New => card.snapshot().is_some_and(can_publish),
+            MarkBy::Gone => card.snapshot().is_some_and(can_go_back),
         }
     }
 }
@@ -499,6 +632,10 @@ pub struct App<G = ()> {
     view_runs: HashMap<u64, AfterRun>,
     /// The open commit dialog of the repository view.
     pub commit_dialog: Option<CommitDialog>,
+    /// The open question which message a meld keeps.
+    pub meld: Option<MeldAsk>,
+    /// The open question how to pull, or where to publish.
+    pub run_ask: Option<RunAsk>,
     /// The window's question for the message of a stash.
     pub stash_prompt: Option<StashPrompt>,
     /// The board picks the repositories a commit goes to.
@@ -586,6 +723,8 @@ impl<G: Default> App<G> {
             confirm: None,
             view_runs: HashMap::new(),
             commit_dialog: None,
+            meld: None,
+            run_ask: None,
             stash_prompt: None,
             apply: None,
             settings_open: false,
@@ -921,12 +1060,17 @@ impl<G: Default> App<G> {
             more_commits: true,
             loading_commits: false,
             diff: None,
+            amend_wanted: false,
+            rewrite_wanted: None,
+            meld_wanted: None,
         });
         self.engine.load_details(repo.to_path_buf(), 0);
     }
 
     pub fn close_repo_view(&mut self) {
         self.repo_view = None;
+        self.meld = None;
+        self.run_ask = None;
     }
 
     /// Read the lists of the open view again.
@@ -1036,6 +1180,8 @@ impl<G: Default> App<G> {
             self.engine.load_graph(view.repo.clone(), view.with_old);
         }
         view.selected = held.clone();
+        view.amend_wanted = false;
+        view.rewrite_wanted = None;
         view.diff = None;
         view.unfolded.clear();
         view.commit_closed.clear();
@@ -1050,6 +1196,8 @@ impl<G: Default> App<G> {
             let place = (view.tab, Some(target.clone()));
             view.trail.visit(place);
             view.selected = Some(target.clone());
+            view.amend_wanted = false;
+            view.rewrite_wanted = None;
             view.diff = None;
             view.unfolded.clear();
             view.commit_closed.clear();
@@ -1177,6 +1325,12 @@ impl<G: Default> App<G> {
         }
     }
 
+    /// The switch of the window's board: cards, or compact rows. The choice
+    /// is a setting, saved with the others.
+    pub fn toggle_compact(&mut self) {
+        self.config.compact = !self.config.compact;
+    }
+
     /// A click on a tab of the view: show it, with what was picked in it.
     pub fn switch_repo_tab(&mut self, tab: RepoTab) {
         let Some(view) = &mut self.repo_view else {
@@ -1256,17 +1410,45 @@ impl<G: Default> App<G> {
                     way.what
                 )
             };
-            let question = format!(
-                "{why} Stash them, untracked files too, and check out? The stash stays in the Stash tab."
-            );
             let steps = vec![stash_before(&way.what), way.args.clone()];
             self.confirm = Some(PendingRun {
                 command: steps_line(&steps),
                 job: Job::Steps(steps),
                 repos: vec![repo.to_path_buf()],
-                ask: Some(("Stash and check out".to_owned(), question)),
+                ask: Some((STASH_AND_CHECK_OUT.to_owned(), stash_question(&why))),
                 commit_after: false,
             });
+        }
+        // The same offer on the way back to main, which says itself when
+        // local changes stopped its switch.
+        if let AfterRun::Back(back) = &after
+            && back.changes == LocalChanges::Stop
+            && let Some(why) = error.as_deref().and_then(stopped_in)
+        {
+            let back = BackToMain {
+                changes: LocalChanges::Stash,
+                ..back.clone()
+            };
+            let main = self
+                .cards
+                .iter()
+                .find(|card| card.path == repo)
+                .and_then(Card::snapshot)
+                .and_then(known_main);
+            self.confirm = Some(PendingRun {
+                command: back_line(main, &back),
+                job: Job::BackToMain(back),
+                repos: vec![repo.to_path_buf()],
+                ask: Some((STASH_AND_CHECK_OUT.to_owned(), stash_question(why))),
+                commit_after: false,
+            });
+        }
+        // The numbers Pull went by were old: the upstream moved meanwhile.
+        if after == AfterRun::Pull
+            && error.as_deref().is_some_and(both_moved)
+            && self.repo_view.as_ref().is_some_and(|v| v.repo == repo)
+        {
+            self.ask_how_to_pull();
         }
         if matches!(after, AfterRun::Commit)
             && let Some(dialog) = &mut self.commit_dialog
@@ -1581,8 +1763,8 @@ impl<G: Default> App<G> {
 
     /// A filter button: show only the cards that fit it, as they fit it
     /// now and later; `All` shows all. Like radio buttons, the same one
-    /// again changes nothing. Dirty, behind and ahead mark the cards they
-    /// show and unmark the ones they hide; all leaves the marks alone.
+    /// again changes nothing. All but `All` mark the cards they show and
+    /// unmark the ones they hide; `All` leaves the marks alone.
     pub fn filter_by(&mut self, by: MarkBy) {
         if self.filtered_by() == by {
             return;
@@ -1695,7 +1877,7 @@ impl<G: Default> App<G> {
         }
     }
 
-    fn execute(&mut self, run: PendingRun) {
+    fn execute(&mut self, run: PendingRun) -> u64 {
         let id = self.log.start(&run.command, &run.repos);
         if matches!(&run.job, Job::Git(args) if args.first().is_some_and(|a| a == "push")) {
             self.push_runs.insert(id);
@@ -1703,12 +1885,205 @@ impl<G: Default> App<G> {
         for repo in &run.repos {
             self.engine.run_command(id, repo, run.job.clone());
         }
-        if run.ask.is_some() {
+        // A command in the repository of the open view, a card button
+        // there, shows in its lists like what was picked in the view.
+        let in_view = self
+            .repo_view
+            .as_ref()
+            .is_some_and(|view| run.repos.as_slice() == std::slice::from_ref(&view.repo));
+        if run.ask.is_some() || in_view {
             self.view_runs.insert(id, AfterRun::Refresh);
         }
         if run.commit_after {
             self.open_commit_dialog();
         }
+        id
+    }
+
+    /// Run `git <args>` in the repository of the open view, in the output
+    /// panel like a card button. The view is read again when it ends.
+    fn run_git_in_view(&mut self, args: Vec<String>) -> Option<u64> {
+        let repo = self.repo_view.as_ref()?.repo.clone();
+        Some(self.run_git_in(repo, args))
+    }
+
+    /// Run `git <args>` in `repo`, in the output panel like a card button.
+    fn run_git_in(&mut self, repo: PathBuf, args: Vec<String>) -> u64 {
+        self.execute(PendingRun {
+            command: shell_words::join(&args),
+            job: Job::Git(args),
+            repos: vec![repo],
+            ask: None,
+            commit_after: false,
+        })
+    }
+
+    /// The question which of `remotes` the branch of `repo` is published
+    /// on.
+    fn ask_where_to_publish(&mut self, repo: PathBuf, branch: &str, remotes: Vec<String>) {
+        self.run_ask = Some(RunAsk {
+            repo,
+            title: publish_title(branch),
+            choices: remotes
+                .into_iter()
+                .map(|remote| {
+                    let args = publish_args(&remote);
+                    (remote, args)
+                })
+                .collect(),
+            selected: 0,
+        });
+    }
+
+    /// Publish the checked-out branch of `repo`, which has no upstream:
+    /// push it and set its upstream, on `origin` or the only remote. With
+    /// several remotes and no `origin` the remote is asked for. Nothing
+    /// happens where Push would not publish.
+    pub fn publish(&mut self, repo: &Path) {
+        let Some(snapshot) = self
+            .cards
+            .iter()
+            .find(|card| card.path == repo)
+            .and_then(Card::snapshot)
+        else {
+            return;
+        };
+        match push_way(snapshot) {
+            Push::Publish(remote) => {
+                self.run_git_in(repo.to_path_buf(), publish_args(&remote));
+            }
+            Push::AskRemote(remotes) => {
+                let branch = match &snapshot.status.head {
+                    Head::Branch(name) | Head::Unborn(name) => name.clone(),
+                    Head::Detached(_) => String::new(),
+                };
+                self.ask_where_to_publish(repo.to_path_buf(), &branch, remotes);
+            }
+            Push::Plain | Push::Force { .. } | Push::No(_) => {}
+        }
+    }
+
+    /// Take `repo` back to its main branch from a branch whose upstream is
+    /// gone: switch to it, pull, and delete the branch that was left when
+    /// git sees it as merged. It runs in the output panel like a card
+    /// button, in that one repository. `changes` says what happens when
+    /// local changes stop the switch: with `Stop` the offer to stash them
+    /// follows. Nothing happens where the way back is not offered.
+    pub fn back_to_main(&mut self, repo: &Path, changes: LocalChanges) -> Option<u64> {
+        let snapshot = self
+            .cards
+            .iter()
+            .find(|card| card.path == repo)
+            .and_then(Card::snapshot)?;
+        let back = way_back(snapshot, changes)?;
+        let line = back_line(known_main(snapshot), &back);
+        let repo = repo.to_path_buf();
+        let id = self.log.start(&line, std::slice::from_ref(&repo));
+        self.engine
+            .run_command(id, &repo, Job::BackToMain(back.clone()));
+        self.view_runs.insert(id, AfterRun::Back(back));
+        Some(id)
+    }
+
+    /// Fetch in the repository view: all remotes, as the background fetch.
+    pub fn fetch_in_view(&mut self) {
+        self.run_git_in_view(FETCH_ARGS.iter().map(|a| (*a).to_owned()).collect());
+    }
+
+    /// What Pull does in the repository of the open view.
+    pub fn view_pull(&self) -> Pull {
+        self.view_snapshot().map_or(Pull::No(NOT_READ), pull_way)
+    }
+
+    /// What Push does in the repository of the open view.
+    pub fn view_push(&self) -> Push {
+        self.view_snapshot().map_or(Push::No(NOT_READ), push_way)
+    }
+
+    /// Pull in the repository view: a fast-forward. When the branch and
+    /// its upstream both moved, the question how.
+    pub fn pull_in_view(&mut self) {
+        match self.view_pull() {
+            Pull::FastForward => {
+                if let Some(run) = self.run_git_in_view(pull_args()) {
+                    self.view_runs.insert(run, AfterRun::Pull);
+                }
+            }
+            Pull::Ask => self.ask_how_to_pull(),
+            Pull::No(why) => self.toast(why),
+        }
+    }
+
+    fn ask_how_to_pull(&mut self) {
+        let Some(repo) = self.repo_view.as_ref().map(|view| view.repo.clone()) else {
+            return;
+        };
+        self.run_ask = Some(RunAsk {
+            repo,
+            title: RECONCILE_TITLE.to_owned(),
+            choices: Reconcile::ALL
+                .into_iter()
+                .map(|way| (way.label().to_owned(), way.args()))
+                .collect(),
+            selected: 0,
+        });
+    }
+
+    /// Push in the repository view. A branch that parted from its upstream
+    /// is pushed by force, after asking; one without upstream is published.
+    pub fn push_in_view(&mut self) {
+        let Some(snapshot) = self.view_snapshot() else {
+            self.toast(NOT_READ);
+            return;
+        };
+        let branch = match &snapshot.status.head {
+            Head::Branch(name) | Head::Unborn(name) => name.clone(),
+            Head::Detached(_) => String::new(),
+        };
+        let upstream = snapshot.status.tracking.clone();
+        match push_way(snapshot) {
+            Push::Plain => {
+                self.run_git_in_view(push_args());
+            }
+            Push::Force { behind } => {
+                let Some(repo) = self.repo_view.as_ref().map(|view| view.repo.clone()) else {
+                    return;
+                };
+                let upstream = upstream.unwrap_or_else(|| "its upstream".to_owned());
+                let args = force_push_args();
+                self.confirm = Some(PendingRun {
+                    command: shell_words::join(&args),
+                    job: Job::Git(args),
+                    repos: vec![repo],
+                    ask: Some(force_push_question(&branch, &upstream, behind)),
+                    commit_after: false,
+                });
+            }
+            Push::Publish(remote) => {
+                self.run_git_in_view(publish_args(&remote));
+            }
+            Push::AskRemote(remotes) => {
+                if let Some(repo) = self.repo_view.as_ref().map(|view| view.repo.clone()) {
+                    self.ask_where_to_publish(repo, &branch, remotes);
+                }
+            }
+            Push::No(why) => self.toast(why),
+        }
+    }
+
+    /// An entry of the open question was picked: its command runs.
+    pub fn answer_run_ask(&mut self, index: usize) {
+        let Some(ask) = self.run_ask.take() else {
+            return;
+        };
+        if let Some((_, args)) = ask.choices.into_iter().nth(index) {
+            self.run_git_in(ask.repo, args);
+        }
+    }
+
+    /// Cancel or Esc in the open question: nothing runs.
+    pub fn cancel_run_ask(&mut self) {
+        self.run_ask = None;
     }
 
     /// Run `steps` (git arguments, one command after the other) in the
@@ -1779,6 +2154,74 @@ impl<G: Default> App<G> {
         });
     }
 
+    /// The newest commit of the Commits tab, when it can be amended: a
+    /// branch is checked out and no rebase or merge is in progress.
+    pub fn amendable(&self) -> Option<&str> {
+        let view = self.repo_view.as_ref()?;
+        if view.tab != RepoTab::Commits {
+            return None;
+        }
+        let Some(Ok(details)) = &view.details else {
+            return None;
+        };
+        let snapshot = self.view_snapshot()?;
+        if !can_rewrite(&snapshot.status.head, snapshot.state) {
+            return None;
+        }
+        details.commits.first().map(|c| c.hash.as_str())
+    }
+
+    /// What the card of the open view's repository last read.
+    fn view_snapshot(&self) -> Option<&Snapshot> {
+        let repo = &self.repo_view.as_ref()?.repo;
+        self.cards.iter().find(|c| &c.path == repo)?.snapshot()
+    }
+
+    /// "Amend…" on the newest commit: the commit box with its message.
+    /// The whole message is that of the picked commit, so the commit is
+    /// picked first and the box opens when it was read.
+    pub fn start_amend(&mut self) {
+        let Some(hash) = self.amendable() else {
+            return;
+        };
+        let target = DiffTarget::Commit(hash.to_owned());
+        if self.repo_view.as_ref().and_then(|v| v.selected.as_ref()) != Some(&target) {
+            self.select_in_repo_view(target);
+        }
+        if let Some(view) = &mut self.repo_view {
+            view.amend_wanted = true;
+        }
+        self.amend_when_read();
+    }
+
+    /// The picked commit was read: open the commit box on it when an amend
+    /// waits for that.
+    fn amend_when_read(&mut self) {
+        let Some(view) = self.repo_view.as_mut().filter(|v| v.amend_wanted) else {
+            return;
+        };
+        let message = match &view.diff {
+            None => return,
+            Some(Ok(raw)) => parse_commit(raw).map(|c| c.message),
+            Some(Err(_)) => None,
+        };
+        view.amend_wanted = false;
+        let Some(text) = message else {
+            self.toast("Cannot amend: the last commit cannot be read");
+            return;
+        };
+        let warning = self
+            .view_snapshot()
+            .filter(|s| on_upstream(s.status.upstream, 0))
+            .map(|s| upstream_warning(s.status.tracking.as_deref(), "amending"));
+        self.commit_dialog = Some(CommitDialog {
+            text,
+            amend: true,
+            warning,
+            ..CommitDialog::default()
+        });
+    }
+
     /// Send the message of the commit dialog: `git commit` with it, in the
     /// output panel. The dialog closes when the commit is made and shows
     /// git's error when it is not.
@@ -1789,10 +2232,46 @@ impl<G: Default> App<G> {
         if dialog.running.is_some() {
             return;
         }
-        let message = finish(&dialog.text);
+        let (amend, reword) = (dialog.amend, dialog.reword.clone());
+        let meld = dialog.meld.clone();
+        let mut message = finish(&dialog.text);
         if message.is_empty() {
             self.set_commit_error("Write a message first.");
             return;
+        }
+        if let Some((hash, parent)) = meld {
+            // A try that left a rebase stopped is not sent again.
+            let run = if self.meld_into(&hash).is_some_and(|p| p.hash == parent) {
+                self.run_meld(&hash, &message)
+            } else {
+                Err("These commits cannot be melded now.".to_owned())
+            };
+            match run {
+                Ok(run) => {
+                    self.view_runs.insert(run, AfterRun::Commit);
+                    if let Some(dialog) = &mut self.commit_dialog {
+                        dialog.running = Some(run);
+                        dialog.error = None;
+                    }
+                }
+                Err(error) => self.set_commit_error(&error),
+            }
+            return;
+        }
+        // Where the reworded commit is: (the newest, the first). A try
+        // that left a rebase stopped is not sent again.
+        let place = match &reword {
+            None => None,
+            Some(hash) => match self.reword_place(hash) {
+                Some(place) => Some((hash.as_str(), place)),
+                None => {
+                    self.set_commit_error("This commit cannot be reworded now.");
+                    return;
+                }
+            },
+        };
+        if let Some((hash, (false, _))) = place {
+            message = reword_note(hash, &message);
         }
         let file = match write_scratch_file(&self.scratch, "commit-message.txt", &message) {
             Ok(file) => file,
@@ -1801,12 +2280,12 @@ impl<G: Default> App<G> {
                 return;
             }
         };
-        let args = vec![
-            "commit".to_owned(),
-            "--file".to_owned(),
-            file.to_string_lossy().into_owned(),
-        ];
-        let run = self.run_in_view(vec![args]);
+        let file = file.to_string_lossy();
+        let steps = match place {
+            Some((hash, (newest, root))) => reword_steps(hash, &file, newest, root),
+            None => vec![commit_args(&file, amend)],
+        };
+        let run = self.run_in_view(steps);
         if let Some(run) = run {
             self.view_runs.insert(run, AfterRun::Commit);
         }
@@ -1987,6 +2466,419 @@ impl<G: Default> App<G> {
         self.run_in_view(vec![step]);
     }
 
+    /// Whether the branch of the open view's repository can be reset to a
+    /// commit: a branch is checked out and no rebase or merge is in
+    /// progress.
+    pub fn can_reset(&self) -> bool {
+        self.view_snapshot()
+            .is_some_and(|s| can_rewrite(&s.status.head, s.state))
+    }
+
+    /// "Reset to here": move the branch to the commit `hash`. A hard reset
+    /// asks first and says how many files lose their changes; files git
+    /// does not track stay, so they are not counted.
+    pub fn reset_to(&mut self, mode: ResetMode, hash: &str) {
+        if !self.can_reset() {
+            return;
+        }
+        let Some(view) = &self.repo_view else {
+            return;
+        };
+        let step = mode.args(hash);
+        if mode == ResetMode::Hard {
+            let files = match &view.details {
+                Some(Ok(details)) => {
+                    let all: Vec<&FileChange> = details.files.iter().collect();
+                    states_of(&all, &details.states)
+                        .values()
+                        .filter(|state| !state.untracked())
+                        .count()
+                }
+                _ => 0,
+            };
+            self.confirm = Some(PendingRun {
+                command: steps_line(std::slice::from_ref(&step)),
+                job: Job::Steps(vec![step]),
+                repos: vec![view.repo.clone()],
+                ask: Some(hard_reset_question(hash, files)),
+                commit_after: false,
+            });
+            return;
+        }
+        self.run_in_view(vec![step]);
+    }
+
+    /// Whether the commit `hash` of the Commits tab can be reverted: the
+    /// branch can be rewritten and the commit is no merge, which git only
+    /// reverts when told against which parent.
+    pub fn can_revert(&self, hash: &str) -> bool {
+        let Some(view) = &self.repo_view else {
+            return false;
+        };
+        let Some(Ok(details)) = &view.details else {
+            return false;
+        };
+        view.tab == RepoTab::Commits
+            && self.can_reset()
+            && details.commits.iter().any(|c| c.hash == hash && !c.merge)
+    }
+
+    /// "Revert": a new commit that undoes the commit `hash`, with git's
+    /// message. It only adds a commit, so it does not ask. When it stops
+    /// on a conflict it stays stopped, to be continued or aborted.
+    pub fn revert(&mut self, hash: &str) {
+        if self.can_revert(hash) {
+            self.run_in_view(vec![revert_args(hash)]);
+        }
+    }
+
+    /// Whether the commit `hash` of the Commits tab can be reworded,
+    /// dropped or amended with what is staged: the branch can be rewritten
+    /// and the commit is no merge. The first commit of the repository is
+    /// not dropped, and without something staged nothing is amended.
+    pub fn can_rewrite_commit(&self, act: RewriteAct, hash: &str) -> bool {
+        let Some(view) = &self.repo_view else {
+            return false;
+        };
+        let Some(Ok(details)) = &view.details else {
+            return false;
+        };
+        let fits = match act {
+            RewriteAct::Reword => true,
+            RewriteAct::Drop => details.commits.iter().any(|c| c.hash == hash && !c.root),
+            RewriteAct::AmendStaged => details.states.values().any(|s| s.staged()),
+        };
+        fits && view.tab == RepoTab::Commits
+            && self.can_reset()
+            && details.commits.iter().any(|c| c.hash == hash && !c.merge)
+    }
+
+    /// Where the commit `hash` that can be reworded is: whether it is the
+    /// newest of the branch, and whether the first of the repository.
+    fn reword_place(&self, hash: &str) -> Option<(bool, bool)> {
+        if !self.can_rewrite_commit(RewriteAct::Reword, hash) {
+            return None;
+        }
+        let Some(Ok(details)) = &self.repo_view.as_ref()?.details else {
+            return None;
+        };
+        let at = details.commits.iter().position(|c| c.hash == hash)?;
+        let root = details.commits.get(at).is_some_and(|c| c.root);
+        Some((at == 0, root))
+    }
+
+    /// "Reword…", "Drop…" or "Amend with staged" on a commit of the
+    /// Commits tab. git is asked whether the commit is on the upstream
+    /// branch; then the commit box opens with the commit's message, or the
+    /// question before the drop is asked, or what is staged goes into the
+    /// commit. A commit to reword is picked, so its message is read.
+    pub fn start_rewrite(&mut self, act: RewriteAct, hash: &str) {
+        if !self.can_rewrite_commit(act, hash) {
+            return;
+        }
+        let target = DiffTarget::Commit(hash.to_owned());
+        if act == RewriteAct::Reword
+            && self.repo_view.as_ref().and_then(|v| v.selected.as_ref()) != Some(&target)
+        {
+            self.select_in_repo_view(target);
+        }
+        let Some(view) = &mut self.repo_view else {
+            return;
+        };
+        view.rewrite_wanted = Some(RewriteWanted {
+            act,
+            hash: hash.to_owned(),
+            pushed: None,
+        });
+        self.engine
+            .load_on_upstream(view.repo.clone(), hash.to_owned());
+    }
+
+    /// Something a rewrite waits for was read: when all is there, open the
+    /// commit box on the commit to reword, ask before the drop, or amend
+    /// with what is staged, which asks only for a commit on the upstream
+    /// branch.
+    fn rewrite_when_read(&mut self) {
+        let Some(view) = &self.repo_view else {
+            return;
+        };
+        let Some(wanted) = &view.rewrite_wanted else {
+            return;
+        };
+        let Some(pushed) = wanted.pushed else {
+            return;
+        };
+        let (act, hash) = (wanted.act, wanted.hash.clone());
+        let message = if act == RewriteAct::Reword {
+            match &view.diff {
+                None => return,
+                Some(Ok(raw)) => parse_commit(raw).map(|c| c.message),
+                Some(Err(_)) => None,
+            }
+        } else {
+            None
+        };
+        let subject = match &view.details {
+            Some(Ok(details)) => details.commits.iter().find(|c| c.hash == hash),
+            _ => None,
+        }
+        .map(|c| c.subject.clone());
+        let repo = view.repo.clone();
+        if let Some(view) = &mut self.repo_view {
+            view.rewrite_wanted = None;
+        }
+        // The repository may have changed while git was asked.
+        if !self.can_rewrite_commit(act, &hash) {
+            return;
+        }
+        let warning = pushed.then(|| {
+            let tracking = self
+                .view_snapshot()
+                .and_then(|s| s.status.tracking.as_deref());
+            upstream_warning(tracking, act.doing())
+        });
+        match act {
+            RewriteAct::Reword => {
+                let Some(text) = message else {
+                    self.toast("Cannot reword: the commit cannot be read");
+                    return;
+                };
+                self.commit_dialog = Some(CommitDialog {
+                    text,
+                    reword: Some(hash),
+                    warning,
+                    ..CommitDialog::default()
+                });
+            }
+            RewriteAct::Drop => {
+                let step = drop_args(&hash);
+                let subject = subject.unwrap_or_default();
+                self.confirm = Some(PendingRun {
+                    command: steps_line(std::slice::from_ref(&step)),
+                    job: Job::Steps(vec![step]),
+                    repos: vec![repo],
+                    ask: Some(drop_question(&hash, &subject, warning.as_deref())),
+                    commit_after: false,
+                });
+            }
+            RewriteAct::AmendStaged => {
+                let Some((newest, root)) = self.reword_place(&hash) else {
+                    return;
+                };
+                let steps = amend_staged_steps(&hash, newest, root);
+                match warning {
+                    Some(warning) => {
+                        self.confirm = Some(PendingRun {
+                            command: steps_line(&steps),
+                            job: Job::Steps(steps),
+                            repos: vec![repo],
+                            ask: Some(amend_staged_question(&hash, &warning)),
+                            commit_after: false,
+                        });
+                    }
+                    None => {
+                        self.run_in_view(steps);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The parent of the commit `hash` of the Commits tab, when the commit
+    /// can be melded into it: the branch can be rewritten, neither of the
+    /// two is a merge, and the parent is among the commits that were read.
+    fn meld_into(&self, hash: &str) -> Option<&LogEntry> {
+        let view = self.repo_view.as_ref()?;
+        let Some(Ok(details)) = &view.details else {
+            return None;
+        };
+        if view.tab != RepoTab::Commits || !self.can_reset() {
+            return None;
+        }
+        meld_parent(&details.commits, hash)
+    }
+
+    /// Whether the commit `hash` of the Commits tab can be melded into its
+    /// parent.
+    pub fn can_meld(&self, hash: &str) -> bool {
+        self.meld_into(hash).is_some()
+    }
+
+    /// "Fixup into parent…" on a commit of the Commits tab. git is asked
+    /// for both messages and whether the parent is on the upstream branch;
+    /// then the question which message is kept opens.
+    pub fn start_meld(&mut self, hash: &str) {
+        let Some(parent) = self.meld_into(hash).map(|p| p.hash.clone()) else {
+            return;
+        };
+        let Some(view) = &mut self.repo_view else {
+            return;
+        };
+        view.meld_wanted = Some(hash.to_owned());
+        self.engine
+            .load_meld(view.repo.clone(), hash.to_owned(), parent);
+    }
+
+    /// git answered what a meld waits for: ask which message is kept.
+    fn meld_read(&mut self, repo: &Path, hash: &str, facts: Option<MeldFacts>) {
+        // An answer nobody waits for any more is dropped.
+        let Some(view) = self.repo_view.as_mut().filter(|v| v.repo == repo) else {
+            return;
+        };
+        if view.meld_wanted.as_deref() != Some(hash) {
+            return;
+        }
+        view.meld_wanted = None;
+        // The repository may have changed while git was asked.
+        let Some(parent) = self.meld_into(hash).cloned() else {
+            return;
+        };
+        let Some(facts) = facts else {
+            self.toast("Cannot meld: the commits cannot be read");
+            return;
+        };
+        let subject = match self.repo_view.as_ref().and_then(|v| v.details.as_ref()) {
+            Some(Ok(details)) => details.commits.iter().find(|c| c.hash == hash),
+            _ => None,
+        }
+        .map(|c| c.subject.clone())
+        .unwrap_or_default();
+        let warning = facts.pushed.then(|| {
+            let tracking = self
+                .view_snapshot()
+                .and_then(|s| s.status.tracking.as_deref());
+            upstream_warning(tracking, MELDING)
+        });
+        self.meld = Some(MeldAsk {
+            hash: hash.to_owned(),
+            parent: parent.hash,
+            subject,
+            parent_subject: parent.subject,
+            message: facts.message,
+            parent_message: facts.parent_message,
+            warning,
+            selected: 0,
+        });
+    }
+
+    /// An entry of the question of a meld was picked: with one of the two
+    /// messages the meld runs at once; for both the commit box opens with
+    /// them, and committing runs it.
+    pub fn meld_with(&mut self, keep: MeldKeep) {
+        let Some(ask) = self.meld.take() else {
+            return;
+        };
+        if self
+            .meld_into(&ask.hash)
+            .is_none_or(|p| p.hash != ask.parent)
+        {
+            return;
+        }
+        let message = match keep {
+            MeldKeep::Parent => &ask.parent_message,
+            MeldKeep::This => &ask.message,
+            MeldKeep::Both => {
+                self.commit_dialog = Some(CommitDialog {
+                    text: meld_both(&ask.parent_message, &ask.message),
+                    meld: Some((ask.hash, ask.parent)),
+                    warning: ask.warning,
+                    ..CommitDialog::default()
+                });
+                return;
+            }
+        };
+        if let Err(error) = self.run_meld(&ask.hash, message) {
+            self.toast(error);
+        }
+    }
+
+    /// Esc in the question of a meld: nothing is melded.
+    pub fn cancel_meld(&mut self) {
+        self.meld = None;
+    }
+
+    /// Meld the commit `hash` of the open view's repository into its
+    /// parent with `message`, in the output panel like any command. The
+    /// view is read again when it ends.
+    fn run_meld(&mut self, hash: &str, message: &str) -> Result<u64, String> {
+        let Some(repo) = self.repo_view.as_ref().map(|v| v.repo.clone()) else {
+            return Err("No repository is open.".to_owned());
+        };
+        // git takes the file as it is: the message ends with its line.
+        let text = format!("{}\n", message.trim_end());
+        let file = write_scratch_file(&self.scratch, "commit-message.txt", &text)
+            .map_err(|e| format!("Cannot write the message: {e}"))?;
+        let id = self
+            .log
+            .start(&meld_line(hash), std::slice::from_ref(&repo));
+        let job = Job::Meld {
+            hash: hash.to_owned(),
+            file: file.to_string_lossy().into_owned(),
+        };
+        self.engine.run_command(id, &repo, job);
+        self.view_runs.insert(id, AfterRun::Refresh);
+        Ok(id)
+    }
+
+    /// What the repository of the open view is in the middle of: a rebase,
+    /// a merge or the like; `Normal` when nothing is, or nothing was read.
+    pub fn view_state(&self) -> RepoState {
+        self.view_snapshot()
+            .map_or(RepoState::Normal, |snapshot| snapshot.state)
+    }
+
+    /// Continue, skip or abort the operation the repository of the open
+    /// view stopped in. Aborting asks first.
+    pub fn stop_act(&mut self, act: StopAct) {
+        let state = self.view_state();
+        let Some(step) = act.args(state) else {
+            return;
+        };
+        let Some(view) = &self.repo_view else {
+            return;
+        };
+        if act == StopAct::Abort {
+            self.confirm = Some(PendingRun {
+                command: steps_line(std::slice::from_ref(&step)),
+                job: Job::Steps(vec![step]),
+                repos: vec![view.repo.clone()],
+                ask: abort_question(state),
+                commit_after: false,
+            });
+            return;
+        }
+        self.run_in_view(vec![step]);
+    }
+
+    /// Whether the file at `path` in the Files tab is in conflict.
+    pub fn conflicted(&self, path: &str) -> bool {
+        let Some(Ok(details)) = self.repo_view.as_ref().and_then(|v| v.details.as_ref()) else {
+            return false;
+        };
+        details
+            .files
+            .iter()
+            .any(|f| f.path == path && f.kind == ChangeKind::Conflict)
+    }
+
+    /// Solve the conflicted file at `path` with one side's version, whole,
+    /// and stage it.
+    pub fn take_side(&mut self, side: Side, path: &str) {
+        if !self.conflicted(path) {
+            self.toast(format!("{path} is not in conflict"));
+            return;
+        }
+        let Some(Ok(details)) = self.repo_view.as_ref().and_then(|v| v.details.as_ref()) else {
+            return;
+        };
+        let state = details
+            .states
+            .get(path)
+            .copied()
+            .unwrap_or(FileState::guessed(ChangeKind::Conflict));
+        self.run_in_view(take_steps(side, state, path));
+    }
+
     /// The checkbox of a file or folder, or Space: stage what is not
     /// staged yet, or unstage what is staged whole.
     pub fn toggle_staged(&mut self, path: &str) {
@@ -2092,12 +2984,104 @@ impl<G: Default> App<G> {
         }
     }
 
+    /// Card button `index` in the repository of the open view.
+    pub fn run_button_in_view(&mut self, index: usize) {
+        if let Some(repo) = self.repo_view.as_ref().map(|view| view.repo.clone()) {
+            self.run_button(index, &repo);
+        }
+    }
+
     /// Toolbar button `index` on all marked cards.
     pub fn run_button_on_marked(&mut self, index: usize) {
         if let Some(button) = self.config.buttons.get(index).cloned() {
             let repos = self.marked_repos();
             self.start_run(&button.args, repos);
         }
+    }
+
+    /// The marked cards the board shows, each with what `fit` says of its
+    /// snapshot: what to do there, or why it is skipped.
+    fn sort_marked<T>(
+        &self,
+        fit: impl Fn(&Snapshot) -> Result<T, &'static str>,
+    ) -> Vec<(PathBuf, Result<T, &'static str>)> {
+        self.shown_cards()
+            .into_iter()
+            .filter(|card| self.marked.contains(&card.path))
+            .map(|card| {
+                let fits = card.snapshot().map_or(Err("no status"), &fit);
+                (card.path.clone(), fits)
+            })
+            .collect()
+    }
+
+    /// The skipped repositories of an action on the marked ones, as a run
+    /// of the output panel that is done at once: a line for each.
+    fn log_skipped(&mut self, action: &str, skipped: &[(PathBuf, &'static str)]) {
+        if skipped.is_empty() {
+            return;
+        }
+        let repos: Vec<PathBuf> = skipped.iter().map(|(repo, _)| repo.clone()).collect();
+        let id = self.log.start(&skipped_title(action), &repos);
+        for (repo, reason) in skipped {
+            let out = ProcessOutput {
+                exit_code: Some(0),
+                stdout: format!("{}\n", skipped_line(&title(repo), reason)),
+                stderr: String::new(),
+            };
+            self.log.update(id, repo, SectionState::Done(out));
+        }
+    }
+
+    /// Publish on all marked cards: each branch without upstream is
+    /// pushed with its upstream set, as [`App::publish`] does it. Nobody
+    /// is asked: the other repositories are skipped, the ones with several
+    /// remotes and no `origin` too, and the output panel names them.
+    pub fn publish_marked(&mut self) {
+        let mut fitting = Vec::new();
+        let mut skipped = Vec::new();
+        for (repo, fits) in self.sort_marked(publish_unasked) {
+            match fits {
+                Ok(remote) => fitting.push((repo, remote)),
+                Err(reason) => skipped.push((repo, reason)),
+            }
+        }
+        if fitting.is_empty() {
+            if !skipped.is_empty() {
+                self.toast("No marked repository has a new branch");
+            }
+            return;
+        }
+        for (repo, remote) in fitting {
+            self.run_git_in(repo, publish_args(&remote));
+        }
+        self.log_skipped("Publish", &skipped);
+    }
+
+    /// Back to main on all marked cards: each on a branch whose upstream
+    /// is gone goes back as [`App::back_to_main`] does it. Nobody is
+    /// asked: one whose local changes stop the switch is left as it is and
+    /// says so. The output panel names the other repositories as skipped.
+    pub fn back_marked(&mut self) {
+        let fits = |snapshot: &Snapshot| back_skip(snapshot).map_or(Ok(()), Err);
+        let mut fitting = Vec::new();
+        let mut skipped = Vec::new();
+        for (repo, fits) in self.sort_marked(fits) {
+            match fits {
+                Ok(()) => fitting.push(repo),
+                Err(reason) => skipped.push((repo, reason)),
+            }
+        }
+        if fitting.is_empty() {
+            if !skipped.is_empty() {
+                self.toast("No marked repository has a gone upstream");
+            }
+            return;
+        }
+        for repo in fitting {
+            self.back_to_main(&repo, LocalChanges::Skip);
+        }
+        self.log_skipped("Back to main", &skipped);
     }
 
     /// Apply all worker events.
@@ -2225,6 +3209,8 @@ impl<G: Default> App<G> {
                 };
                 if view.selected.as_ref() == Some(&target) {
                     view.diff = Some(result);
+                    self.amend_when_read();
+                    self.rewrite_when_read();
                 } else if let DiffTarget::CommitFile { hash, path } = target
                     && view.selected == Some(DiffTarget::Commit(hash))
                     && let Some(slot) = view.unfolded.get_mut(&path)
@@ -2232,6 +3218,20 @@ impl<G: Default> App<G> {
                     *slot = Some(result);
                 }
             }
+            Event::OnUpstream { repo, hash, on } => {
+                // An answer nobody waits for any more is dropped.
+                let wanted = self
+                    .repo_view
+                    .as_mut()
+                    .filter(|v| v.repo == repo)
+                    .and_then(|v| v.rewrite_wanted.as_mut())
+                    .filter(|w| w.hash == hash);
+                if let Some(wanted) = wanted {
+                    wanted.pushed = Some(on);
+                    self.rewrite_when_read();
+                }
+            }
+            Event::MeldRead { repo, hash, facts } => self.meld_read(&repo, &hash, facts),
         }
     }
 
@@ -2379,6 +3379,8 @@ pub(crate) mod tests {
         pub snapshot: Mutex<Option<Snapshot>>,
         /// What the chips were read for.
         pub chip_reads: Mutex<Vec<ChipQuery>>,
+        /// The commits that are on the upstream branch, by hash.
+        pub pushed: Mutex<Vec<String>>,
     }
 
     pub fn snapshot(counts: Counts, upstream: Upstream, branches: &[&str]) -> Snapshot {
@@ -2418,6 +3420,9 @@ pub(crate) mod tests {
                 Vec::new()
             },
             subject: format!("Commit number {i}"),
+            merge: false,
+            root: false,
+            parent: None,
         }
     }
 
@@ -2437,6 +3442,48 @@ pub(crate) mod tests {
                 url: Some("https://example.org/pr".into()),
                 hint: String::new(),
             }]
+        }
+
+        fn on_upstream(&self, _dir: &Path, hash: &str) -> bool {
+            self.pushed.lock().unwrap().iter().any(|h| h == hash)
+        }
+
+        /// A meld is recorded with the runs, as `meld <hash> <file>`.
+        fn meld(&self, dir: &Path, hash: &str, file: &str) -> io::Result<ProcessOutput> {
+            let args = vec!["meld".to_owned(), hash.to_owned(), file.to_owned()];
+            self.runs.lock().unwrap().push((dir.to_path_buf(), args));
+            Ok(ProcessOutput {
+                exit_code: Some(0),
+                stdout: String::new(),
+                stderr: String::new(),
+            })
+        }
+
+        /// A way back to main is recorded with the runs, as
+        /// `back <remote> <old> <what local changes do>`.
+        fn back_to_main(&self, dir: &Path, back: &BackToMain) -> io::Result<ProcessOutput> {
+            let args = vec![
+                "back".to_owned(),
+                back.remote.clone(),
+                back.old.clone(),
+                format!("{:?}", back.changes),
+            ];
+            self.runs.lock().unwrap().push((dir.to_path_buf(), args));
+            Ok(ProcessOutput {
+                exit_code: Some(0),
+                stdout: String::new(),
+                stderr: String::new(),
+            })
+        }
+
+        /// Every commit has a message of two paragraphs that name it.
+        fn meld_facts(&self, _dir: &Path, hash: &str, parent: &str) -> Option<MeldFacts> {
+            let message = |hash: &str| format!("Subject of {hash}\n\nBody of {hash}.");
+            Some(MeldFacts {
+                pushed: self.pushed.lock().unwrap().iter().any(|h| h == parent),
+                parent_message: message(parent),
+                message: message(hash),
+            })
         }
 
         fn apply_commit(&self, dir: &Path, source: &Path, hash: &str) -> io::Result<ProcessOutput> {
@@ -3631,6 +4678,89 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_newest_commit_is_amended_with_its_whole_message_and_a_pushed_one_warns() {
+        use crate::domain::details::parse_log;
+        let backend = Arc::new(FakeBackend::default());
+        *backend.details.lock().unwrap() = Some(Details {
+            commits: parse_log(
+                "aaaa\taa\tAda\t2\tthen\t\tFix the thing\nbbbb\tbb\tAda\t1\tthen\t\tolder\n",
+            ),
+            ..Details::default()
+        });
+        let tracking = |ahead| {
+            let mut snap = snapshot(
+                Counts::default(),
+                Upstream::Tracking { ahead, behind: 0 },
+                &["main"],
+            );
+            snap.status.tracking = Some("origin/main".into());
+            snap
+        };
+        // A probe after the commit reads what the card has by then.
+        *backend.snapshot.lock().unwrap() = Some(tracking(1));
+        let mut app = app_with(backend.clone(), None);
+        let mut card = Card::new("/x/a".into());
+        card.probe = Some(Ok(tracking(0)));
+        app.cards = vec![card];
+        app.open_repo_view(Path::new("/x/a"));
+        settle(&mut app, |a| {
+            a.repo_view.as_ref().unwrap().details.is_some()
+        });
+
+        // Only the Commits tab has a commit to amend: the newest.
+        app.switch_repo_tab(RepoTab::Reflog);
+        assert_eq!(app.amendable(), None);
+        app.switch_repo_tab(RepoTab::Commits);
+        assert_eq!(app.amendable(), Some("aaaa"));
+
+        // The commit is picked and read; then the box has its whole
+        // message, and says that the commit is on the upstream.
+        app.start_amend();
+        assert!(app.commit_dialog.is_none(), "the message is not read yet");
+        settle(&mut app, |a| a.commit_dialog.is_some());
+        let dialog = app.commit_dialog.clone().unwrap();
+        assert_eq!(dialog.text, "Fix the thing\n\nBecause it was broken.");
+        assert!(dialog.amend);
+        assert_eq!(
+            dialog.warning.as_deref(),
+            Some("This commit is already on origin/main; amending it needs a force push.")
+        );
+        assert_eq!(
+            app.repo_view.as_ref().unwrap().selected,
+            Some(DiffTarget::Commit("aaaa".into()))
+        );
+        app.cancel_commit();
+
+        // Not in a rebase, and not without a branch.
+        let mut rebasing = tracking(1);
+        rebasing.state = RepoState::Rebasing;
+        app.cards[0].probe = Some(Ok(rebasing));
+        assert_eq!(app.amendable(), None);
+        app.start_amend();
+        assert!(app.commit_dialog.is_none());
+        let mut detached = tracking(1);
+        detached.status.head = Head::Detached("aaaa".into());
+        app.cards[0].probe = Some(Ok(detached));
+        assert_eq!(app.amendable(), None);
+
+        // An unpushed commit is amended without a warning, with nothing
+        // staged too: the picked commit is read, so the box opens at once.
+        app.cards[0].probe = Some(Ok(tracking(1)));
+        app.start_amend();
+        let dialog = app.commit_dialog.as_mut().expect("opens at once");
+        assert_eq!(dialog.warning, None);
+        dialog.text = "Fix the thing better".into();
+        app.send_commit();
+        settle(&mut app, |a| a.commit_dialog.is_none());
+        let args = backend.runs.lock().unwrap().last().unwrap().1.clone();
+        assert_eq!(args[..3], ["commit", "--amend", "--file"]);
+        assert_eq!(
+            std::fs::read_to_string(&args[3]).unwrap(),
+            "Fix the thing better"
+        );
+    }
+
+    #[test]
     fn a_checkout_stopped_by_local_changes_offers_to_stash_them() {
         use crate::domain::graph::{GraphRef, RefKind};
         let backend = Arc::new(FakeBackend::default());
@@ -3788,6 +4918,878 @@ pub(crate) mod tests {
             backend.runs.lock().unwrap()[1].1,
             ["stash", "pop", "stash@{0}"]
         );
+    }
+
+    #[test]
+    fn a_stopped_rebase_continues_skips_and_aborts_after_asking() {
+        use crate::domain::details::ChangeKind;
+        use crate::domain::staging::FileState;
+        use crate::domain::stopped::{Side, StopAct};
+        let backend = Arc::new(FakeBackend::default());
+        let state = |index, worktree| FileState { index, worktree };
+        *backend.details.lock().unwrap() = Some(Details {
+            files: vec![
+                FileChange {
+                    path: "clash.rs".into(),
+                    kind: ChangeKind::Conflict,
+                },
+                FileChange {
+                    path: "gone.rs".into(),
+                    kind: ChangeKind::Conflict,
+                },
+                FileChange {
+                    path: "fine.rs".into(),
+                    kind: ChangeKind::Modified,
+                },
+            ],
+            states: [
+                ("clash.rs".to_string(), state('U', 'U')),
+                ("gone.rs".to_string(), state('U', 'D')),
+                ("fine.rs".to_string(), state('M', '.')),
+            ]
+            .into_iter()
+            .collect(),
+            ..Details::default()
+        });
+        let mut app = app_with(backend.clone(), None);
+        app.cards = vec![Card::new(PathBuf::from("/x/a"))];
+        let runs = || -> Vec<String> {
+            let runs = backend.runs.lock().unwrap();
+            runs.iter().map(|r| r.1.join(" ")).collect()
+        };
+        let in_state = |app: &mut App, state: RepoState| {
+            let mut snap = snapshot(Counts::default(), Upstream::None, &["main"]);
+            snap.state = state;
+            // The card is read again after every command, and what was
+            // read before may still be on its way: set anew before each act.
+            *backend.snapshot.lock().unwrap() = Some(snap.clone());
+            app.cards[0].probe = Some(Ok(snap));
+        };
+        app.open_repo_view(Path::new("/x/a"));
+        settle(&mut app, |a| {
+            a.repo_view.as_ref().unwrap().details.is_some()
+        });
+
+        // Nothing is in progress: nothing is offered and nothing runs.
+        in_state(&mut app, RepoState::Normal);
+        assert_eq!(app.view_state(), RepoState::Normal);
+        app.stop_act(StopAct::Continue);
+        app.stop_act(StopAct::Abort);
+        assert!(app.confirm.is_none());
+        assert!(runs().is_empty());
+
+        in_state(&mut app, RepoState::Rebasing);
+        assert_eq!(app.view_state(), RepoState::Rebasing);
+        let read = *backend.details_read.lock().unwrap();
+        app.stop_act(StopAct::Continue);
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 1);
+        assert_eq!(runs()[0], "-c core.editor=true rebase --continue");
+        // The view is read again when the command ended.
+        settle(&mut app, |_| *backend.details_read.lock().unwrap() > read);
+        in_state(&mut app, RepoState::Rebasing);
+        app.stop_act(StopAct::Skip);
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 2);
+        assert_eq!(runs()[1], "rebase --skip");
+
+        in_state(&mut app, RepoState::Rebasing);
+        app.stop_act(StopAct::Abort);
+        let pending = app.confirm.clone().expect("an abort asks");
+        assert_eq!(pending.repos, [PathBuf::from("/x/a")]);
+        let (heading, question) = pending.ask.unwrap();
+        assert_eq!(heading, "Abort rebase");
+        assert_eq!(
+            question,
+            "Abort the rebase? The branch goes back to where it was."
+        );
+        assert_eq!(runs().len(), 2, "nothing ran yet");
+        app.cancel_run();
+        assert_eq!(runs().len(), 2);
+        in_state(&mut app, RepoState::Rebasing);
+        app.stop_act(StopAct::Abort);
+        app.confirm_run();
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 3);
+        assert_eq!(runs()[2], "rebase --abort");
+
+        // A merge has nothing to skip.
+        in_state(&mut app, RepoState::Merging);
+        app.stop_act(StopAct::Skip);
+        assert_eq!(runs().len(), 3);
+
+        // A conflicted file is solved one way and staged; a side that
+        // deleted the file takes it away.
+        assert!(app.conflicted("clash.rs") && !app.conflicted("fine.rs"));
+        app.take_side(Side::Theirs, "clash.rs");
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 5);
+        assert_eq!(
+            runs()[3..],
+            [
+                "--literal-pathspecs checkout --theirs -- clash.rs",
+                "--literal-pathspecs add -- clash.rs",
+            ]
+        );
+        app.take_side(Side::Theirs, "gone.rs");
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 6);
+        assert_eq!(runs()[5], "--literal-pathspecs rm -- gone.rs");
+        app.take_side(Side::Ours, "fine.rs");
+        assert!(
+            app.toasts
+                .iter()
+                .any(|t| t.text == "fine.rs is not in conflict")
+        );
+        assert_eq!(runs().len(), 6);
+    }
+
+    #[test]
+    fn the_branch_is_reset_to_a_commit_and_a_hard_reset_asks_with_the_files_lost() {
+        use crate::domain::details::ChangeKind;
+        use crate::domain::rewrite::ResetMode;
+        use crate::domain::staging::FileState;
+        let backend = Arc::new(FakeBackend::default());
+        let file = |path: &str, kind| FileChange {
+            path: path.into(),
+            kind,
+        };
+        let state = |index, worktree| FileState { index, worktree };
+        *backend.details.lock().unwrap() = Some(Details {
+            files: vec![
+                file("staged.rs", ChangeKind::Modified),
+                file("changed.rs", ChangeKind::Modified),
+                file("new.txt", ChangeKind::Added),
+            ],
+            states: [
+                ("staged.rs".to_string(), state('M', '.')),
+                ("changed.rs".to_string(), state('.', 'M')),
+                ("new.txt".to_string(), state('?', '?')),
+            ]
+            .into_iter()
+            .collect(),
+            ..Details::default()
+        });
+        let mut app = app_with(backend.clone(), None);
+        app.cards = vec![Card::new(PathBuf::from("/x/a"))];
+        let runs = || -> Vec<String> {
+            let runs = backend.runs.lock().unwrap();
+            runs.iter().map(|r| r.1.join(" ")).collect()
+        };
+        // The card is read again after every command, and what was read
+        // before may still be on its way: set anew before each act.
+        let read_as = |app: &mut App, snap: Snapshot| {
+            *backend.snapshot.lock().unwrap() = Some(snap.clone());
+            app.cards[0].probe = Some(Ok(snap));
+        };
+        let on_main = || snapshot(Counts::default(), Upstream::None, &["main"]);
+
+        // Without an open view there is nothing to reset.
+        read_as(&mut app, on_main());
+        assert!(!app.can_reset());
+        app.reset_to(ResetMode::Soft, "aaaa1111bbbb");
+        assert!(runs().is_empty());
+
+        app.open_repo_view(Path::new("/x/a"));
+        settle(&mut app, |a| {
+            a.repo_view.as_ref().unwrap().details.is_some()
+        });
+
+        // Not in a rebase, and not without a branch.
+        let mut rebasing = on_main();
+        rebasing.state = RepoState::Rebasing;
+        read_as(&mut app, rebasing);
+        assert!(!app.can_reset());
+        app.reset_to(ResetMode::Hard, "aaaa1111bbbb");
+        let mut detached = on_main();
+        detached.status.head = Head::Detached("aaaa111".into());
+        read_as(&mut app, detached);
+        assert!(!app.can_reset());
+        app.reset_to(ResetMode::Mixed, "aaaa1111bbbb");
+        assert!(app.confirm.is_none());
+        assert!(runs().is_empty());
+
+        // Soft and mixed run at once, and the view is read again.
+        read_as(&mut app, on_main());
+        assert!(app.can_reset());
+        let read = *backend.details_read.lock().unwrap();
+        app.reset_to(ResetMode::Soft, "aaaa1111bbbb");
+        assert!(app.confirm.is_none());
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 1);
+        assert_eq!(runs()[0], "reset --soft aaaa1111bbbb");
+        settle(&mut app, |_| *backend.details_read.lock().unwrap() > read);
+        read_as(&mut app, on_main());
+        app.reset_to(ResetMode::Mixed, "aaaa1111bbbb");
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 2);
+        assert_eq!(runs()[1], "reset --mixed aaaa1111bbbb");
+
+        // Hard asks first; the file git does not track is not lost.
+        read_as(&mut app, on_main());
+        app.reset_to(ResetMode::Hard, "aaaa1111bbbb");
+        let pending = app.confirm.clone().expect("a hard reset asks");
+        assert_eq!(pending.repos, [PathBuf::from("/x/a")]);
+        let (heading, question) = pending.ask.unwrap();
+        assert_eq!(heading, "Reset hard");
+        assert_eq!(
+            question,
+            "Reset hard to aaaa111? 2 files with uncommitted changes are thrown away."
+        );
+        assert_eq!(runs().len(), 2, "nothing ran yet");
+        app.cancel_run();
+        assert_eq!(runs().len(), 2);
+        read_as(&mut app, on_main());
+        app.reset_to(ResetMode::Hard, "aaaa1111bbbb");
+        let read = *backend.details_read.lock().unwrap();
+        app.confirm_run();
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 3);
+        assert_eq!(runs()[2], "reset --hard aaaa1111bbbb");
+        settle(&mut app, |_| *backend.details_read.lock().unwrap() > read);
+    }
+
+    #[test]
+    fn a_commit_is_reworded_or_dropped_once_git_said_whether_it_is_pushed() {
+        use crate::domain::details::{RepoTab, parse_log};
+        use crate::domain::rewrite::RewriteAct::{Drop, Reword};
+        let backend = Arc::new(FakeBackend::default());
+        *backend.details.lock().unwrap() = Some(Details {
+            commits: parse_log(
+                "aaaa1111\taaaa111\tAda\t4\tthen\t\tNewest\tbbbb2222\n\
+                 bbbb2222\tbbbb222\tAda\t3\tthen\t\tMerge side\tcccc3333 eeee5555\n\
+                 cccc3333\tcccc333\tAda\t2\tthen\t\tOlder one\tdddd4444\n\
+                 dddd4444\tdddd444\tAda\t1\tthen\t\tFirst\t\n",
+            ),
+            ..Details::default()
+        });
+        // What git says is on the upstream branch.
+        *backend.pushed.lock().unwrap() = vec!["cccc3333".into(), "dddd4444".into()];
+        let mut app = app_with(backend.clone(), None);
+        app.cards = vec![Card::new(PathBuf::from("/x/a"))];
+        let runs = || -> Vec<Vec<String>> {
+            let runs = backend.runs.lock().unwrap();
+            runs.iter().map(|r| r.1.clone()).collect()
+        };
+        // The card is read again after every command, and what was read
+        // before may still be on its way: set anew before each act.
+        let read_as = |app: &mut App, snap: Snapshot| {
+            *backend.snapshot.lock().unwrap() = Some(snap.clone());
+            app.cards[0].probe = Some(Ok(snap));
+        };
+        let on_main = || {
+            let upstream = Upstream::Tracking {
+                ahead: 2,
+                behind: 0,
+            };
+            let mut snap = snapshot(Counts::default(), upstream, &["main"]);
+            snap.status.tracking = Some("origin/main".into());
+            snap
+        };
+
+        // Without an open view there is nothing to rewrite.
+        read_as(&mut app, on_main());
+        assert!(!app.can_rewrite_commit(Reword, "aaaa1111"));
+        app.start_rewrite(Drop, "aaaa1111");
+
+        app.open_repo_view(Path::new("/x/a"));
+        settle(&mut app, |a| {
+            a.repo_view.as_ref().unwrap().details.is_some()
+        });
+
+        // Only in the Commits tab.
+        read_as(&mut app, on_main());
+        app.switch_repo_tab(RepoTab::Reflog);
+        assert!(!app.can_rewrite_commit(Reword, "aaaa1111"));
+        assert!(!app.can_rewrite_commit(Drop, "aaaa1111"));
+        app.start_rewrite(Reword, "aaaa1111");
+        app.switch_repo_tab(RepoTab::Commits);
+
+        // Not in a rebase.
+        let mut rebasing = on_main();
+        rebasing.state = RepoState::Rebasing;
+        read_as(&mut app, rebasing.clone());
+        assert!(!app.can_rewrite_commit(Reword, "aaaa1111"));
+        app.start_rewrite(Drop, "aaaa1111");
+        assert!(app.repo_view.as_ref().unwrap().rewrite_wanted.is_none());
+
+        // A merge is neither reworded nor dropped; the first commit of the
+        // repository is reworded only; a commit that is not listed neither.
+        read_as(&mut app, on_main());
+        assert!(app.can_rewrite_commit(Reword, "aaaa1111"));
+        assert!(app.can_rewrite_commit(Drop, "aaaa1111"));
+        assert!(!app.can_rewrite_commit(Reword, "bbbb2222"));
+        assert!(!app.can_rewrite_commit(Drop, "bbbb2222"));
+        assert!(app.can_rewrite_commit(Reword, "dddd4444"));
+        assert!(!app.can_rewrite_commit(Drop, "dddd4444"));
+        assert!(!app.can_rewrite_commit(Reword, "ffff6666"));
+        app.start_rewrite(Drop, "dddd4444");
+        app.start_rewrite(Reword, "bbbb2222");
+        assert!(app.repo_view.as_ref().unwrap().rewrite_wanted.is_none());
+        assert!(runs().is_empty());
+
+        // A drop asks first, once git answered; a pushed commit warns.
+        app.start_rewrite(Drop, "cccc3333");
+        assert!(app.confirm.is_none(), "git has not answered yet");
+        settle(&mut app, |a| a.confirm.is_some());
+        let pending = app.confirm.clone().unwrap();
+        assert_eq!(pending.repos, [PathBuf::from("/x/a")]);
+        let (heading, question) = pending.ask.unwrap();
+        assert_eq!(heading, "Drop commit");
+        assert_eq!(
+            question,
+            "Drop cccc333 \"Older one\"? The commit is removed from the branch. \
+             This commit is already on origin/main; dropping it needs a force push."
+        );
+        assert!(app.repo_view.as_ref().unwrap().rewrite_wanted.is_none());
+        assert!(runs().is_empty(), "nothing ran yet");
+        app.confirm_run();
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 1);
+        assert_eq!(
+            runs()[0],
+            [
+                "rebase",
+                "--autostash",
+                "--rebase-merges",
+                "--onto",
+                "cccc3333^",
+                "cccc3333"
+            ]
+        );
+
+        // An unpushed commit is dropped without the warning.
+        read_as(&mut app, on_main());
+        app.start_rewrite(Drop, "aaaa1111");
+        settle(&mut app, |a| a.confirm.is_some());
+        assert_eq!(
+            app.confirm.clone().unwrap().ask.unwrap().1,
+            "Drop aaaa111 \"Newest\"? The commit is removed from the branch."
+        );
+        app.cancel_run();
+        assert_eq!(runs().len(), 1);
+
+        // An older commit is picked and reworded in the commit box, which
+        // has its whole message and warns for a pushed commit.
+        read_as(&mut app, on_main());
+        app.start_rewrite(Reword, "cccc3333");
+        assert!(app.commit_dialog.is_none(), "nothing is read yet");
+        settle(&mut app, |a| a.commit_dialog.is_some());
+        let dialog = app.commit_dialog.clone().unwrap();
+        assert_eq!(dialog.title(), "Reword cccc333");
+        assert_eq!(dialog.reword.as_deref(), Some("cccc3333"));
+        assert!(!dialog.amend);
+        assert_eq!(dialog.text, "Fix the thing\n\nBecause it was broken.");
+        assert_eq!(
+            dialog.warning.as_deref(),
+            Some("This commit is already on origin/main; rewording it needs a force push.")
+        );
+        assert_eq!(
+            app.repo_view.as_ref().unwrap().selected,
+            Some(DiffTarget::Commit("cccc3333".into()))
+        );
+        // Sending writes a commit that carries the message, and a rebase
+        // that needs no editor folds it in.
+        app.commit_dialog.as_mut().unwrap().text = "Older, better".into();
+        app.send_commit();
+        settle(&mut app, |a| a.commit_dialog.is_none());
+        let ran = runs();
+        assert_eq!(ran.len(), 3);
+        assert_eq!(ran[1][..4], ["commit", "--only", "--allow-empty", "--file"]);
+        assert_eq!(
+            std::fs::read_to_string(&ran[1][4]).unwrap(),
+            "amend! cccc3333\n\nOlder, better"
+        );
+        assert_eq!(
+            ran[2],
+            [
+                "-c",
+                "sequence.editor=true",
+                "rebase",
+                "-i",
+                "--autosquash",
+                "--autostash",
+                "--rebase-merges",
+                "cccc3333^"
+            ]
+        );
+
+        // The first commit of the repository is rebased from the root.
+        read_as(&mut app, on_main());
+        app.start_rewrite(Reword, "dddd4444");
+        settle(&mut app, |a| a.commit_dialog.is_some());
+        assert_eq!(
+            app.commit_dialog.as_ref().unwrap().title(),
+            "Reword dddd444"
+        );
+        app.send_commit();
+        settle(&mut app, |a| a.commit_dialog.is_none());
+        let ran = runs();
+        assert_eq!(ran.len(), 5);
+        assert_eq!(ran[4].last().map(String::as_str), Some("--root"));
+
+        // The newest commit is amended, message only, and does not warn.
+        read_as(&mut app, on_main());
+        app.start_rewrite(Reword, "aaaa1111");
+        settle(&mut app, |a| a.commit_dialog.is_some());
+        let dialog = app.commit_dialog.as_mut().unwrap();
+        assert_eq!(dialog.warning, None);
+        dialog.text = "Newest, better".into();
+        app.send_commit();
+        settle(&mut app, |a| a.commit_dialog.is_none());
+        let ran = runs();
+        assert_eq!(ran.len(), 6);
+        assert_eq!(ran[5][..4], ["commit", "--amend", "--only", "--file"]);
+        assert_eq!(
+            std::fs::read_to_string(&ran[5][4]).unwrap(),
+            "Newest, better"
+        );
+
+        // A message that cannot be sent any more says so and runs nothing.
+        read_as(&mut app, on_main());
+        app.start_rewrite(Reword, "cccc3333");
+        settle(&mut app, |a| a.commit_dialog.is_some());
+        read_as(&mut app, rebasing);
+        app.send_commit();
+        let dialog = app.commit_dialog.clone().unwrap();
+        assert_eq!(
+            dialog.error.as_deref(),
+            Some("This commit cannot be reworded now.")
+        );
+        assert_eq!(dialog.running, None);
+        assert_eq!(runs().len(), 6);
+    }
+
+    #[test]
+    fn a_commit_is_melded_into_its_parent_with_the_message_that_was_picked() {
+        use crate::domain::details::{RepoTab, parse_log};
+        let backend = Arc::new(FakeBackend::default());
+        *backend.details.lock().unwrap() = Some(Details {
+            commits: parse_log(
+                "aaaa1111\taaaa111\tAda\t6\tthen\t\tNewest\tbbbb2222\n\
+                 bbbb2222\tbbbb222\tAda\t5\tthen\t\tOn the merge\tcccc3333\n\
+                 cccc3333\tcccc333\tAda\t4\tthen\t\tMerge side\tdddd4444 9999aaaa\n\
+                 dddd4444\tdddd444\tAda\t3\tthen\t\tFix a typo\teeee5555\n\
+                 eeee5555\teeee555\tAda\t2\tthen\t\tAdd the thing\tffff6666\n\
+                 ffff6666\tffff666\tAda\t1\tthen\t\tLast that was read\t00001111\n",
+            ),
+            ..Details::default()
+        });
+        // What git says is on the upstream branch.
+        *backend.pushed.lock().unwrap() = vec!["eeee5555".into(), "ffff6666".into()];
+        let mut app = app_with(backend.clone(), None);
+        app.cards = vec![Card::new(PathBuf::from("/x/a"))];
+        let runs = || -> Vec<Vec<String>> {
+            let runs = backend.runs.lock().unwrap();
+            runs.iter().map(|r| r.1.clone()).collect()
+        };
+        // The card is read again after every command, and what was read
+        // before may still be on its way: set anew before each act.
+        let read_as = |app: &mut App, snap: Snapshot| {
+            *backend.snapshot.lock().unwrap() = Some(snap.clone());
+            app.cards[0].probe = Some(Ok(snap));
+        };
+        let on_main = || {
+            let upstream = Upstream::Tracking {
+                ahead: 4,
+                behind: 0,
+            };
+            let mut snap = snapshot(Counts::default(), upstream, &["main"]);
+            snap.status.tracking = Some("origin/main".into());
+            snap
+        };
+        let waits = |app: &App| app.repo_view.as_ref().unwrap().meld_wanted.is_some();
+
+        // Without an open view there is nothing to meld.
+        read_as(&mut app, on_main());
+        assert!(!app.can_meld("aaaa1111"));
+        app.start_meld("aaaa1111");
+
+        app.open_repo_view(Path::new("/x/a"));
+        settle(&mut app, |a| {
+            a.repo_view.as_ref().unwrap().details.is_some()
+        });
+
+        // Only in the Commits tab, and not in a rebase.
+        read_as(&mut app, on_main());
+        app.switch_repo_tab(RepoTab::Reflog);
+        assert!(!app.can_meld("aaaa1111"));
+        app.start_meld("aaaa1111");
+        assert!(!waits(&app));
+        app.switch_repo_tab(RepoTab::Commits);
+        let mut rebasing = on_main();
+        rebasing.state = RepoState::Rebasing;
+        read_as(&mut app, rebasing.clone());
+        assert!(!app.can_meld("aaaa1111"));
+        app.start_meld("aaaa1111");
+        assert!(!waits(&app));
+
+        // Not into a merge, not a merge, not when the parent was not read
+        // yet, and not what is not listed.
+        read_as(&mut app, on_main());
+        assert!(app.can_meld("aaaa1111"));
+        assert!(!app.can_meld("bbbb2222"));
+        assert!(!app.can_meld("cccc3333"));
+        assert!(app.can_meld("dddd4444"));
+        assert!(app.can_meld("eeee5555"));
+        assert!(!app.can_meld("ffff6666"));
+        assert!(!app.can_meld("12345678"));
+        app.start_meld("bbbb2222");
+        app.start_meld("ffff6666");
+        assert!(!waits(&app));
+
+        // The question opens once git answered, on the parent's message;
+        // the parent is not pushed, so nothing warns.
+        app.start_meld("aaaa1111");
+        assert!(app.meld.is_none(), "git has not answered yet");
+        settle(&mut app, |a| a.meld.is_some());
+        assert!(!waits(&app));
+        let ask = app.meld.clone().unwrap();
+        assert_eq!(ask.title(), "Meld aaaa111 into bbbb222");
+        assert_eq!(
+            ask.labels(),
+            [
+                "Keep \"On the merge\"",
+                "Keep \"Newest\"",
+                "Both, edit\u{2026}"
+            ]
+        );
+        assert_eq!((ask.selected, ask.warning.as_deref()), (0, None));
+        assert!(runs().is_empty(), "nothing ran yet");
+        // Esc melds nothing.
+        app.cancel_meld();
+        assert!(app.meld.is_none());
+        app.meld_with(MeldKeep::Parent);
+        assert!(runs().is_empty());
+
+        // The parent's message makes a plain fixup, at once.
+        app.start_meld("aaaa1111");
+        settle(&mut app, |a| a.meld.is_some());
+        app.meld_with(MeldKeep::Parent);
+        assert!(app.meld.is_none() && app.commit_dialog.is_none());
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 1);
+        let ran = runs();
+        assert_eq!(ran[0][..2], ["meld", "aaaa1111"]);
+        assert_eq!(
+            std::fs::read_to_string(&ran[0][2]).unwrap(),
+            "Subject of bbbb2222\n\nBody of bbbb2222.\n"
+        );
+        assert_eq!(
+            app.log.last().unwrap().command,
+            "commit-tree aaaa111^{tree} && git rebase --autostash --rebase-merges \
+             --onto <melded> aaaa111"
+        );
+
+        // The commit's own message; a parent on the upstream branch warns.
+        read_as(&mut app, on_main());
+        app.start_meld("dddd4444");
+        settle(&mut app, |a| a.meld.is_some());
+        let warning = "This commit is already on origin/main; melding it needs a force push.";
+        assert_eq!(app.meld.as_ref().unwrap().warning.as_deref(), Some(warning));
+        app.meld_with(MeldKeep::This);
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 2);
+        let ran = runs();
+        assert_eq!(ran[1][..2], ["meld", "dddd4444"]);
+        assert_eq!(
+            std::fs::read_to_string(&ran[1][2]).unwrap(),
+            "Subject of dddd4444\n\nBody of dddd4444.\n"
+        );
+
+        // Both: the commit box with the parent's message, a blank line and
+        // the commit's; committing melds with what was written.
+        read_as(&mut app, on_main());
+        app.start_meld("dddd4444");
+        settle(&mut app, |a| a.meld.is_some());
+        app.meld_with(MeldKeep::Both);
+        assert!(app.meld.is_none());
+        let dialog = app.commit_dialog.clone().unwrap();
+        assert_eq!(dialog.title(), "Meld dddd444 into eeee555");
+        assert_eq!(
+            dialog.meld,
+            Some(("dddd4444".to_owned(), "eeee5555".to_owned()))
+        );
+        assert_eq!(
+            dialog.text,
+            "Subject of eeee5555\n\nBody of eeee5555.\n\n\
+             Subject of dddd4444\n\nBody of dddd4444."
+        );
+        assert_eq!(dialog.warning.as_deref(), Some(warning));
+        assert_eq!(runs().len(), 2, "nothing ran yet");
+        // An empty message is not sent.
+        app.commit_dialog.as_mut().unwrap().text = "  \n".into();
+        app.send_commit();
+        let dialog = app.commit_dialog.clone().unwrap();
+        assert_eq!(dialog.error.as_deref(), Some("Write a message first."));
+        app.commit_dialog.as_mut().unwrap().text = "Add the thing, rightly".into();
+        app.send_commit();
+        assert!(app.commit_dialog.as_ref().unwrap().running.is_some());
+        settle(&mut app, |a| a.commit_dialog.is_none());
+        let ran = runs();
+        assert_eq!(ran.len(), 3);
+        assert_eq!(ran[2][..2], ["meld", "dddd4444"]);
+        assert_eq!(
+            std::fs::read_to_string(&ran[2][2]).unwrap(),
+            "Add the thing, rightly\n"
+        );
+
+        // A message that cannot be sent any more says so and runs nothing.
+        read_as(&mut app, on_main());
+        app.start_meld("dddd4444");
+        settle(&mut app, |a| a.meld.is_some());
+        app.meld_with(MeldKeep::Both);
+        read_as(&mut app, rebasing);
+        app.send_commit();
+        let dialog = app.commit_dialog.clone().unwrap();
+        assert_eq!(
+            dialog.error.as_deref(),
+            Some("These commits cannot be melded now.")
+        );
+        assert_eq!(dialog.running, None);
+        app.cancel_commit();
+
+        // A question that is answered after the repository changed melds
+        // nothing, and closing the view closes the question.
+        app.meld = Some(ask.clone());
+        app.meld_with(MeldKeep::Parent);
+        assert!(app.meld.is_none());
+        app.meld = Some(ask);
+        app.close_repo_view();
+        assert!(app.meld.is_none());
+        assert_eq!(runs().len(), 3);
+    }
+
+    #[test]
+    fn what_is_staged_goes_into_a_commit_and_a_pushed_one_asks_first() {
+        use crate::domain::details::{RepoTab, parse_log};
+        use crate::domain::rewrite::RewriteAct::AmendStaged;
+        use crate::domain::staging::FileState;
+        let staged = FileState {
+            index: 'M',
+            worktree: '.',
+        };
+        let backend = Arc::new(FakeBackend::default());
+        *backend.details.lock().unwrap() = Some(Details {
+            commits: parse_log(
+                "aaaa1111\taaaa111\tAda\t5\tthen\t\tNewest\tabab0000\n\
+                 abab0000\tabab000\tAda\t4\tthen\t\tSecond\tbbbb2222\n\
+                 bbbb2222\tbbbb222\tAda\t3\tthen\t\tMerge side\tcccc3333 eeee5555\n\
+                 cccc3333\tcccc333\tAda\t2\tthen\t\tOlder one\tdddd4444\n\
+                 dddd4444\tdddd444\tAda\t1\tthen\t\tFirst\t\n",
+            ),
+            states: [("src/a.rs".to_owned(), staged)].into(),
+            ..Details::default()
+        });
+        // What git says is on the upstream branch.
+        *backend.pushed.lock().unwrap() = vec!["cccc3333".into(), "dddd4444".into()];
+        let mut app = app_with(backend.clone(), None);
+        app.cards = vec![Card::new(PathBuf::from("/x/a"))];
+        let runs = || -> Vec<Vec<String>> {
+            let runs = backend.runs.lock().unwrap();
+            runs.iter().map(|r| r.1.clone()).collect()
+        };
+        // The card is read again after every command, and what was read
+        // before may still be on its way: set anew before each act.
+        let read_as = |app: &mut App, snap: Snapshot| {
+            *backend.snapshot.lock().unwrap() = Some(snap.clone());
+            app.cards[0].probe = Some(Ok(snap));
+        };
+        let on_main = || {
+            let upstream = Upstream::Tracking {
+                ahead: 3,
+                behind: 0,
+            };
+            let mut snap = snapshot(Counts::default(), upstream, &["main"]);
+            snap.status.tracking = Some("origin/main".into());
+            snap
+        };
+        let waits = |app: &App| app.repo_view.as_ref().unwrap().rewrite_wanted.is_some();
+        let fold = |onto: &str| {
+            [
+                "-c",
+                "sequence.editor=true",
+                "rebase",
+                "-i",
+                "--autosquash",
+                "--autostash",
+                "--rebase-merges",
+                onto,
+            ]
+            .map(str::to_owned)
+            .to_vec()
+        };
+
+        // Without an open view there is nothing to amend.
+        read_as(&mut app, on_main());
+        assert!(!app.can_rewrite_commit(AmendStaged, "aaaa1111"));
+        app.start_rewrite(AmendStaged, "aaaa1111");
+
+        app.open_repo_view(Path::new("/x/a"));
+        settle(&mut app, |a| {
+            a.repo_view.as_ref().unwrap().details.is_some()
+        });
+
+        // Only in the Commits tab, and not in a rebase.
+        read_as(&mut app, on_main());
+        app.switch_repo_tab(RepoTab::Reflog);
+        assert!(!app.can_rewrite_commit(AmendStaged, "aaaa1111"));
+        app.start_rewrite(AmendStaged, "aaaa1111");
+        assert!(!waits(&app));
+        app.switch_repo_tab(RepoTab::Commits);
+        let mut rebasing = on_main();
+        rebasing.state = RepoState::Rebasing;
+        read_as(&mut app, rebasing);
+        assert!(!app.can_rewrite_commit(AmendStaged, "aaaa1111"));
+        app.start_rewrite(AmendStaged, "aaaa1111");
+        assert!(!waits(&app));
+
+        // Not a merge and not what is not listed; the first commit of the
+        // repository is fine.
+        read_as(&mut app, on_main());
+        assert!(app.can_rewrite_commit(AmendStaged, "aaaa1111"));
+        assert!(app.can_rewrite_commit(AmendStaged, "abab0000"));
+        assert!(!app.can_rewrite_commit(AmendStaged, "bbbb2222"));
+        assert!(app.can_rewrite_commit(AmendStaged, "cccc3333"));
+        assert!(app.can_rewrite_commit(AmendStaged, "dddd4444"));
+        assert!(!app.can_rewrite_commit(AmendStaged, "ffff6666"));
+        app.start_rewrite(AmendStaged, "bbbb2222");
+        assert!(!waits(&app));
+        assert!(runs().is_empty());
+
+        // An older commit that is not pushed takes what is staged at once,
+        // once git answered: a commit that names it, and a rebase that
+        // needs no editor folds it in. Nothing asks, no box opens.
+        app.start_rewrite(AmendStaged, "abab0000");
+        assert!(waits(&app), "git has not answered yet");
+        assert!(runs().is_empty());
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 2);
+        assert!(!waits(&app));
+        assert!(app.confirm.is_none() && app.commit_dialog.is_none());
+        let ran = runs();
+        assert_eq!(ran[0], ["commit", "--message", "fixup! abab0000"]);
+        assert_eq!(ran[1], fold("abab0000^"));
+
+        // The newest commit is amended; its message stays.
+        read_as(&mut app, on_main());
+        app.start_rewrite(AmendStaged, "aaaa1111");
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 3);
+        assert!(app.confirm.is_none() && app.commit_dialog.is_none());
+        assert_eq!(runs()[2], ["commit", "--amend", "--no-edit"]);
+
+        // A commit on the upstream branch asks first, with the warning.
+        read_as(&mut app, on_main());
+        app.start_rewrite(AmendStaged, "cccc3333");
+        assert!(app.confirm.is_none(), "git has not answered yet");
+        settle(&mut app, |a| a.confirm.is_some());
+        let pending = app.confirm.clone().unwrap();
+        assert_eq!(pending.repos, [PathBuf::from("/x/a")]);
+        let (heading, question) = pending.ask.unwrap();
+        assert_eq!(heading, "Amend with staged");
+        assert_eq!(
+            question,
+            "Amend cccc333 with what is staged? \
+             This commit is already on origin/main; amending it needs a force push."
+        );
+        assert_eq!(runs().len(), 3, "nothing ran yet");
+        // Cancelled, nothing runs.
+        app.cancel_run();
+        assert_eq!(runs().len(), 3);
+        app.start_rewrite(AmendStaged, "cccc3333");
+        settle(&mut app, |a| a.confirm.is_some());
+        app.confirm_run();
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 5);
+        let ran = runs();
+        assert_eq!(ran[3], ["commit", "--message", "fixup! cccc3333"]);
+        assert_eq!(ran[4], fold("cccc3333^"));
+
+        // The first commit of the repository is rebased from the root.
+        read_as(&mut app, on_main());
+        app.start_rewrite(AmendStaged, "dddd4444");
+        settle(&mut app, |a| a.confirm.is_some());
+        app.confirm_run();
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 7);
+        let ran = runs();
+        assert_eq!(ran[5], ["commit", "--message", "fixup! dddd4444"]);
+        assert_eq!(ran[6], fold("--root"));
+
+        // With nothing staged nothing is amended.
+        read_as(&mut app, on_main());
+        if let Some(details) = backend.details.lock().unwrap().as_mut() {
+            details.states.clear();
+        }
+        app.refresh_repo_view();
+        settle(
+            &mut app,
+            |a| matches!(&a.repo_view.as_ref().unwrap().details, Some(Ok(d)) if d.states.is_empty()),
+        );
+        assert!(!app.can_rewrite_commit(AmendStaged, "aaaa1111"));
+        assert!(!app.can_rewrite_commit(AmendStaged, "abab0000"));
+        app.start_rewrite(AmendStaged, "abab0000");
+        assert!(!waits(&app));
+        assert_eq!(runs().len(), 7);
+    }
+
+    #[test]
+    fn a_commit_of_the_branch_is_reverted_at_once_and_a_merge_is_not() {
+        use crate::domain::details::{RepoTab, parse_log};
+        let backend = Arc::new(FakeBackend::default());
+        *backend.details.lock().unwrap() = Some(Details {
+            commits: parse_log(
+                "aaaa1111\taaaa111\tAda\t2\tthen\t\tFix the thing\tbbbb2222\n\
+                 bbbb2222\tbbbb222\tAda\t1\tthen\t\tMerge side\tcccc3333 dddd4444\n",
+            ),
+            ..Details::default()
+        });
+        let mut app = app_with(backend.clone(), None);
+        app.cards = vec![Card::new(PathBuf::from("/x/a"))];
+        let runs = || -> Vec<String> {
+            let runs = backend.runs.lock().unwrap();
+            runs.iter().map(|r| r.1.join(" ")).collect()
+        };
+        // The card is read again after every command, and what was read
+        // before may still be on its way: set anew before each act.
+        let read_as = |app: &mut App, snap: Snapshot| {
+            *backend.snapshot.lock().unwrap() = Some(snap.clone());
+            app.cards[0].probe = Some(Ok(snap));
+        };
+        let on_main = || snapshot(Counts::default(), Upstream::None, &["main"]);
+
+        // Without an open view there is nothing to revert.
+        read_as(&mut app, on_main());
+        assert!(!app.can_revert("aaaa1111"));
+        app.revert("aaaa1111");
+
+        app.open_repo_view(Path::new("/x/a"));
+        settle(&mut app, |a| {
+            a.repo_view.as_ref().unwrap().details.is_some()
+        });
+
+        // Only in the Commits tab, where a clean repository opens.
+        read_as(&mut app, on_main());
+        app.switch_repo_tab(RepoTab::Reflog);
+        assert!(!app.can_revert("aaaa1111"));
+        app.revert("aaaa1111");
+        app.switch_repo_tab(RepoTab::Commits);
+
+        // Not in a rebase, and not without a branch.
+        let mut rebasing = on_main();
+        rebasing.state = RepoState::Rebasing;
+        read_as(&mut app, rebasing);
+        assert!(!app.can_revert("aaaa1111"));
+        app.revert("aaaa1111");
+        let mut detached = on_main();
+        detached.status.head = Head::Detached("aaaa111".into());
+        read_as(&mut app, detached);
+        assert!(!app.can_revert("aaaa1111"));
+        app.revert("aaaa1111");
+
+        // A merge is not reverted, nor a commit that is not listed.
+        read_as(&mut app, on_main());
+        assert!(!app.can_revert("bbbb2222"));
+        app.revert("bbbb2222");
+        assert!(!app.can_revert("eeee5555"));
+        app.revert("eeee5555");
+        assert!(app.confirm.is_none());
+        assert!(runs().is_empty());
+
+        // It runs at once, without a question, and the view is read again.
+        assert!(app.can_revert("aaaa1111"));
+        let read = *backend.details_read.lock().unwrap();
+        app.revert("aaaa1111");
+        assert!(app.confirm.is_none());
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 1);
+        assert_eq!(runs()[0], "revert --no-edit aaaa1111");
+        settle(&mut app, |_| *backend.details_read.lock().unwrap() > read);
     }
 
     #[test]
@@ -3997,6 +5999,16 @@ pub(crate) mod tests {
             result: Err("closed".into()),
         });
         assert!(app.repo_view.is_none());
+    }
+
+    #[test]
+    fn the_board_switches_between_cards_and_compact_rows() {
+        let mut app = app_with(Arc::default(), None);
+        assert!(!app.config.compact, "cards when nothing was chosen");
+        app.toggle_compact();
+        assert!(app.config.compact, "the choice is a setting");
+        app.toggle_compact();
+        assert!(!app.config.compact);
     }
 
     #[test]
@@ -4676,5 +6688,713 @@ pub(crate) mod tests {
         let values = app.repo_values();
         assert_eq!(values.total, 1);
         assert_eq!(values.branches.keys().collect::<Vec<_>>(), vec!["main"]);
+    }
+
+    #[test]
+    fn a_card_button_in_the_open_view_reads_the_view_again_when_it_ends() {
+        let backend = Arc::new(FakeBackend::default());
+        *backend.details.lock().unwrap() = Some(Details::default());
+        let mut app = app_with(backend.clone(), None);
+        app.config.buttons = vec![
+            crate::domain::config::ButtonDef::new("log", "log -5 --oneline"),
+            crate::domain::config::ButtonDef::new("tidy", "gc --quiet"),
+        ];
+        // No view is open: nothing runs.
+        app.run_button_in_view(1);
+        assert!(app.log.is_empty());
+        app.open_repo_view(Path::new("/x/a"));
+        settle(&mut app, |a| {
+            a.repo_view.as_ref().unwrap().details.is_some()
+        });
+
+        // The repository has no card that could notice a change: the run
+        // itself has the view read again.
+        let read = *backend.details_read.lock().unwrap();
+        app.run_button_in_view(1);
+        assert!(!app.log.is_empty(), "the run is in the output panel");
+        settle(&mut app, |_| *backend.details_read.lock().unwrap() > read);
+        let runs = backend.runs.lock().unwrap().clone();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].0, PathBuf::from("/x/a"));
+        assert_eq!(runs[0].1.join(" "), "gc --quiet");
+        assert!(app.view_runs.is_empty());
+        // A button that is not there does nothing.
+        app.run_button_in_view(7);
+        assert_eq!(app.log.len(), 1);
+    }
+
+    #[test]
+    fn fetch_pull_and_push_in_the_view_follow_the_state_of_the_branch() {
+        use crate::domain::remote::Remote;
+        let backend = Arc::new(FakeBackend::default());
+        *backend.details.lock().unwrap() = Some(Details::default());
+        let mut app = app_with(backend.clone(), None);
+        app.cards.push(Card::new(PathBuf::from("/x/a")));
+        app.open_repo_view(Path::new("/x/a"));
+        settle(&mut app, |a| {
+            a.repo_view.as_ref().unwrap().details.is_some()
+        });
+        // The card is read again after every command: git and the card
+        // say the same.
+        let state = |app: &mut App, snap: Snapshot| {
+            settle(app, |a| !a.is_busy(Path::new("/x/a")));
+            app.handle_events();
+            *backend.snapshot.lock().unwrap() = Some(snap.clone());
+            app.cards[0].probe = Some(Ok(snap));
+        };
+        let tracking = |ahead, behind| {
+            let mut snap = snapshot(
+                Counts::default(),
+                Upstream::Tracking { ahead, behind },
+                &["main"],
+            );
+            snap.status.tracking = Some("origin/main".into());
+            snap
+        };
+        let new_branch = |remotes: &[&str]| {
+            let mut snap = snapshot(Counts::default(), Upstream::None, &["main"]);
+            snap.remotes = remotes
+                .iter()
+                .map(|name| Remote {
+                    name: (*name).to_owned(),
+                    url: String::new(),
+                })
+                .collect();
+            snap
+        };
+        let ran = || -> Vec<String> {
+            let runs = backend.runs.lock().unwrap();
+            runs.iter().map(|run| run.1.join(" ")).collect()
+        };
+        let wait = |app: &mut App, count: usize| {
+            settle(app, |_| backend.runs.lock().unwrap().len() >= count);
+        };
+        let said = |app: &App, text: &str| app.toasts.iter().any(|t| t.text == text);
+
+        // Not read yet: only Fetch runs. Its output is in the panel, and
+        // the view reads again.
+        app.pull_in_view();
+        app.push_in_view();
+        assert!(said(&app, "The repository is not read yet"));
+        assert!(app.log.is_empty());
+        let read = *backend.details_read.lock().unwrap();
+        app.fetch_in_view();
+        wait(&mut app, 1);
+        assert_eq!(ran(), ["fetch --all --prune"]);
+        assert_eq!(app.log.len(), 1);
+        settle(&mut app, |_| *backend.details_read.lock().unwrap() > read);
+
+        // Behind: Pull fast-forwards, Push has nothing to push.
+        state(&mut app, tracking(0, 2));
+        app.pull_in_view();
+        wait(&mut app, 2);
+        assert_eq!(ran()[1], "pull --ff-only");
+        app.push_in_view();
+        assert!(said(&app, "Nothing to push; the branch is behind"));
+        assert!(app.confirm.is_none() && app.run_ask.is_none());
+
+        // Ahead: Push pushes.
+        state(&mut app, tracking(1, 0));
+        app.push_in_view();
+        wait(&mut app, 3);
+        assert_eq!(ran()[2], "push");
+
+        // Both moved: Pull asks how, and Cancel runs nothing.
+        state(&mut app, tracking(2, 3));
+        app.pull_in_view();
+        let ask = app.run_ask.clone().expect("asks");
+        assert_eq!(ask.title, "The branch and its upstream both moved");
+        let labels: Vec<&str> = ask.choices.iter().map(|c| c.0.as_str()).collect();
+        assert_eq!(labels, ["Rebase onto upstream", "Merge upstream"]);
+        app.cancel_run_ask();
+        assert!(app.run_ask.is_none());
+        app.pull_in_view();
+        app.answer_run_ask(0);
+        wait(&mut app, 4);
+        assert_eq!(ran()[3], "pull --rebase=merges --autostash");
+        assert!(app.run_ask.is_none());
+        state(&mut app, tracking(2, 3));
+        app.pull_in_view();
+        app.answer_run_ask(1);
+        wait(&mut app, 5);
+        assert_eq!(ran()[4], "pull --no-rebase --no-edit --autostash");
+
+        // Parted: Push is a force push, and asks first.
+        state(&mut app, tracking(2, 3));
+        app.push_in_view();
+        let pending = app.confirm.clone().expect("asks");
+        assert_eq!(
+            pending.ask,
+            Some((
+                "Force push".to_owned(),
+                "Force push main to origin/main? 3 commits on origin/main are replaced.".to_owned()
+            ))
+        );
+        app.cancel_run();
+        assert_eq!(ran().len(), 5);
+        app.push_in_view();
+        app.confirm_run();
+        wait(&mut app, 6);
+        assert_eq!(ran()[5], "push --force-with-lease --force-if-includes");
+
+        // No upstream: the branch is published, on origin or the only
+        // remote; several without origin are asked for.
+        state(&mut app, new_branch(&["fork", "origin"]));
+        app.push_in_view();
+        wait(&mut app, 7);
+        assert_eq!(ran()[6], "push -u origin HEAD");
+        state(&mut app, new_branch(&["fork", "mirror"]));
+        app.push_in_view();
+        let ask = app.run_ask.clone().expect("asks");
+        assert_eq!(ask.title, "Publish main to");
+        let labels: Vec<&str> = ask.choices.iter().map(|c| c.0.as_str()).collect();
+        assert_eq!(labels, ["fork", "mirror"]);
+        app.answer_run_ask(1);
+        wait(&mut app, 8);
+        assert_eq!(ran()[7], "push -u mirror HEAD");
+        state(&mut app, new_branch(&[]));
+        app.push_in_view();
+        assert!(said(&app, "The repository has no remote"));
+        app.pull_in_view();
+        assert!(said(&app, "The branch has no upstream"));
+
+        // A gone upstream: neither.
+        let mut gone = snapshot(Counts::default(), Upstream::Gone, &["main"]);
+        gone.status.tracking = Some("origin/main".into());
+        state(&mut app, gone);
+        app.pull_in_view();
+        app.push_in_view();
+        assert!(said(&app, "The upstream branch is gone"));
+
+        // A stopped operation: only Fetch.
+        let mut stopped = tracking(1, 1);
+        stopped.state = RepoState::Rebasing;
+        state(&mut app, stopped);
+        app.pull_in_view();
+        app.push_in_view();
+        assert!(said(&app, "Not while an operation is stopped"));
+        assert!(app.confirm.is_none() && app.run_ask.is_none());
+        assert_eq!(ran().len(), 8);
+        app.fetch_in_view();
+        wait(&mut app, 9);
+        assert_eq!(ran()[8], "fetch --all --prune");
+
+        // Closing the view closes its question.
+        state(&mut app, tracking(2, 3));
+        app.pull_in_view();
+        assert!(app.run_ask.is_some());
+        app.close_repo_view();
+        assert!(app.run_ask.is_none());
+        app.fetch_in_view();
+        app.pull_in_view();
+        app.push_in_view();
+        assert_eq!(ran().len(), 9, "no view, nothing runs");
+    }
+
+    #[test]
+    fn a_branch_without_upstream_is_published_from_the_board() {
+        use crate::domain::remote::Remote;
+        let backend = Arc::new(FakeBackend::default());
+        let mut app = app_with(backend.clone(), None);
+        app.cards.push(Card::new(PathBuf::from("/x/a")));
+        app.cards.push(Card::new(PathBuf::from("/x/b")));
+        // The card is read again after every command: git and the card
+        // say the same.
+        let state = |app: &mut App, snap: Snapshot| {
+            settle(app, |a| !a.is_busy(Path::new("/x/a")));
+            app.handle_events();
+            *backend.snapshot.lock().unwrap() = Some(snap.clone());
+            app.cards[0].probe = Some(Ok(snap));
+        };
+        let new_branch = |remotes: &[&str]| {
+            let mut snap = snapshot(Counts::default(), Upstream::None, &["main"]);
+            snap.remotes = remotes
+                .iter()
+                .map(|name| Remote {
+                    name: (*name).to_owned(),
+                    url: String::new(),
+                })
+                .collect();
+            snap
+        };
+        let ran = || -> Vec<(PathBuf, String)> {
+            let runs = backend.runs.lock().unwrap();
+            runs.iter()
+                .map(|run| (run.0.clone(), run.1.join(" ")))
+                .collect()
+        };
+        let wait = |app: &mut App, count: usize| {
+            settle(app, |_| backend.runs.lock().unwrap().len() >= count);
+        };
+
+        // Not read yet, or no remote: nothing.
+        app.publish(Path::new("/x/a"));
+        state(&mut app, new_branch(&[]));
+        app.publish(Path::new("/x/a"));
+        app.publish(Path::new("/x/unknown"));
+        assert!(app.log.is_empty() && app.run_ask.is_none());
+
+        // On origin, in that one repository whatever is marked; the run is
+        // in the output panel.
+        state(&mut app, new_branch(&["fork", "origin"]));
+        app.marked.insert(PathBuf::from("/x/b"));
+        app.publish(Path::new("/x/a"));
+        wait(&mut app, 1);
+        assert_eq!(
+            ran(),
+            [(PathBuf::from("/x/a"), "push -u origin HEAD".to_owned())]
+        );
+        assert_eq!(app.log.len(), 1);
+        assert_eq!(
+            app.log.last().map(|run| run.command.as_str()),
+            Some("push -u origin HEAD")
+        );
+        assert!(app.confirm.is_none(), "no question first");
+
+        // Several remotes and no origin: the question, without a view.
+        state(&mut app, new_branch(&["fork", "mirror"]));
+        app.publish(Path::new("/x/a"));
+        let ask = app.run_ask.clone().expect("asks");
+        assert_eq!(ask.repo, PathBuf::from("/x/a"));
+        assert_eq!(ask.title, "Publish main to");
+        let labels: Vec<&str> = ask.choices.iter().map(|c| c.0.as_str()).collect();
+        assert_eq!(labels, ["fork", "mirror"]);
+        app.cancel_run_ask();
+        assert_eq!(ran().len(), 1);
+        app.publish(Path::new("/x/a"));
+        assert!(app.repo_view.is_none());
+        app.answer_run_ask(1);
+        wait(&mut app, 2);
+        assert_eq!(
+            ran()[1],
+            (PathBuf::from("/x/a"), "push -u mirror HEAD".to_owned())
+        );
+        assert!(app.run_ask.is_none());
+
+        // A branch with an upstream, no branch, a stopped operation:
+        // nothing.
+        let mut tracking = snapshot(
+            Counts::default(),
+            Upstream::Tracking {
+                ahead: 1,
+                behind: 0,
+            },
+            &["main"],
+        );
+        tracking.remotes = new_branch(&["origin"]).remotes;
+        state(&mut app, tracking);
+        app.publish(Path::new("/x/a"));
+        let mut detached = new_branch(&["origin"]);
+        detached.status.head = Head::Detached("abc1234".into());
+        state(&mut app, detached);
+        app.publish(Path::new("/x/a"));
+        let mut stopped = new_branch(&["origin"]);
+        stopped.state = RepoState::Merging;
+        state(&mut app, stopped);
+        app.publish(Path::new("/x/a"));
+        assert!(app.run_ask.is_none() && app.confirm.is_none());
+        assert_eq!(ran().len(), 2);
+    }
+
+    #[test]
+    fn publish_and_back_to_main_run_on_the_marked_cards_they_fit() {
+        use crate::domain::remote::Remote;
+        let backend = Arc::new(FakeBackend::default());
+        let mut app = app_with(backend.clone(), None);
+        let names = ["a", "b", "c", "d", "e", "f", "g"];
+        let path = |name: &str| PathBuf::from(format!("/x/{name}"));
+        for name in names {
+            app.cards.push(Card::new(path(name)));
+        }
+        let new_branch = |remotes: &[&str]| {
+            let mut snap = snapshot(Counts::default(), Upstream::None, &["main"]);
+            snap.remotes = remotes
+                .iter()
+                .map(|name| Remote {
+                    name: (*name).to_owned(),
+                    url: String::new(),
+                })
+                .collect();
+            snap
+        };
+        let gone = |branch: &str| {
+            let mut snap = snapshot(Counts::default(), Upstream::Gone, &["main", "topic"]);
+            snap.status.head = Head::Branch(branch.into());
+            snap.status.tracking = Some(format!("origin/{branch}"));
+            snap.remote_heads = vec!["origin/main".to_owned()];
+            snap.remotes = new_branch(&["origin"]).remotes;
+            snap
+        };
+        // a and b have a new branch, b with nobody to ask; c and g are on
+        // a branch whose upstream is gone; d is on main, whose upstream
+        // is gone; e has no remote; f is not read yet. The cards are read
+        // again after every command, so they are set before each press.
+        let set = |app: &mut App| {
+            settle(app, |a| names.iter().all(|name| !a.is_busy(&path(name))));
+            app.handle_events();
+            let states = [
+                Some(new_branch(&["upstream"])),
+                Some(new_branch(&["fork", "mirror"])),
+                Some(gone("topic")),
+                Some(gone("main")),
+                Some(new_branch(&[])),
+                None,
+                Some(gone("topic")),
+            ];
+            for (card, state) in app.cards.iter_mut().zip(states) {
+                card.probe = state.map(Ok);
+            }
+        };
+        let ran = || -> Vec<(PathBuf, String)> {
+            let runs = backend.runs.lock().unwrap();
+            let mut ran: Vec<_> = runs
+                .iter()
+                .map(|run| (run.0.clone(), run.1.join(" ")))
+                .collect();
+            ran.sort();
+            ran
+        };
+        let wait = |app: &mut App, count: usize| {
+            settle(app, |_| backend.runs.lock().unwrap().len() >= count);
+        };
+        let toasts = |app: &App| -> Vec<String> {
+            app.toasts.iter().map(|toast| toast.text.clone()).collect()
+        };
+
+        // The marks and the filters: new is what can be published, gone
+        // what can go back to main.
+        set(&mut app);
+        assert_eq!(app.filter_count(MarkBy::New), 2);
+        assert_eq!(app.filter_count(MarkBy::Gone), 2);
+        app.press_mark(MarkBy::New, false);
+        assert_eq!(app.marked_repos(), [path("a"), path("b")]);
+        app.press_mark(MarkBy::Gone, false);
+        assert_eq!(app.marked_repos(), [path("c"), path("g")]);
+        app.filter_by(MarkBy::Gone);
+        assert_eq!(app.shown_cards().len(), 2);
+        assert_eq!(app.marked_repos(), [path("c"), path("g")]);
+        app.filter_by(MarkBy::New);
+        assert_eq!(app.marked_repos(), [path("a"), path("b")]);
+        app.filter_by(MarkBy::All);
+
+        // Nothing marked: nothing, and nothing to say.
+        app.press_mark(MarkBy::All, true);
+        app.publish_marked();
+        app.back_marked();
+        assert!(app.log.is_empty() && app.toasts.is_empty());
+
+        // Nothing marked fits: a toast, and no run.
+        app.marked.insert(path("c"));
+        app.publish_marked();
+        assert_eq!(toasts(&app), ["No marked repository has a new branch"]);
+        app.marked.clear();
+        app.marked.insert(path("a"));
+        app.back_marked();
+        assert_eq!(
+            toasts(&app).last().map(String::as_str),
+            Some("No marked repository has a gone upstream")
+        );
+        assert!(app.log.is_empty());
+        assert!(ran().is_empty());
+
+        // Publish: all but g are marked. One run for a, as a click on its
+        // `no upstream` starts it, and one that names the skipped.
+        for name in ["a", "b", "c", "d", "e", "f"] {
+            app.marked.insert(path(name));
+        }
+        app.publish_marked();
+        assert!(
+            app.run_ask.is_none() && app.confirm.is_none(),
+            "nobody asks"
+        );
+        assert_eq!(app.log.len(), 2);
+        let commands: Vec<&str> = app.log.runs().map(|run| run.command.as_str()).collect();
+        assert_eq!(commands, ["push -u upstream HEAD", "# Publish: skipped"]);
+        let skipped = app.log.last().unwrap();
+        assert_eq!(skipped.outcome(), Some(true), "done at once, no failure");
+        assert_eq!(
+            skipped.text("# Publish: skipped", None),
+            "# Publish: skipped\n\
+             \n== /x/b (exit 0) ==\nb: skipped, several remotes and no origin\n\
+             \n== /x/c (exit 0) ==\nc: skipped, the branch has an upstream\n\
+             \n== /x/d (exit 0) ==\nd: skipped, the branch has an upstream\n\
+             \n== /x/e (exit 0) ==\ne: skipped, no remote\n\
+             \n== /x/f (exit 0) ==\nf: skipped, no status\n"
+        );
+        wait(&mut app, 1);
+        assert_eq!(ran(), [(path("a"), "push -u upstream HEAD".to_owned())]);
+
+        // Back to main: c and g go, and local changes would be skipped
+        // there without a question.
+        set(&mut app);
+        app.marked.insert(path("g"));
+        app.marked.remove(&path("f"));
+        app.log.clear();
+        app.back_marked();
+        assert!(
+            app.run_ask.is_none() && app.confirm.is_none(),
+            "nobody asks"
+        );
+        let commands: Vec<&str> = app.log.runs().map(|run| run.command.as_str()).collect();
+        let back = "switch main && git pull --ff-only && git branch -d topic";
+        assert_eq!(commands, [back, back, "# Back to main: skipped"]);
+        assert_eq!(
+            app.log
+                .last()
+                .unwrap()
+                .text("# Back to main: skipped", None),
+            "# Back to main: skipped\n\
+             \n== /x/a (exit 0) ==\na: skipped, the upstream is not gone\n\
+             \n== /x/b (exit 0) ==\nb: skipped, the upstream is not gone\n\
+             \n== /x/d (exit 0) ==\nd: skipped, on the main branch\n\
+             \n== /x/e (exit 0) ==\ne: skipped, the upstream is not gone\n"
+        );
+        wait(&mut app, 3);
+        assert_eq!(
+            ran(),
+            [
+                (path("a"), "push -u upstream HEAD".to_owned()),
+                (path("c"), "back origin topic Skip".to_owned()),
+                (path("g"), "back origin topic Skip".to_owned()),
+            ]
+        );
+        set(&mut app);
+        assert!(app.confirm.is_none(), "and nobody asks afterwards");
+
+        // A marked card the board hides is left alone.
+        app.log.clear();
+        app.marked.clear();
+        app.marked.insert(path("a"));
+        app.marked.insert(path("c"));
+        app.filter = "c".to_owned();
+        app.publish_marked();
+        assert!(app.log.is_empty());
+        app.filter = "a".to_owned();
+        app.publish_marked();
+        assert_eq!(app.log.len(), 1, "no run for skipped ones: there are none");
+    }
+
+    #[test]
+    fn a_branch_whose_upstream_is_gone_goes_back_to_main() {
+        use crate::domain::back::stopped_line;
+        let backend = Arc::new(FakeBackend::default());
+        let mut app = app_with(backend.clone(), None);
+        app.cards.push(Card::new(PathBuf::from("/x/a")));
+        app.cards.push(Card::new(PathBuf::from("/x/b")));
+        let a = Path::new("/x/a");
+        // The card is read again after every command: git and the card
+        // say the same.
+        let state = |app: &mut App, snap: Snapshot| {
+            settle(app, |a| !a.is_busy(Path::new("/x/a")));
+            app.handle_events();
+            *backend.snapshot.lock().unwrap() = Some(snap.clone());
+            app.cards[0].probe = Some(Ok(snap));
+        };
+        let gone = |heads: &[&str]| {
+            let mut snap = snapshot(Counts::default(), Upstream::Gone, &["main", "topic"]);
+            snap.status.head = Head::Branch("topic".into());
+            snap.status.tracking = Some("origin/topic".into());
+            snap.remote_heads = heads.iter().map(|head| (*head).to_owned()).collect();
+            snap
+        };
+        let ran = || -> Vec<(PathBuf, String)> {
+            let runs = backend.runs.lock().unwrap();
+            runs.iter()
+                .map(|run| (run.0.clone(), run.1.join(" ")))
+                .collect()
+        };
+        let wait = |app: &mut App, count: usize| {
+            settle(app, |_| backend.runs.lock().unwrap().len() >= count);
+        };
+
+        // Not read yet, or unknown: nothing.
+        assert!(app.back_to_main(a, LocalChanges::Stop).is_none());
+        assert!(
+            app.back_to_main(Path::new("/x/unknown"), LocalChanges::Stop)
+                .is_none()
+        );
+        assert!(app.log.is_empty());
+
+        // In that one repository whatever is marked, with no question
+        // first; the run is in the output panel, named by its commands.
+        state(&mut app, gone(&["origin/main"]));
+        app.marked.insert(PathBuf::from("/x/b"));
+        assert!(app.back_to_main(a, LocalChanges::Stop).is_some());
+        assert!(app.confirm.is_none(), "no question first");
+        wait(&mut app, 1);
+        assert_eq!(
+            ran(),
+            [(a.to_path_buf(), "back origin topic Stop".to_owned())]
+        );
+        assert_eq!(app.log.len(), 1);
+        assert_eq!(
+            app.log.last().map(|run| run.command.as_str()),
+            Some("switch main && git pull --ff-only && git branch -d topic")
+        );
+        settle(&mut app, |a| a.view_runs.is_empty());
+        assert!(app.confirm.is_none(), "it went well: nothing is offered");
+
+        // A clone that does not know the main branch: it is asked for on
+        // the way.
+        state(&mut app, gone(&[]));
+        app.back_to_main(a, LocalChanges::Stop);
+        wait(&mut app, 2);
+        assert_eq!(
+            app.log.last().map(|run| run.command.as_str()),
+            Some("switch <main> && git pull --ff-only && git branch -d topic")
+        );
+
+        // Local changes stopped the switch: the offer of the Graph tab's
+        // checkout, and its answer stashes and goes on.
+        state(&mut app, gone(&["origin/main"]));
+        let ended = |app: &mut App, run: u64, stderr: String| {
+            app.handle_event(Event::Section {
+                run,
+                repo: "/x/a".into(),
+                state: SectionState::Done(ProcessOutput {
+                    exit_code: Some(1),
+                    stdout: String::new(),
+                    stderr,
+                }),
+            });
+        };
+        let run = app.back_to_main(a, LocalChanges::Stop).unwrap();
+        let refusal = format!("error: would be overwritten\n{}\n", stopped_line("main"));
+        ended(&mut app, run, refusal.clone());
+        let offer = app.confirm.clone().expect("the offer");
+        assert_eq!(
+            offer.ask,
+            Some((
+                "Stash and check out".to_owned(),
+                "Local changes stop the checkout of main. Stash them, untracked files too, \
+                 and check out? The stash stays in the Stash tab."
+                    .to_owned()
+            ))
+        );
+        assert_eq!(offer.repos, [a.to_path_buf()]);
+        assert_eq!(
+            offer.command,
+            "stash push --include-untracked && git switch main && git pull --ff-only \
+             && git branch -d topic"
+        );
+        // Cancel runs nothing more.
+        wait(&mut app, 3);
+        app.cancel_run();
+        state(&mut app, gone(&["origin/main"]));
+        assert_eq!(ran().len(), 3);
+        app.confirm = Some(offer);
+        app.confirm_run();
+        wait(&mut app, 4);
+        assert_eq!(
+            ran()[3],
+            (a.to_path_buf(), "back origin topic Stash".to_owned())
+        );
+        assert!(app.confirm.is_none());
+
+        // Any other failure, a pull that cannot fast-forward for one,
+        // offers nothing; and nobody is asked where nobody shall be.
+        state(&mut app, gone(&["origin/main"]));
+        let run = app.back_to_main(a, LocalChanges::Stop).unwrap();
+        ended(
+            &mut app,
+            run,
+            "fatal: Not possible to fast-forward, aborting.\n".to_owned(),
+        );
+        assert!(app.confirm.is_none());
+        state(&mut app, gone(&["origin/main"]));
+        let run = app.back_to_main(a, LocalChanges::Skip).unwrap();
+        ended(&mut app, run, refusal);
+        assert!(app.confirm.is_none());
+        wait(&mut app, 6);
+        assert_eq!(
+            ran()[5],
+            (a.to_path_buf(), "back origin topic Skip".to_owned())
+        );
+
+        // The main branch itself, a branch with an upstream, a stopped
+        // operation: nothing.
+        state(&mut app, gone(&["origin/topic"]));
+        assert!(app.back_to_main(a, LocalChanges::Stop).is_none());
+        let mut tracking = gone(&["origin/main"]);
+        tracking.status.upstream = Upstream::Tracking {
+            ahead: 0,
+            behind: 0,
+        };
+        state(&mut app, tracking);
+        assert!(app.back_to_main(a, LocalChanges::Stop).is_none());
+        let mut stopped = gone(&["origin/main"]);
+        stopped.state = RepoState::Merging;
+        state(&mut app, stopped);
+        assert!(app.back_to_main(a, LocalChanges::Stop).is_none());
+        assert_eq!(ran().len(), 6);
+    }
+
+    #[test]
+    fn a_pull_git_cannot_fast_forward_asks_how_to_pull() {
+        let backend = Arc::new(FakeBackend::default());
+        *backend.details.lock().unwrap() = Some(Details::default());
+        // The upstream moved since the card was read: it knows of nothing
+        // to pull.
+        let mut snap = snapshot(
+            Counts::default(),
+            Upstream::Tracking {
+                ahead: 1,
+                behind: 0,
+            },
+            &["main"],
+        );
+        snap.status.tracking = Some("origin/main".into());
+        *backend.snapshot.lock().unwrap() = Some(snap.clone());
+        let mut app = app_with(backend.clone(), None);
+        let mut card = Card::new(PathBuf::from("/x/a"));
+        card.probe = Some(Ok(snap));
+        app.cards.push(card);
+        app.open_repo_view(Path::new("/x/a"));
+        settle(&mut app, |a| {
+            a.repo_view.as_ref().unwrap().details.is_some()
+        });
+        let failed = |text: &str| {
+            SectionState::Done(ProcessOutput {
+                exit_code: Some(128),
+                stdout: String::new(),
+                stderr: text.to_owned(),
+            })
+        };
+
+        // Any other failure only shows in the output.
+        app.pull_in_view();
+        assert!(app.run_ask.is_none());
+        let run = *app.view_runs.keys().next().unwrap();
+        app.handle_event(Event::Section {
+            run,
+            repo: "/x/a".into(),
+            state: failed("fatal: unable to access 'https://example.org/x.git/'\n"),
+        });
+        assert!(app.run_ask.is_none());
+        assert!(app.view_runs.is_empty());
+
+        app.pull_in_view();
+        let run = *app.view_runs.keys().next().unwrap();
+        app.handle_event(Event::Section {
+            run,
+            repo: "/x/a".into(),
+            state: failed(
+                "hint: Diverging branches can't be fast-forwarded, you need to either:\n\
+                 fatal: Not possible to fast-forward, aborting.\n",
+            ),
+        });
+        let ask = app.run_ask.clone().expect("asks how to pull");
+        assert_eq!(ask.choices.len(), 2);
+        assert_eq!(
+            ask.choices[0].1.join(" "),
+            "pull --rebase=merges --autostash"
+        );
+        // The answer runs like one picked at once.
+        app.answer_run_ask(1);
+        settle(&mut app, |_| {
+            let runs = backend.runs.lock().unwrap();
+            runs.iter()
+                .any(|run| run.1.join(" ") == "pull --no-rebase --no-edit --autostash")
+        });
     }
 }

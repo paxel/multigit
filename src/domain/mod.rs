@@ -2,6 +2,7 @@
 
 pub mod about;
 pub mod audio;
+pub mod back;
 pub mod board;
 pub mod checkout;
 pub mod command;
@@ -21,9 +22,12 @@ pub mod naming;
 pub mod output;
 pub mod remote;
 pub mod repo;
+pub mod rewrite;
 pub mod services;
 pub mod songs;
 pub mod staging;
 pub mod status;
+pub mod stopped;
 pub mod switch;
+pub mod sync;
 pub mod system;

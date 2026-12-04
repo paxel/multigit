@@ -76,6 +76,17 @@ pub fn refused_for_changes(error: &str) -> bool {
     error.contains("would be overwritten") || error.contains("Please commit your changes or stash")
 }
 
+/// What stands over the offer to stash what stops a checkout.
+pub const STASH_AND_CHECK_OUT: &str = "Stash and check out";
+
+/// The offer to stash the local changes and check out; `why` is the
+/// sentence that says what they stopped.
+pub fn stash_question(why: &str) -> String {
+    format!(
+        "{why} Stash them, untracked files too, and check out? The stash stays in the Stash tab."
+    )
+}
+
 /// The command that stashes everything before checking out `what`.
 pub fn stash_before(what: &str) -> Vec<String> {
     let message = format!("multigit: before checking out {what}");
@@ -141,6 +152,11 @@ mod tests {
             "error: Your local changes to the following files would be overwritten by checkout:"
         ));
         assert!(!refused_for_changes("fatal: invalid reference: x"));
+        assert_eq!(
+            stash_question("Local changes stop the checkout of main."),
+            "Local changes stop the checkout of main. Stash them, untracked files too, \
+             and check out? The stash stays in the Stash tab."
+        );
         assert_eq!(
             stash_before("main").join(" "),
             "stash push --include-untracked --message multigit: before checking out main"

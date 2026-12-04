@@ -5,6 +5,7 @@ use super::favorites;
 use super::folders;
 use super::state::Mode;
 use super::widgets::{Input, Item, Menu};
+use crate::domain::back::LocalChanges;
 use crate::domain::board::SortKey;
 use crate::domain::remote::remote_of;
 use crate::domain::status::Head;
@@ -19,6 +20,12 @@ pub enum Action {
     Sort(SortKey),
     /// Card button `n` on every marked row.
     ButtonOnMarked(usize),
+    /// Publish the branch of every marked row that has a new one.
+    PublishMarked,
+    /// Take every marked row whose upstream is gone back to main.
+    BackMarked,
+    /// Card button `n` in the repository of the open view.
+    Button(usize),
     /// Put this text on the clipboard.
     Copy(String),
     /// Copy the whole fetch error of this row and take it off the row.
@@ -33,6 +40,11 @@ pub enum Action {
     Tags(PathBuf),
     /// The remotes this repository's branch can track.
     Remotes(PathBuf),
+    /// Publish the branch of this repository: push it and set its upstream.
+    Publish(PathBuf),
+    /// Take this repository back to main from a branch whose upstream is
+    /// gone: switch, pull, delete the merged branch.
+    BackToMain(PathBuf),
     /// What can be done with this favorite.
     Favorite(usize),
     /// Show only this favorite's rows, or all again.
@@ -57,6 +69,9 @@ pub enum Action {
     /// Stage, unstage or discard the file or folder at this path in the
     /// repository view.
     File(crate::domain::staging::FileAct, String),
+    /// Solve the conflicted file at this path of the repository view with
+    /// one side's version.
+    Take(crate::domain::stopped::Side, String),
     /// Ask for the message of a stash of the file or folder at this path.
     StartStash(String),
     /// Edit the file at this path of the repository view.
@@ -65,6 +80,15 @@ pub enum Action {
     Checkout(crate::domain::checkout::Checkout),
     /// Apply, pop or drop the stash git names so.
     Stash(crate::domain::staging::StashAct, String),
+    /// Apply this commit of the repository view to other repositories.
+    Apply(String),
+    /// Reset the branch of the repository view to this commit.
+    Reset(crate::domain::rewrite::ResetMode, String),
+    /// What this key does in the repository view.
+    Key(ratatui::crossterm::event::KeyCode),
+    /// Give the keys to the repository view's right pane and pick this row
+    /// of it.
+    PaneRow(usize),
 }
 
 /// What a line typed into a [`Prompt`] is for.
@@ -141,6 +165,9 @@ pub fn perform(app: &mut App, action: Action) {
         Action::Nothing => {}
         Action::Sort(key) => app.sort = key,
         Action::ButtonOnMarked(index) => app.run_button_on_marked(index),
+        Action::PublishMarked => app.publish_marked(),
+        Action::BackMarked => app.back_marked(),
+        Action::Button(index) => app.run_button_in_view(index),
         Action::Copy(text) => copy(app, text),
         Action::CopyFetchError(path) => {
             if let Some(text) = app.take_fetch_error(&path) {
@@ -166,6 +193,10 @@ pub fn perform(app: &mut App, action: Action) {
         Action::Remotes(path) => {
             let menu = remote_menu(app, &path);
             app.gui.mode = Mode::Menu(menu);
+        }
+        Action::Publish(path) => app.publish(&path),
+        Action::BackToMain(path) => {
+            app.back_to_main(&path, LocalChanges::Stop);
         }
         Action::Favorite(index) => {
             let menu = favorites::of(app, index);
@@ -194,6 +225,7 @@ pub fn perform(app: &mut App, action: Action) {
         Action::Remove(repos) => app.remove_cards(&repos),
         Action::Hide(repos) => app.hide_cards(&repos),
         Action::File(act, path) => app.file_act(act, &path),
+        Action::Take(side, path) => app.take_side(side, &path),
         Action::StartStash(path) => {
             app.gui.mode = Mode::Prompt(Prompt {
                 title: format!("stash {path}: message (empty: git's own)"),
@@ -204,6 +236,14 @@ pub fn perform(app: &mut App, action: Action) {
         Action::Stash(act, name) => app.stash_act(act, &name),
         Action::Edit(path) => app.edit_file(&path),
         Action::Checkout(way) => app.check_out(way),
+        Action::Apply(hash) => {
+            app.start_apply(&hash);
+            app.gui.view_cursor.clear();
+            app.gui.pane_focus = false;
+        }
+        Action::Reset(mode, hash) => app.reset_to(mode, &hash),
+        Action::Key(code) => super::repo::key(app, super::widgets::plain(code)),
+        Action::PaneRow(index) => super::repo::pick_pane_row(app, index),
     }
 }
 

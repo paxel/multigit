@@ -6,7 +6,7 @@ use super::card_menu::card_menu;
 use super::cli;
 use super::output;
 use super::state::{Mode, move_selection, select_end, selected};
-use super::widgets::{Item, Menu, MenuKey};
+use super::widgets::{Item, Menu, MenuKey, plain, target_at};
 use crate::app::MarkBy;
 use crate::domain::board::SortKey;
 use ratatui::crossterm::event::{
@@ -53,6 +53,14 @@ pub fn on_key(app: &mut App, key: KeyEvent) {
             KeyCode::Esc => app.cancel_run(),
             _ => {}
         }
+        return;
+    }
+    if app.meld.is_some() {
+        super::repo::meld_key(app, key);
+        return;
+    }
+    if app.run_ask.is_some() {
+        super::repo::run_ask_key(app, key);
         return;
     }
     if app.commit_dialog.is_some() {
@@ -138,12 +146,14 @@ fn board_key(app: &mut App, key: KeyEvent) {
                 app.open_repo_view(&path);
             }
         }
-        KeyCode::Char(c @ ('a' | 'd' | 'b' | 'p')) => {
+        KeyCode::Char(c @ ('a' | 'd' | 'b' | 'p' | 'n' | 'u')) => {
             let by = match c {
                 'a' => MarkBy::All,
                 'd' => MarkBy::Dirty,
                 'b' => MarkBy::Behind,
-                _ => MarkBy::Ahead,
+                'p' => MarkBy::Ahead,
+                'n' => MarkBy::New,
+                _ => MarkBy::Gone,
             };
             app.press_mark(by, key.modifiers.contains(KeyModifiers::ALT));
         }
@@ -151,6 +161,8 @@ fn board_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('D') => app.filter_by(MarkBy::Dirty),
         KeyCode::Char('B') => app.filter_by(MarkBy::Behind),
         KeyCode::Char('P') => app.filter_by(MarkBy::Ahead),
+        KeyCode::Char('N') => app.filter_by(MarkBy::New),
+        KeyCode::Char('U') => app.filter_by(MarkBy::Gone),
         KeyCode::Char('/') => app.gui.mode = Mode::Filter,
         KeyCode::Char(':') => app.gui.mode = Mode::Command,
         KeyCode::Char('o') => app.config.output_hidden = !app.config.output_hidden,
@@ -217,17 +229,20 @@ fn run_button(app: &mut App, digit: char) {
     }
 }
 
-/// The card buttons, for all marked rows.
+/// The card buttons, for all marked rows, and after them Publish and
+/// Back to main for the marked rows they fit.
 pub fn marked_buttons_menu(app: &App) -> Menu {
     let marked = app.marked_repos().len();
     let items = if marked == 0 {
         vec![Item::disabled("mark repositories first")]
     } else {
-        app.config
-            .buttons
-            .iter()
-            .enumerate()
+        let buttons = app.config.buttons.iter().enumerate();
+        buttons
             .map(|(i, b)| Item::new(b.label.clone(), Action::ButtonOnMarked(i)))
+            .chain([
+                Item::new("Publish", Action::PublishMarked),
+                Item::new("Back to main", Action::BackMarked),
+            ])
             .collect()
     };
     Menu::new(
@@ -257,6 +272,23 @@ fn page(app: &App) -> isize {
 
 /// A mouse event.
 pub fn on_mouse(app: &mut App, mouse: MouseEvent) {
+    // In the order of `on_key`: what has the keys takes the mouse.
+    if app.gui.help || app.confirm.is_some() || app.commit_dialog.is_some() {
+        dialog_mouse(app, mouse);
+        return;
+    }
+    if app.meld.is_some() {
+        if let MouseEventKind::Down(_) = mouse.kind {
+            super::repo::meld_click(app, mouse.row);
+        }
+        return;
+    }
+    if app.run_ask.is_some() {
+        if let MouseEventKind::Down(_) = mouse.kind {
+            super::repo::run_ask_click(app, mouse.row);
+        }
+        return;
+    }
     if let Mode::Menu(menu) = &mut app.gui.mode {
         if let MouseEventKind::Down(_) = mouse.kind {
             let hit = app.gui.menu_rows.iter().find(|(y, _)| *y == mouse.row);
@@ -273,10 +305,35 @@ pub fn on_mouse(app: &mut App, mouse: MouseEvent) {
         }
         return;
     }
+    if matches!(
+        app.gui.mode,
+        Mode::Prompt(_) | Mode::Favorite(_) | Mode::Filter | Mode::Command
+    ) {
+        dialog_mouse(app, mouse);
+        return;
+    }
     if app.settings_open {
+        // The page has one cursor and no scrolling of its own: the wheel
+        // moves the cursor, as the keys do.
+        let keys = match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                target_at(&app.gui.targets, mouse.column, mouse.row).unwrap_or_default()
+            }
+            MouseEventKind::ScrollDown => vec![plain(KeyCode::Down); 3],
+            MouseEventKind::ScrollUp => vec![plain(KeyCode::Up); 3],
+            _ => Vec::new(),
+        };
+        for key in keys {
+            on_key(app, key);
+        }
         return;
     }
     if app.repo_view.is_some() {
+        if let MouseEventKind::Down(button) = mouse.kind
+            && board_click(app, button, mouse.column, mouse.row)
+        {
+            return;
+        }
         let kind = match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => super::repo::MouseAt::Click,
             MouseEventKind::Down(MouseButton::Right) => super::repo::MouseAt::RightClick,
@@ -287,8 +344,33 @@ pub fn on_mouse(app: &mut App, mouse: MouseEvent) {
         super::repo::mouse(app, mouse.column, mouse.row, kind);
         return;
     }
+    if let MouseEventKind::Down(button) = mouse.kind {
+        // The panel with its title line.
+        let lines = app.gui.output_area;
+        let panel = ratatui::layout::Rect {
+            y: lines.y.saturating_sub(1),
+            height: lines.height.saturating_add(1),
+            ..lines
+        };
+        let on_panel = !app.config.output_hidden && contains(panel, mouse.column, mouse.row);
+        if app.gui.mode == Mode::Output && !on_panel {
+            // A click on the board takes the keys back from the panel
+            // first, as Tab does, and then acts.
+            on_key(app, plain(KeyCode::Tab));
+        }
+        if board_click(app, button, mouse.column, mouse.row) {
+            return;
+        }
+    }
     if !app.config.output_hidden && contains(app.gui.output_area, mouse.column, mouse.row) {
         output_mouse(app, mouse);
+        return;
+    }
+    if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+        && app.gui.filter_clear_at == Some((mouse.column, mouse.row))
+    {
+        // As Ctrl+U in the filter field.
+        app.filter.clear();
         return;
     }
     if let MouseEventKind::Down(button) = mouse.kind
@@ -347,6 +429,54 @@ pub fn on_mouse(app: &mut App, mouse: MouseEvent) {
             }
         }
         _ => {}
+    }
+}
+
+/// A click on what the board or the repository view drew to be clicked:
+/// the keys it stands for, or what no key does. `false` when nothing to click lies there.
+fn board_click(app: &mut App, button: MouseButton, column: u16, row: u16) -> bool {
+    let keys = match button {
+        MouseButton::Left => target_at(&app.gui.targets, column, row),
+        MouseButton::Right => target_at(&app.gui.right_targets, column, row),
+        MouseButton::Middle => None,
+    };
+    if let Some(keys) = keys {
+        for key in keys {
+            on_key(app, key);
+        }
+        return true;
+    }
+    let action = app
+        .gui
+        .spots
+        .iter()
+        .rev()
+        .find(|spot| spot.button == button && spot.area.contains((column, row).into()))
+        .map(|spot| spot.action.clone());
+    match action {
+        Some(action) => {
+            perform(app, action);
+            true
+        }
+        None => false,
+    }
+}
+
+/// The mouse while a dialog, an overlay, the filter field or the command
+/// line has the keys: a click on what it drew to be clicked is the keys
+/// that stands for, the wheel scrolls the help, and nothing reaches what
+/// lies under it.
+fn dialog_mouse(app: &mut App, mouse: MouseEvent) {
+    let keys = match mouse.kind {
+        MouseEventKind::Down(MouseButton::Left) => {
+            target_at(&app.gui.targets, mouse.column, mouse.row).unwrap_or_default()
+        }
+        MouseEventKind::ScrollDown if app.gui.help => vec![plain(KeyCode::Down); 3],
+        MouseEventKind::ScrollUp if app.gui.help => vec![plain(KeyCode::Up); 3],
+        _ => Vec::new(),
+    };
+    for key in keys {
+        on_key(app, key);
     }
 }
 

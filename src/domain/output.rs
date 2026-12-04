@@ -123,6 +123,18 @@ impl Run {
     }
 }
 
+/// What stands over the repositories that `action`, run on many, skipped:
+/// a note, which the output panel shows without `git` before it.
+pub fn skipped_title(action: &str) -> String {
+    format!("# {action}: skipped")
+}
+
+/// What the output panel says for the repository `name` that an action
+/// run on many skipped, and why.
+pub fn skipped_line(name: &str, reason: &str) -> String {
+    format!("{name}: skipped, {reason}")
+}
+
 /// Bounded log of runs, oldest first.
 #[derive(Debug, Clone, Default)]
 pub struct OutputLog {
@@ -200,6 +212,15 @@ mod tests {
             stdout: String::new(),
             stderr: String::new(),
         })
+    }
+
+    #[test]
+    fn what_an_action_on_many_skipped_is_named() {
+        assert_eq!(skipped_title("Publish"), "# Publish: skipped");
+        assert_eq!(
+            skipped_line("alpha", "no remote"),
+            "alpha: skipped, no remote"
+        );
     }
 
     #[test]

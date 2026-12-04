@@ -1,6 +1,7 @@
 //! What a command line or button runs: git arguments, or a shell line when it
 //! starts with `!`.
 
+use crate::domain::back::BackToMain;
 use crate::domain::system::System;
 use std::ffi::OsString;
 
@@ -19,6 +20,10 @@ pub enum Job {
         source: std::path::PathBuf,
         hash: String,
     },
+    /// Commit `hash` melded into its parent, with the message in `file`.
+    Meld { hash: String, file: String },
+    /// Back to the main branch from a branch whose upstream is gone.
+    BackToMain(BackToMain),
 }
 
 /// The text after a leading `!`, trimmed; `None` for a git line.
@@ -26,9 +31,11 @@ pub fn shell_line(line: &str) -> Option<&str> {
     line.trim_start().strip_prefix('!').map(str::trim)
 }
 
-/// How the output panel names a command: `git status`, or the shell line as typed.
+/// How the output panel names a command: `git status`, or the shell line
+/// as typed. A line starting with `#` is no command but a note, and stays
+/// as it is.
 pub fn display(command: &str) -> String {
-    if shell_line(command).is_some() {
+    if shell_line(command).is_some() || command.starts_with('#') {
         command.trim().to_owned()
     } else {
         format!("git {command}")
@@ -258,6 +265,7 @@ mod tests {
     fn display_names_git_and_shell_commands() {
         assert_eq!(display("status -s"), "git status -s");
         assert_eq!(display("!ls | wc -l"), "!ls | wc -l");
+        assert_eq!(display("# Publish: skipped"), "# Publish: skipped");
     }
 
     #[test]

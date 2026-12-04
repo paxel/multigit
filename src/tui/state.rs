@@ -4,7 +4,7 @@ use super::App;
 use super::actions::Prompt;
 use super::cli::Cli;
 use super::favorites::Form;
-use super::widgets::Menu;
+use super::widgets::{Menu, Spot, Target};
 use crate::domain::details::RepoTab;
 use ratatui::layout::Rect;
 use std::collections::{HashMap, HashSet};
@@ -35,6 +35,13 @@ pub struct Tui {
     /// Where the open menu's items were drawn: screen line and position
     /// among the shown items.
     pub menu_rows: Vec<(u16, usize)>,
+    /// What was drawn to be clicked, in drawing order; each frame starts
+    /// with none, and so does each dialog over what lies under it.
+    pub targets: Vec<Target>,
+    /// What the board drew to take a right click, as `targets`.
+    pub right_targets: Vec<Target>,
+    /// What the board drew to be clicked that no key does.
+    pub spots: Vec<Spot>,
     /// The command line.
     pub cli: Cli,
     /// The folded sections of the output panel: run and repository.
@@ -50,6 +57,9 @@ pub struct Tui {
     /// Where the favorites line was drawn: its screen line, and each
     /// favorite's first and past-last column.
     pub favorites_at: (u16, Vec<(u16, u16, usize)>),
+    /// Where the x that clears the filter was drawn: its column and screen
+    /// line; `None` without filter text.
+    pub filter_clear_at: Option<(u16, u16)>,
     /// The repository view's cursor row in each tab.
     pub view_cursor: HashMap<RepoTab, usize>,
     /// How far the repository view's right pane is scrolled.
@@ -58,6 +68,8 @@ pub struct Tui {
     pub list_area: Rect,
     /// The list's first drawn row.
     pub list_top: usize,
+    /// The repository view's right pane as last drawn, its frame left out.
+    pub pane_area: Rect,
     /// The last click on a board row, for a double click.
     pub last_click: Option<(PathBuf, Instant)>,
     /// The repository view's right pane has the keys.
@@ -105,6 +117,9 @@ impl Default for Tui {
             table: Rect::default(),
             mode: Mode::Board,
             menu_rows: Vec::new(),
+            targets: Vec::new(),
+            right_targets: Vec::new(),
+            spots: Vec::new(),
             cli: Cli::default(),
             folded: HashSet::new(),
             output_cursor: None,
@@ -112,10 +127,12 @@ impl Default for Tui {
             output_top: 0,
             copies: Vec::new(),
             favorites_at: (0, Vec::new()),
+            filter_clear_at: None,
             view_cursor: HashMap::new(),
             pane_scroll: 0,
             list_area: Rect::default(),
             list_top: 0,
+            pane_area: Rect::default(),
             last_click: None,
             pane_focus: false,
             pane_cursor: 0,

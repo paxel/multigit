@@ -44,6 +44,10 @@ pub enum RepoState {
     Normal,
     Rebasing,
     Merging,
+    Reverting,
+    CherryPicking,
+    /// `git am` is applying patches.
+    Applying,
 }
 
 /// Parsed porcelain v2 status.

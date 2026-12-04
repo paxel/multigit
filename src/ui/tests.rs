@@ -636,6 +636,35 @@ fn filter_field_hides_cards_and_counts_the_shown_ones() {
 }
 
 #[test]
+fn the_x_in_the_filter_field_empties_it() {
+    let mut app = app_with(Arc::default(), None);
+    app.cards = vec![card("/r/etl-load"), card("/r/web")];
+    let mut h = harness(app);
+    h.run();
+    assert!(
+        h.query_by_label("Clear the filter").is_none(),
+        "no x in an empty field"
+    );
+    h.state_mut().filter = "etl".to_owned();
+    h.run();
+    assert!(h.query_by_label("web").is_none());
+    let field = h
+        .get_all_by_role(egui::accesskit::Role::TextInput)
+        .map(|n| n.rect())
+        .min_by(|a, b| a.top().total_cmp(&b.top()))
+        .unwrap();
+    let x = h.get_by_label("Clear the filter").rect();
+    assert!(field.contains_rect(x), "{x:?} in {field:?}");
+    assert!((field.right() - x.right()).abs() < 1.0, "{x:?} {field:?}");
+    // A click of the pointer: the x is hit, not the field below it.
+    h.get_by_label("Clear the filter").click();
+    h.run();
+    assert_eq!(h.state().filter, "");
+    h.get_by_label("web");
+    assert!(h.query_by_label("Clear the filter").is_none());
+}
+
+#[test]
 fn sort_button_lists_the_keys_and_a_pick_reorders_the_cards() {
     let backend = Arc::new(FakeBackend::default());
     let mut app = app_with(backend, None);
@@ -1742,6 +1771,33 @@ fn the_graph_tab_draws_named_commits_folds_plain_runs_and_picks_a_commit() {
 }
 
 #[test]
+fn the_graph_rows_touch_and_are_as_far_apart_as_the_rows_of_the_commit_list() {
+    let mut h = repo_view_app();
+    h.state_mut().open_repo_view(std::path::Path::new("/repo"));
+    settle(&mut h, |a| a.repo_view.as_ref().unwrap().details.is_some());
+    h.run();
+    h.get_by_label("Graph").click();
+    h.run();
+    settle(&mut h, |a| a.repo_view.as_ref().unwrap().graph.is_some());
+    h.run();
+    h.get_by_label("2 commits").click();
+    h.run();
+    // A row of the commit list and the space below it.
+    let style = h.ctx.global_style();
+    let pitch = style.spacing.interact_size.y + style.spacing.item_spacing.y;
+    // Each row is that high, which is the height its lines are drawn over,
+    // so the lines of a row end where those of the next begin.
+    let middles: Vec<f32> = ["Tip of main", "Plain one", "Plain two", "Work on the side"]
+        .iter()
+        .map(|title| h.get_by_label(title).rect().center().y)
+        .collect();
+    for pair in middles.windows(2) {
+        let apart = pair[1] - pair[0];
+        assert!((apart - pitch).abs() < 0.5, "{apart} is not {pitch}");
+    }
+}
+
+#[test]
 fn the_commit_list_reads_its_next_page_when_its_end_comes_into_view() {
     use crate::domain::details::Details;
     let backend = Arc::new(FakeBackend::default());
@@ -2079,7 +2135,8 @@ fn kawaii_theme_animates_with_focus_and_stands_still_without() {
     assert!((top(&h) - y).abs() > 0.01, "the card bobbed");
     // The click target stays under a card that moves.
     // Empty space right of the name; `click_at` would wait for a still picture.
-    let space = h.get_by_label("repo3").rect().right_center() + egui::vec2(40.0, 0.0);
+    // A card of the first row: the output panel can cover the second one.
+    let space = h.get_by_label("repo2").rect().right_center() + egui::vec2(40.0, 0.0);
     h.event(egui::Event::PointerMoved(space));
     for pressed in [true, false] {
         h.event(egui::Event::PointerButton {
@@ -2091,7 +2148,7 @@ fn kawaii_theme_animates_with_focus_and_stands_still_without() {
     }
     h.step();
     h.step();
-    assert!(h.state().marked.contains(&PathBuf::from("/r/repo3")));
+    assert!(h.state().marked.contains(&PathBuf::from("/r/repo2")));
 
     // Without focus: no frame asked for, a frozen clock, a frozen picture.
     h.input_mut().focused = false;
@@ -2498,6 +2555,48 @@ fn the_commit_dialog_commits_with_ctrl_enter_and_says_when_the_message_is_empty(
 }
 
 #[test]
+fn the_newest_commit_is_amended_from_its_menu_and_a_pushed_one_warns() {
+    let mut h = repo_view_app();
+    view_open(&mut h);
+    h.get_by_label("AL aaaabbb Fix the thing").click_secondary();
+    h.run();
+    h.get_by_label("Amend\u{2026}").click();
+    h.run();
+    // The commit is picked and read first: the box holds its whole message.
+    settle(&mut h, |a| a.commit_dialog.is_some());
+    h.run();
+    h.get_by_label("Amend the last commit");
+    let dialog = h.state().commit_dialog.clone().unwrap();
+    assert_eq!(dialog.text, "Fix the thing\n\nBecause it was broken.");
+    assert!(dialog.amend);
+    assert_eq!(dialog.warning, None, "the branch has no upstream");
+    h.state_mut().cancel_commit();
+    h.run();
+
+    // Nothing is unpushed: the commit is on the upstream, and the box says so.
+    let mut snap = snapshot(
+        Counts::default(),
+        Upstream::Tracking {
+            ahead: 0,
+            behind: 0,
+        },
+        &["main"],
+    );
+    snap.status.tracking = Some("origin/main".into());
+    h.state_mut().cards[0].probe = Some(Ok(snap));
+    h.state_mut().start_amend();
+    assert!(
+        h.state().commit_dialog.is_some(),
+        "the picked commit is read already"
+    );
+    h.run();
+    h.get_by_label("This commit is already on origin/main; amending it needs a force push.");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
+    h.run();
+    settle(&mut h, |a| a.commit_dialog.is_none());
+}
+
+#[test]
 fn the_stash_prompt_stashes_with_its_message_or_closes() {
     let mut h = repo_view_app();
     view_open(&mut h);
@@ -2525,4 +2624,1349 @@ fn the_stash_prompt_stashes_with_its_message_or_closes() {
     h.key_press(Key::Escape);
     h.run();
     assert!(h.state().stash_prompt.is_none());
+}
+
+#[test]
+fn a_stopped_rebase_has_its_buttons_on_the_head_line_and_a_conflicted_file_its_sides() {
+    use crate::domain::details::{ChangeKind, Details, FileChange, RepoTab};
+    use crate::domain::staging::FileState;
+    use crate::domain::status::RepoState;
+    // Nothing is in progress: nothing is offered.
+    let mut h = repo_view_app();
+    view_open(&mut h);
+    assert!(h.query_by_label("rebase stopped").is_none());
+    assert!(h.query_by_label("Continue").is_none());
+
+    let backend = Arc::new(FakeBackend::default());
+    *backend.details.lock().unwrap() = Some(Details {
+        files: vec![
+            FileChange {
+                path: "clash.rs".into(),
+                kind: ChangeKind::Conflict,
+            },
+            FileChange {
+                path: "fine.rs".into(),
+                kind: ChangeKind::Modified,
+            },
+        ],
+        states: [
+            (
+                "clash.rs".to_string(),
+                FileState {
+                    index: 'U',
+                    worktree: 'U',
+                },
+            ),
+            (
+                "fine.rs".to_string(),
+                FileState {
+                    index: '.',
+                    worktree: 'M',
+                },
+            ),
+        ]
+        .into_iter()
+        .collect(),
+        ..Details::default()
+    });
+    let mut app = marked_app(backend.clone(), &[]);
+    let mut rebasing = snapshot(
+        Counts {
+            conflicts: 1,
+            ..Counts::default()
+        },
+        Upstream::None,
+        &["main"],
+    );
+    rebasing.state = RepoState::Rebasing;
+    // The card is read again after every command.
+    *backend.snapshot.lock().unwrap() = Some(rebasing.clone());
+    app.cards[0].probe = Some(Ok(rebasing));
+    let mut h = harness(app);
+    h.run();
+    view_open(&mut h);
+    h.state_mut().switch_repo_tab(RepoTab::Files);
+    h.run();
+    // The window fetches in the background too: that is not what was
+    // clicked.
+    let clicked = || -> Vec<String> {
+        let runs = backend.runs.lock().unwrap();
+        runs.iter()
+            .map(|run| run.1.join(" "))
+            .filter(|line| !line.starts_with("fetch"))
+            .collect()
+    };
+    let ran = |at: usize| clicked()[at].clone();
+    let wait = |h: &mut Harness<'static, App>, count: usize| {
+        settle(h, |_| clicked().len() >= count);
+        h.run();
+    };
+
+    h.get_by_label("rebase stopped");
+    button(&h, "Continue").click();
+    h.run();
+    wait(&mut h, 1);
+    assert_eq!(ran(0), "-c core.editor=true rebase --continue");
+    button(&h, "Skip").click();
+    h.run();
+    wait(&mut h, 2);
+    assert_eq!(ran(1), "rebase --skip");
+
+    // An abort asks first, over the view.
+    button(&h, "Abort").click();
+    h.run();
+    assert!(h.state().confirm.is_some());
+    h.get_by_label("Abort the rebase? The branch goes back to where it was.");
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(h.state().confirm.is_none());
+    assert!(h.state().repo_view.is_some());
+    assert_eq!(clicked().len(), 2);
+
+    // The menu of the conflicted file names the two versions by what is
+    // kept; the other file has no such entries.
+    h.get_by_label("UU clash.rs").click_secondary();
+    h.run();
+    h.get_by_label("Take the branch's version");
+    h.get_by_label("Take the commit's version").click();
+    h.run();
+    wait(&mut h, 4);
+    assert_eq!(ran(2), "--literal-pathspecs checkout --theirs -- clash.rs");
+    assert_eq!(ran(3), "--literal-pathspecs add -- clash.rs");
+    h.get_by_label(" M fine.rs").click_secondary();
+    h.run();
+    h.get_by_label("Discard unstaged changes");
+    assert!(h.query_by_label("Take the branch's version").is_none());
+}
+
+#[test]
+fn reset_to_here_in_the_menu_of_a_commit_resets_three_ways_and_hard_asks_first() {
+    use crate::domain::details::{
+        ChangeKind, Details, FileChange, RepoTab, parse_log, parse_reflog,
+    };
+    use crate::domain::graph::{GraphCommit, GraphData, GraphRef, RefKind};
+    use crate::domain::status::RepoState;
+    let backend = Arc::new(FakeBackend::default());
+    let file = |path: &str| FileChange {
+        path: path.into(),
+        kind: ChangeKind::Modified,
+    };
+    *backend.details.lock().unwrap() = Some(Details {
+        files: vec![file("one.rs"), file("two.rs")],
+        commits: parse_log(
+            "aaaabbbb\taaaabbb\tAda Lovelace\t1700000000\t2023-11-14 22:13\t\tFix the thing\n",
+        ),
+        reflog: parse_reflog("ccccdddd\tccccddd\tHEAD@{0}\tcommit (amend): Fix the thing\n"),
+        ..Details::default()
+    });
+    *backend.graph.lock().unwrap() = Some(GraphData {
+        commits: vec![GraphCommit {
+            hash: "aa01".into(),
+            parents: vec!["0000".into()],
+            author: "Ada Lovelace".into(),
+            subject: "Tip of main".into(),
+        }],
+        refs: vec![GraphRef {
+            name: "main".into(),
+            kind: RefKind::Local,
+            hash: "aa01".into(),
+            time: 0,
+        }],
+        hidden: 0,
+        cut: false,
+    });
+    let mut h = harness(marked_app(backend.clone(), &[]));
+    h.run();
+    view_open(&mut h);
+    h.state_mut().switch_repo_tab(RepoTab::Commits);
+    h.run();
+    // The window fetches in the background too: that is not what was
+    // clicked.
+    let clicked = || -> Vec<String> {
+        let runs = backend.runs.lock().unwrap();
+        runs.iter()
+            .map(|run| run.1.join(" "))
+            .filter(|line| !line.starts_with("fetch"))
+            .collect()
+    };
+    let wait = |h: &mut Harness<'static, App>, count: usize| {
+        settle(h, |_| clicked().len() >= count);
+        h.run();
+    };
+    let (soft, mixed, hard) = (
+        "Soft: keep the changes since, staged",
+        "Mixed: keep the changes since, unstaged",
+        "Hard: throw the changes since away",
+    );
+
+    // A commit of the Commits tab: soft runs without a question.
+    h.get_by_label("AL aaaabbb Fix the thing").click_secondary();
+    h.run();
+    h.get_by_label("Reset to here");
+    h.get_by_label(mixed);
+    h.get_by_label(hard);
+    h.get_by_label(soft).click();
+    h.run();
+    assert!(h.state().confirm.is_none());
+    wait(&mut h, 1);
+    assert_eq!(clicked()[0], "reset --soft aaaabbbb");
+
+    // A step of the Reflog: mixed does not ask either.
+    h.state_mut().switch_repo_tab(RepoTab::Reflog);
+    h.run();
+    h.get_by_label("ccccddd commit (amend) Fix the thing")
+        .click_secondary();
+    h.run();
+    h.get_by_label(mixed).click();
+    h.run();
+    assert!(h.state().confirm.is_none());
+    wait(&mut h, 2);
+    assert_eq!(clicked()[1], "reset --mixed ccccdddd");
+
+    // A commit of the Graph: hard asks first, over the view, and names the
+    // files that lose their changes.
+    h.state_mut().switch_repo_tab(RepoTab::Graph);
+    h.run();
+    settle(&mut h, |a| a.repo_view.as_ref().unwrap().graph.is_some());
+    h.run();
+    h.get_by_label("Tip of main").click_secondary();
+    h.run();
+    h.get_by_label(hard).click();
+    h.run();
+    assert!(h.state().confirm.is_some());
+    h.get_by_label("Reset hard to aa01? 2 files with uncommitted changes are thrown away.");
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(h.state().confirm.is_none());
+    assert!(h.state().repo_view.is_some());
+    assert_eq!(clicked().len(), 2);
+    // The card is read again after the command: by then a rebase is going on.
+    let mut rebasing = snapshot(Counts::default(), Upstream::None, &["main"]);
+    rebasing.state = RepoState::Rebasing;
+    *backend.snapshot.lock().unwrap() = Some(rebasing.clone());
+    h.state_mut()
+        .reset_to(crate::domain::rewrite::ResetMode::Hard, "aa01");
+    h.state_mut().confirm_run();
+    wait(&mut h, 3);
+    assert_eq!(clicked()[2], "reset --hard aa01");
+
+    // In a rebase the menu of a commit does not offer it.
+    h.state_mut().cards[0].probe = Some(Ok(rebasing));
+    h.run();
+    h.get_by_label("Tip of main").click_secondary();
+    h.run();
+    h.get_by_label("Apply to repositories\u{2026}");
+    assert!(h.query_by_label("Reset to here").is_none());
+    assert!(h.query_by_label(hard).is_none());
+}
+
+#[test]
+fn revert_in_the_menu_of_a_commit_runs_at_once_and_a_merge_does_not_offer_it() {
+    use crate::domain::details::{Details, RepoTab, parse_log};
+    let backend = Arc::new(FakeBackend::default());
+    *backend.details.lock().unwrap() = Some(Details {
+        commits: parse_log(
+            "aaaabbbb\taaaabbb\tAda Lovelace\t1700000000\t2023-11-14 22:13\t\tFix the thing\tccccdddd\n\
+             ccccdddd\tccccddd\tAda Lovelace\t1600000000\t2020-09-13 12:26\t\tMerge side\teeee0000 ffff1111\n",
+        ),
+        ..Details::default()
+    });
+    let mut h = harness(marked_app(backend.clone(), &[]));
+    h.run();
+    view_open(&mut h);
+    h.state_mut().switch_repo_tab(RepoTab::Commits);
+    h.run();
+    // The window fetches in the background too: that is not what was
+    // clicked.
+    let clicked = || -> Vec<String> {
+        let runs = backend.runs.lock().unwrap();
+        runs.iter()
+            .map(|run| run.1.join(" "))
+            .filter(|line| !line.starts_with("fetch"))
+            .collect()
+    };
+
+    // It does not ask: it only adds a commit.
+    h.get_by_label("AL aaaabbb Fix the thing").click_secondary();
+    h.run();
+    h.get_by_label("Revert").click();
+    h.run();
+    assert!(h.state().confirm.is_none());
+    settle(&mut h, |_| !clicked().is_empty());
+    h.run();
+    assert_eq!(clicked(), ["revert --no-edit aaaabbbb"]);
+
+    // A merge has the rest of the menu, and no Revert.
+    h.get_by_label("AL ccccddd Merge side").click_secondary();
+    h.run();
+    h.get_by_label("Apply to repositories\u{2026}");
+    h.get_by_label("Reset to here");
+    assert!(h.query_by_label("Revert").is_none());
+}
+
+#[test]
+fn reword_and_drop_in_the_menu_of_a_commit_open_the_box_and_ask_first() {
+    use crate::domain::details::{Details, RepoTab, parse_log};
+    let backend = Arc::new(FakeBackend::default());
+    *backend.details.lock().unwrap() = Some(Details {
+        commits: parse_log(
+            "aaaabbbb\taaaabbb\tAda Lovelace\t1700000000\t2023-11-14 22:13\t\tFix the thing\tccccdddd\n\
+             ccccdddd\tccccddd\tAda Lovelace\t1600000000\t2020-09-13 12:26\t\tMerge side\teeee0000 ffff1111\n\
+             eeee0000\teeee000\tAda Lovelace\t1500000000\t2017-07-14 02:40\t\tOlder one\t99990000\n\
+             99990000\t9999000\tAda Lovelace\t1400000000\t2014-05-13 16:53\t\tFirst\t\n",
+        ),
+        ..Details::default()
+    });
+    // What git says is on the upstream branch.
+    *backend.pushed.lock().unwrap() = vec!["eeee0000".into(), "99990000".into()];
+    let mut h = harness(marked_app(backend.clone(), &[]));
+    h.run();
+    view_open(&mut h);
+    h.state_mut().switch_repo_tab(RepoTab::Commits);
+    h.run();
+    // The window fetches in the background too: that is not what was
+    // clicked.
+    let clicked = || -> Vec<String> {
+        let runs = backend.runs.lock().unwrap();
+        runs.iter()
+            .map(|run| run.1.join(" "))
+            .filter(|line| !line.starts_with("fetch"))
+            .collect()
+    };
+
+    // The first commit of the repository is reworded, not dropped: the
+    // commit box opens on it and says that it is pushed.
+    h.get_by_label("AL 9999000 First").click_secondary();
+    h.run();
+    assert!(h.query_by_label("Drop\u{2026}").is_none());
+    h.get_by_label("Reword\u{2026}").click();
+    h.run();
+    settle(&mut h, |a| a.commit_dialog.is_some());
+    h.run();
+    h.get_by_label("Reword 9999000");
+    h.get_by_label(
+        "This commit is already on the upstream branch; rewording it needs a force push.",
+    );
+    let dialog = h.state().commit_dialog.clone().unwrap();
+    assert_eq!(dialog.text, "Fix the thing\n\nBecause it was broken.");
+    assert_eq!(dialog.reword.as_deref(), Some("99990000"));
+    h.state_mut().commit_dialog.as_mut().unwrap().text = "First, better".into();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
+    h.run();
+    settle(&mut h, |a| a.commit_dialog.is_none());
+    h.run();
+    let ran = clicked();
+    assert_eq!(ran.len(), 2, "{ran:?}");
+    assert!(ran[0].starts_with("commit --only --allow-empty --file "));
+    assert_eq!(
+        ran[1],
+        "-c sequence.editor=true rebase -i --autosquash --autostash --rebase-merges --root"
+    );
+
+    // Drop asks first, over the view, and warns for a pushed commit.
+    h.get_by_label("AL eeee000 Older one").click_secondary();
+    h.run();
+    h.get_by_label("Reword\u{2026}");
+    h.get_by_label("Drop\u{2026}").click();
+    h.run();
+    settle(&mut h, |a| a.confirm.is_some());
+    h.run();
+    h.get_by_label("Drop commit");
+    h.get_by_label(
+        "Drop eeee000 \"Older one\"? The commit is removed from the branch. \
+         This commit is already on the upstream branch; dropping it needs a force push.",
+    );
+    assert_eq!(clicked().len(), 2, "nothing ran yet");
+    button(&h, "Run").click();
+    h.run();
+    settle(&mut h, |_| clicked().len() >= 3);
+    h.run();
+    assert_eq!(
+        clicked()[2],
+        "rebase --autostash --rebase-merges --onto eeee0000^ eeee0000"
+    );
+    assert!(h.state().repo_view.is_some());
+
+    // A merge has the rest of the menu, and neither of the two.
+    h.get_by_label("AL ccccddd Merge side").click_secondary();
+    h.run();
+    h.get_by_label("Apply to repositories\u{2026}");
+    h.get_by_label("Reset to here");
+    assert!(h.query_by_label("Reword\u{2026}").is_none());
+    assert!(h.query_by_label("Drop\u{2026}").is_none());
+}
+
+#[test]
+fn amend_with_staged_in_the_menu_of_a_commit_runs_and_asks_for_a_pushed_one() {
+    use crate::domain::details::{Details, RepoTab, parse_log};
+    use crate::domain::staging::FileState;
+    let backend = Arc::new(FakeBackend::default());
+    let staged = FileState {
+        index: 'M',
+        worktree: '.',
+    };
+    *backend.details.lock().unwrap() = Some(Details {
+        commits: parse_log(
+            "aaaabbbb\taaaabbb\tAda Lovelace\t1700000000\t2023-11-14 22:13\t\tFix the thing\tccccdddd\n\
+             ccccdddd\tccccddd\tAda Lovelace\t1600000000\t2020-09-13 12:26\t\tMerge side\teeee0000 ffff1111\n\
+             eeee0000\teeee000\tAda Lovelace\t1500000000\t2017-07-14 02:40\t\tOlder one\t99990000\n\
+             99990000\t9999000\tAda Lovelace\t1400000000\t2014-05-13 16:53\t\tFirst\t\n",
+        ),
+        states: [("src/a.rs".to_owned(), staged)].into(),
+        ..Details::default()
+    });
+    // What git says is on the upstream branch.
+    *backend.pushed.lock().unwrap() = vec!["eeee0000".into(), "99990000".into()];
+    let mut h = harness(marked_app(backend.clone(), &[]));
+    h.run();
+    view_open(&mut h);
+    h.state_mut().switch_repo_tab(RepoTab::Commits);
+    h.run();
+    // The window fetches in the background too: that is not what was
+    // clicked.
+    let clicked = || -> Vec<String> {
+        let runs = backend.runs.lock().unwrap();
+        runs.iter()
+            .map(|run| run.1.join(" "))
+            .filter(|line| !line.starts_with("fetch"))
+            .collect()
+    };
+
+    // The newest commit is amended at once: no question, no commit box.
+    h.get_by_label("AL aaaabbb Fix the thing").click_secondary();
+    h.run();
+    h.get_by_label("Amend\u{2026}");
+    h.get_by_label("Amend with staged").click();
+    h.run();
+    settle(&mut h, |_| !clicked().is_empty());
+    h.run();
+    assert_eq!(clicked(), ["commit --amend --no-edit"]);
+    assert!(h.state().confirm.is_none() && h.state().commit_dialog.is_none());
+
+    // An older commit that is pushed asks first, with the warning; then a
+    // commit that names it is made and a rebase folds it in.
+    h.get_by_label("AL eeee000 Older one").click_secondary();
+    h.run();
+    h.get_by_label("Amend with staged").click();
+    h.run();
+    settle(&mut h, |a| a.confirm.is_some());
+    h.run();
+    h.get_by_label(
+        "Amend eeee000 with what is staged? \
+         This commit is already on the upstream branch; amending it needs a force push.",
+    );
+    let heading = h.state().confirm.clone().unwrap().ask.unwrap().0;
+    assert_eq!(heading, "Amend with staged");
+    assert_eq!(clicked().len(), 1, "nothing ran yet");
+    button(&h, "Run").click();
+    h.run();
+    settle(&mut h, |_| clicked().len() >= 3);
+    h.run();
+    let ran = clicked();
+    assert_eq!(ran[1], "commit --message fixup! eeee0000");
+    assert_eq!(
+        ran[2],
+        "-c sequence.editor=true rebase -i --autosquash --autostash --rebase-merges eeee0000^"
+    );
+    assert!(h.state().repo_view.is_some());
+
+    // A merge has the rest of the menu, and not this.
+    h.get_by_label("AL ccccddd Merge side").click_secondary();
+    h.run();
+    h.get_by_label("Apply to repositories\u{2026}");
+    h.get_by_label("Reset to here");
+    assert!(h.query_by_label("Amend with staged").is_none());
+    assert_eq!(clicked().len(), 3);
+
+    // With nothing staged it is left out.
+    let backend = Arc::new(FakeBackend::default());
+    *backend.details.lock().unwrap() = Some(Details {
+        commits: parse_log(
+            "aaaabbbb\taaaabbb\tAda Lovelace\t1700000000\t2023-11-14 22:13\t\tFix the thing\tccccdddd\n\
+             ccccdddd\tccccddd\tAda Lovelace\t1600000000\t2020-09-13 12:26\t\tOlder one\t\n",
+        ),
+        ..Details::default()
+    });
+    let mut h = harness(marked_app(backend, &[]));
+    h.run();
+    view_open(&mut h);
+    h.state_mut().switch_repo_tab(RepoTab::Commits);
+    h.run();
+    h.get_by_label("AL aaaabbb Fix the thing").click_secondary();
+    h.run();
+    h.get_by_label("Reword\u{2026}");
+    assert!(h.query_by_label("Amend with staged").is_none());
+}
+
+#[test]
+fn fixup_into_parent_in_the_menu_of_a_commit_asks_for_the_message_and_melds() {
+    use crate::domain::details::{Details, RepoTab, parse_log};
+    let backend = Arc::new(FakeBackend::default());
+    *backend.details.lock().unwrap() = Some(Details {
+        commits: parse_log(
+            "aaaabbbb\taaaabbb\tAda Lovelace\t1700000000\t2023-11-14 22:13\t\tFix a typo\tbbbb1111\n\
+             bbbb1111\tbbbb111\tAda Lovelace\t1650000000\t2022-04-15 05:20\t\tFix the thing\tccccdddd\n\
+             ccccdddd\tccccddd\tAda Lovelace\t1600000000\t2020-09-13 12:26\t\tMerge side\teeee0000 ffff1111\n\
+             eeee0000\teeee000\tAda Lovelace\t1500000000\t2017-07-14 02:40\t\tOlder one\t99990000\n\
+             99990000\t9999000\tAda Lovelace\t1400000000\t2014-05-13 16:53\t\tFirst\t\n",
+        ),
+        ..Details::default()
+    });
+    // What git says is on the upstream branch.
+    *backend.pushed.lock().unwrap() = vec!["99990000".into()];
+    let mut h = harness(marked_app(backend.clone(), &[]));
+    h.run();
+    view_open(&mut h);
+    h.state_mut().switch_repo_tab(RepoTab::Commits);
+    h.run();
+    // The window fetches in the background too: that is not what was
+    // clicked.
+    let clicked = || -> Vec<Vec<String>> {
+        let runs = backend.runs.lock().unwrap();
+        runs.iter()
+            .map(|run| run.1.clone())
+            .filter(|args| args.first().is_some_and(|a| a != "fetch"))
+            .collect()
+    };
+    let fixup = "Fixup into parent\u{2026}";
+    let warning = "This commit is already on the upstream branch; melding it needs a force push.";
+    // The question of the row with this label, once git answered.
+    let ask = |h: &mut Harness<'static, App>, row: &str| {
+        h.get_by_label(row).click_secondary();
+        h.run();
+        h.get_by_label(fixup).click();
+        h.run();
+        settle(h, |a| a.meld.is_some());
+        h.run();
+    };
+
+    // The question shows both subjects, the parent's first; the parent is
+    // not pushed, so nothing warns. The parent's message makes a fixup.
+    ask(&mut h, "AL aaaabbb Fix a typo");
+    h.get_by_label("Meld aaaabbb into bbbb111");
+    h.get_by_label(crate::ui::commit::MELD_HEADING);
+    button(&h, "Keep \"Fix a typo\"");
+    button(&h, "Both, edit\u{2026}");
+    assert!(h.query_by_label_contains("force push").is_none());
+    assert!(clicked().is_empty(), "nothing ran yet");
+    button(&h, "Keep \"Fix the thing\"").click();
+    h.run();
+    assert!(h.state().meld.is_none());
+    settle(&mut h, |_| !clicked().is_empty());
+    h.run();
+    let ran = clicked();
+    assert_eq!(ran[0][..2], ["meld", "aaaabbbb"]);
+    assert_eq!(
+        std::fs::read_to_string(&ran[0][2]).unwrap(),
+        "Subject of bbbb1111\n\nBody of bbbb1111.\n"
+    );
+
+    // A parent on the upstream branch warns, in the question and in the
+    // commit box that "Both, edit…" opens with both messages.
+    ask(&mut h, "AL eeee000 Older one");
+    h.get_by_label("Meld eeee000 into 9999000");
+    h.get_by_label(warning);
+    button(&h, "Both, edit\u{2026}").click();
+    h.run();
+    assert!(h.state().meld.is_none());
+    h.get_by_label("Meld eeee000 into 9999000");
+    h.get_by_label(warning);
+    let dialog = h.state().commit_dialog.clone().unwrap();
+    assert_eq!(
+        dialog.text,
+        "Subject of 99990000\n\nBody of 99990000.\n\n\
+         Subject of eeee0000\n\nBody of eeee0000."
+    );
+    assert_eq!(clicked().len(), 1, "nothing ran yet");
+    h.state_mut().commit_dialog.as_mut().unwrap().text = "First, with more".into();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
+    h.run();
+    settle(&mut h, |a| a.commit_dialog.is_none());
+    h.run();
+    let ran = clicked();
+    assert_eq!(ran.len(), 2, "{ran:?}");
+    assert_eq!(ran[1][..2], ["meld", "eeee0000"]);
+    assert_eq!(
+        std::fs::read_to_string(&ran[1][2]).unwrap(),
+        "First, with more\n"
+    );
+
+    // Cancel and Esc meld nothing, and Esc leaves the view open.
+    ask(&mut h, "AL eeee000 Older one");
+    button(&h, "Cancel").click();
+    h.run();
+    assert!(h.state().meld.is_none());
+    ask(&mut h, "AL eeee000 Older one");
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(h.state().meld.is_none());
+    assert!(h.state().repo_view.is_some());
+    assert_eq!(clicked().len(), 2);
+
+    // A merge has the rest of the menu, and is not melded.
+    h.get_by_label("AL ccccddd Merge side").click_secondary();
+    h.run();
+    h.get_by_label("Apply to repositories\u{2026}");
+    h.get_by_label("Reset to here");
+    assert!(h.query_by_label(fixup).is_none());
+}
+
+/// A harness whose board shows these repositories, all read, as compact rows.
+fn rows_harness(paths: &[&str], change: impl Fn(&mut App)) -> Harness<'static, App> {
+    let backend = Arc::new(FakeBackend::default());
+    *backend.snapshot.lock().unwrap() =
+        Some(snapshot(Counts::default(), Upstream::None, &["main"]));
+    let mut app = app_with(backend, None);
+    app.cards = paths.iter().map(|path| card(path)).collect();
+    app.config.compact = true;
+    change(&mut app);
+    let mut h = harness(app);
+    h.run();
+    settle(&mut h, |a| a.cards.iter().all(|c| c.snapshot().is_some()));
+    h.run();
+    h
+}
+
+#[test]
+fn the_rows_button_switches_the_board_to_compact_rows_and_back() {
+    let mut h = rows_harness(&["/r/alpha", "/r/beta-with-a-long-name"], |app| {
+        app.config.compact = false;
+    });
+    let place = |h: &Harness<'static, App>, label: &str| h.get_by_label(label).rect();
+    // Cards sit next to each other.
+    assert!(place(&h, "alpha").right() < place(&h, "beta-with-a-long-name").left());
+    assert!(h.state().gui.rows.is_empty());
+    assert!(h.query_by_label("Cards").is_none());
+
+    h.get_by_label("Rows").click();
+    h.run();
+    assert!(h.state().config.compact, "the choice is a setting");
+    assert!(h.query_by_label("Rows").is_none());
+    // One repository per row, under each other.
+    let (alpha, beta) = (place(&h, "alpha"), place(&h, "beta-with-a-long-name"));
+    assert!(
+        (alpha.left() - beta.left()).abs() < 1.0,
+        "{alpha:?} {beta:?}"
+    );
+    assert!(alpha.bottom() <= beta.top(), "{alpha:?} {beta:?}");
+    assert_eq!(h.state().gui.rows.len(), 2);
+
+    h.get_by_label("Cards").click();
+    h.run();
+    assert!(!h.state().config.compact);
+    h.get_by_label("Rows");
+    assert!(h.state().gui.rows.is_empty());
+    assert!(place(&h, "alpha").right() < place(&h, "beta-with-a-long-name").left());
+}
+
+#[test]
+fn the_columns_of_compact_rows_line_up_and_a_row_is_as_wide_as_the_page() {
+    let h = rows_harness(&["/r/alpha", "/r/beta-with-a-long-name"], |_| {});
+    // The branch of the short name starts where the one of the long name does.
+    let branches: Vec<egui::Rect> = h.get_all_by_label("main").map(|n| n.rect()).collect();
+    assert_eq!(branches.len(), 2);
+    assert!(
+        (branches[0].left() - branches[1].left()).abs() < 1.0,
+        "{branches:?}"
+    );
+    assert!(branches[0].bottom() <= branches[1].top(), "{branches:?}");
+    assert!(h.get_by_label("beta-with-a-long-name").rect().right() < branches[0].left());
+
+    let rows = &h.state().gui.rows;
+    assert_eq!(rows[0].path, PathBuf::from("/r/alpha"));
+    assert_eq!(rows[1].path, PathBuf::from("/r/beta-with-a-long-name"));
+    assert_eq!(rows[0].cells.len(), 12);
+    for (upper, lower) in rows[0].cells.iter().zip(&rows[1].cells) {
+        assert!(
+            (upper.left() - lower.left()).abs() < 1.0,
+            "{upper:?} {lower:?}"
+        );
+        assert!(
+            (upper.width() - lower.width()).abs() < 1.0,
+            "{upper:?} {lower:?}"
+        );
+    }
+    // Nothing wrapped: every column is right of the one before it.
+    for pair in rows[0].cells.windows(2) {
+        assert!(pair[0].right() <= pair[1].left() + 1.0, "{pair:?}");
+        assert!(
+            (pair[0].center().y - pair[1].center().y).abs() < 2.0,
+            "{pair:?}"
+        );
+    }
+    for row in rows {
+        assert!(row.rect.width() > 1100.0, "{:?}", row.rect);
+        assert!(row.rect.right() <= 1200.0, "{:?}", row.rect);
+    }
+    // Rows sit closer together than cards do.
+    assert!(rows[1].rect.top() - rows[0].rect.bottom() < 10.0);
+    assert!(rows[0].rect.bottom() <= rows[1].rect.top());
+}
+
+#[test]
+fn a_row_too_wide_for_the_page_goes_on_under_its_branch() {
+    let commit = crate::domain::repo::Commit {
+        hash: "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d".into(),
+        short: "1a2b3c4".into(),
+        subject: "A subject that goes on and on ".repeat(6),
+    };
+    let backend = Arc::new(FakeBackend::default());
+    let mut snap = snapshot(Counts::default(), Upstream::None, &["main"]);
+    snap.commit = Some(commit);
+    *backend.snapshot.lock().unwrap() = Some(snap.clone());
+    let mut app = app_with(backend, None);
+    app.cards = vec![card("/r/alpha"), card("/r/beta")];
+    for card in &mut app.cards {
+        card.probe = Some(Ok(snap.clone()));
+    }
+    app.config.compact = true;
+    let mut h = harness(app);
+    h.run();
+    settle(&mut h, |a| a.cards.iter().all(|c| c.snapshot().is_some()));
+    h.run();
+
+    let rows = &h.state().gui.rows;
+    for row in rows {
+        let (branch, sync, commit) = (row.cells[2], row.cells[5], row.cells[6]);
+        assert!(
+            (branch.center().y - sync.center().y).abs() < 2.0,
+            "{branch:?} {sync:?}"
+        );
+        assert!(
+            commit.center().y > branch.center().y + 10.0,
+            "{branch:?} {commit:?}"
+        );
+        assert!(
+            (commit.left() - branch.left()).abs() < 1.0,
+            "{branch:?} {commit:?}"
+        );
+        // The whole second line is inside the row.
+        assert!(
+            commit.bottom() <= row.rect.bottom(),
+            "{commit:?} {:?}",
+            row.rect
+        );
+    }
+    assert!(rows[0].rect.bottom() <= rows[1].rect.top());
+    // The commit is all there and still copies its hash.
+    h.get_all_by_label_contains("1a2b3c4 A subject")
+        .next()
+        .unwrap()
+        .click();
+    h.step();
+    assert_eq!(
+        copied(&h),
+        vec!["1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d".to_owned()]
+    );
+}
+
+#[test]
+fn a_compact_row_does_what_its_card_does() {
+    let backend = Arc::new(FakeBackend::default());
+    let mut app = marked_app(backend.clone(), &[]);
+    app.config.compact = true;
+    app.config.buttons = vec![crate::domain::config::ButtonDef::new("push", "push")];
+    let mut h = harness(app);
+    h.run();
+    h.get_by_label("clean");
+    h.get_by_label("no upstream");
+    h.get_by_label("no tag");
+    h.get_by_label("no remote");
+
+    // A value copies itself and leaves the mark alone.
+    for (label, copy) in [("repo", "repo"), ("main", "main"), ("/", "/repo")] {
+        h.get_by_label(label).click();
+        h.step();
+        assert_eq!(copied(&h), vec![copy.to_owned()], "{label}");
+        h.run();
+    }
+    assert!(h.state().marked.contains(&PathBuf::from("/repo")));
+
+    // Empty room of the row takes the mark off and puts it back.
+    let space = h.state().gui.rows[0].rect.right_center() - egui::vec2(12.0, 0.0);
+    click_at(&mut h, space);
+    assert!(h.state().marked.is_empty());
+    click_at(&mut h, space);
+    assert!(h.state().marked.contains(&PathBuf::from("/repo")));
+
+    // The row's button runs in its repository, and the row says how it went.
+    h.get_all_by_label("push").last().unwrap().click();
+    h.run();
+    settle(&mut h, |a| a.cards[0].last_command == Some(true));
+    h.run();
+    assert!(
+        backend
+            .runs
+            .lock()
+            .unwrap()
+            .contains(&(PathBuf::from("/repo"), vec!["push".to_owned()]))
+    );
+    h.get_by_label("last command: ok");
+    assert!(h.state().marked.contains(&PathBuf::from("/repo")));
+}
+
+#[test]
+fn right_click_on_a_compact_row_opens_the_menu_of_its_card() {
+    let mut app = marked_app(Arc::default(), &[]);
+    app.config.compact = true;
+    let mut h = harness(app);
+    h.run();
+    h.get_by_label("repo").click_secondary();
+    h.run();
+    h.get_by_label("Remove from board").click();
+    h.run();
+    assert!(h.state().cards.is_empty());
+}
+
+#[test]
+fn compact_rows_of_the_kawaii_theme_stand_still_and_carry_critters_in_free_room() {
+    use crate::domain::critters::Mood;
+    // The long name is the last row: the names above it leave room in
+    // their column.
+    let mut paths: Vec<String> = (0..5).map(|i| format!("/r/repo{i}")).collect();
+    paths.push("/r/zz-a-repository-with-a-long-name".to_owned());
+    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let mut h = rows_harness(&paths, |_| {});
+    assert!(h.query_by_label("bunny").is_none());
+    h.state_mut().config.theme = crate::domain::config::Theme::Kawaii;
+    for _ in 0..4 {
+        h.step();
+    }
+    let rows = h.state().gui.rows.clone();
+    assert_eq!(rows.len(), 6);
+    for row in &rows {
+        assert_eq!(row.used.len(), row.cells.len());
+        for (cell, used) in row.cells.iter().zip(&row.used) {
+            assert!(*used <= cell.width() + 0.01, "{used} in {cell:?}");
+        }
+    }
+    for pair in rows.windows(2) {
+        assert!((pair[0].rect.left() - pair[1].rect.left()).abs() < 0.01);
+        assert!(pair[0].rect.bottom() <= pair[1].rect.top());
+    }
+
+    // The bunny stands inside its row, and on no name, branch, state or
+    // sync of any row.
+    let bunny = h.get_by_label("bunny").rect();
+    h.get_by_label("cat");
+    let home = h.state().critters.critters[0].home.clone();
+    let row = rows.iter().find(|row| row.path == home).unwrap();
+    assert!(
+        bunny.bottom() > row.rect.top() && bunny.bottom() <= row.rect.bottom() + 0.5,
+        "{bunny:?} in {:?}",
+        row.rect
+    );
+    assert!(
+        row.rect.left() <= bunny.left() && bunny.right() <= row.rect.right(),
+        "{bunny:?} in {:?}",
+        row.rect
+    );
+    let body = bunny.shrink(0.5);
+    let mut kept = vec!["main", "clean", "no upstream"];
+    let names: Vec<String> = paths
+        .iter()
+        .map(|path| path.trim_start_matches("/r/").to_owned())
+        .collect();
+    kept.extend(names.iter().map(String::as_str));
+    for label in kept {
+        for text in h.query_all_by_label(label) {
+            let text = text.rect();
+            assert!(!body.intersects(text), "{label}: {bunny:?} on {text:?}");
+        }
+    }
+
+    // A click on the bunny pets it; the row under it keeps its mark off.
+    let at = bunny.center();
+    h.event(egui::Event::PointerMoved(at));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    h.step();
+    h.step();
+    assert_eq!(h.state().critters.critters[0].mood, Mood::Pet);
+    assert!(h.state().marked.is_empty(), "{:?}", h.state().marked);
+
+    // A frame later every row is where it was.
+    let rows = h.state().gui.rows.clone();
+    h.step();
+    for (before, after) in rows.iter().zip(&h.state().gui.rows) {
+        assert!((before.rect.min - after.rect.min).length() < 0.01);
+    }
+}
+
+#[test]
+fn the_repository_view_has_the_card_buttons_on_its_head_line() {
+    use crate::domain::config::ButtonDef;
+    use crate::domain::details::Details;
+    let backend = Arc::new(FakeBackend::default());
+    *backend.details.lock().unwrap() = Some(Details::default());
+    let mut app = marked_app(backend.clone(), &[]);
+    app.config.buttons = vec![
+        ButtonDef::new("oneline", "log -5 --oneline"),
+        ButtonDef::new("tidy", "gc --quiet"),
+    ];
+    // The card under the view has the buttons too: it is filtered away.
+    app.filter = "no card fits this".to_owned();
+    let mut h = harness(app);
+    h.run();
+    view_open(&mut h);
+    // The toolbar repeats the labels, under the view and two pixels off its
+    // head line; the view's are on the line of Fetch, right of it.
+    let in_view = |h: &Harness<'static, App>, label: &str| {
+        let fetch = button(h, "Fetch").rect();
+        h.get_all_by_role_and_label(egui::accesskit::Role::Button, label)
+            .map(|node| node.rect())
+            .find(|rect| {
+                (rect.center().y - fetch.center().y).abs() < 1.0 && rect.left() > fetch.right()
+            })
+            .unwrap_or_else(|| panic!("no {label} on the head line"))
+    };
+    let first = in_view(&h, "oneline");
+    let second = in_view(&h, "tidy");
+    assert!(first.right() < second.left(), "in the order of the card");
+    assert!(second.right() < button(&h, "Refresh").rect().left());
+
+    // The window fetches in the background too: that is not what was
+    // clicked.
+    let clicked = || -> Vec<String> {
+        let runs = backend.runs.lock().unwrap();
+        runs.iter()
+            .map(|run| run.1.join(" "))
+            .filter(|line| !line.starts_with("fetch"))
+            .collect()
+    };
+    let read = *backend.details_read.lock().unwrap();
+    click_at(&mut h, second.center());
+    settle(&mut h, |_| clicked().len() == 1);
+    assert_eq!(clicked(), ["gc --quiet"]);
+    assert!(!h.state().log.is_empty(), "the run is in the output panel");
+    // The view is read again when the command is done.
+    settle(&mut h, |_| *backend.details_read.lock().unwrap() > read);
+    assert!(h.state().repo_view.is_some());
+}
+
+#[test]
+fn the_repository_view_fetches_pulls_and_pushes_from_its_head_line() {
+    use crate::domain::details::Details;
+    use crate::domain::repo::Snapshot;
+    use egui_kittest::kittest::NodeT;
+    let backend = Arc::new(FakeBackend::default());
+    *backend.details.lock().unwrap() = Some(Details::default());
+    let mut app = marked_app(backend.clone(), &[]);
+    app.config.buttons.clear();
+    let mut h = harness(app);
+    h.run();
+    view_open(&mut h);
+    // What git says first, then what the card knows: a probe in between
+    // reads the same.
+    let state = |h: &mut Harness<'static, App>, snap: Snapshot| {
+        *backend.snapshot.lock().unwrap() = Some(snap.clone());
+        settle(h, |a| !a.is_busy(std::path::Path::new("/repo")));
+        h.run();
+        h.state_mut().cards[0].probe = Some(Ok(snap));
+        h.run();
+    };
+    let tracking = |ahead, behind| {
+        let mut snap = snapshot(
+            Counts::default(),
+            Upstream::Tracking { ahead, behind },
+            &["main"],
+        );
+        snap.status.tracking = Some("origin/main".into());
+        snap
+    };
+    let off =
+        |h: &Harness<'static, App>, label: &str| button(h, label).accesskit_node().is_disabled();
+    // The window fetches in the background too: that is not what was
+    // clicked.
+    let clicked = || -> Vec<String> {
+        let runs = backend.runs.lock().unwrap();
+        runs.iter()
+            .map(|run| run.1.join(" "))
+            .filter(|line| !line.starts_with("fetch"))
+            .collect()
+    };
+
+    // The three are on the line of Refresh, in this order. A branch
+    // without upstream in a repository without remote: only Fetch.
+    let line = button(&h, "Refresh").rect().center().y;
+    let rects = ["Fetch", "Pull", "Push"].map(|label| button(&h, label).rect());
+    for rect in rects {
+        assert!((rect.center().y - line).abs() < 6.0, "{rect:?}");
+    }
+    assert!(rects[0].right() < rects[1].left());
+    assert!(rects[1].right() < rects[2].left());
+    assert!(!off(&h, "Fetch"));
+    assert!(off(&h, "Pull"));
+    assert!(off(&h, "Push"));
+    assert!(h.state().log.is_empty());
+    button(&h, "Fetch").click();
+    h.run();
+    assert_eq!(h.state().log.len(), 1, "the fetch is in the output panel");
+
+    // Behind: Pull fast-forwards, and there is nothing to push.
+    state(&mut h, tracking(0, 2));
+    assert!(off(&h, "Push"));
+    let read = *backend.details_read.lock().unwrap();
+    button(&h, "Pull").click();
+    h.run();
+    settle(&mut h, |_| clicked().len() == 1);
+    assert_eq!(clicked()[0], "pull --ff-only");
+    // The view is read again when the command is done.
+    settle(&mut h, |_| *backend.details_read.lock().unwrap() > read);
+
+    // Ahead: Push pushes.
+    state(&mut h, tracking(1, 0));
+    button(&h, "Push").click();
+    h.run();
+    settle(&mut h, |_| clicked().len() == 2);
+    assert_eq!(clicked()[1], "push");
+
+    // Both moved: Pull asks how. Esc runs nothing and leaves the view open.
+    state(&mut h, tracking(2, 3));
+    button(&h, "Pull").click();
+    h.run();
+    h.get_by_label("The branch and its upstream both moved");
+    button(&h, "Rebase onto upstream");
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(h.state().run_ask.is_none());
+    assert!(h.state().repo_view.is_some());
+    assert_eq!(clicked().len(), 2);
+    button(&h, "Pull").click();
+    h.run();
+    button(&h, "Merge upstream").click();
+    h.run();
+    assert!(h.state().run_ask.is_none());
+    settle(&mut h, |_| clicked().len() == 3);
+    assert_eq!(clicked()[2], "pull --no-rebase --no-edit --autostash");
+
+    // Parted: Push reads Force push, and asks first.
+    state(&mut h, tracking(2, 3));
+    assert!(
+        h.query_by_role_and_label(egui::accesskit::Role::Button, "Push")
+            .is_none()
+    );
+    button(&h, "Force push").click();
+    h.run();
+    assert!(h.state().confirm.is_some());
+    h.get_by_label_contains("3 commits on origin/main are replaced.");
+    assert_eq!(clicked().len(), 3, "nothing ran yet");
+    button(&h, "Run").click();
+    h.run();
+    settle(&mut h, |_| clicked().len() == 4);
+    assert_eq!(clicked()[3], "push --force-with-lease --force-if-includes");
+
+    // A stopped operation leaves Fetch only.
+    let mut stopped = tracking(1, 1);
+    stopped.state = crate::domain::status::RepoState::Merging;
+    state(&mut h, stopped);
+    assert!(!off(&h, "Fetch"));
+    assert!(off(&h, "Pull"));
+    assert!(off(&h, "Push"));
+}
+
+#[test]
+fn a_click_on_no_upstream_publishes_the_branch_of_that_card() {
+    use crate::domain::repo::Snapshot;
+    let backend = Arc::new(FakeBackend::default());
+    let mut h = harness(marked_app(backend.clone(), &[]));
+    h.run();
+    let repo = PathBuf::from("/repo");
+    // What git says first, then what the card knows: a probe in between
+    // reads the same.
+    let state = |h: &mut Harness<'static, App>, snap: Snapshot| {
+        *backend.snapshot.lock().unwrap() = Some(snap.clone());
+        settle(h, |a| !a.is_busy(std::path::Path::new("/repo")));
+        h.run();
+        h.state_mut().cards[0].probe = Some(Ok(snap));
+        h.run();
+    };
+    let new = |remotes: &[&str]| {
+        let mut snap = snapshot(Counts::default(), Upstream::None, &["main"]);
+        snap.remotes = remotes.iter().map(|name| remote(name, "")).collect();
+        snap
+    };
+    // The window fetches in the background too: that is not what was
+    // clicked.
+    let clicked = || -> Vec<String> {
+        let runs = backend.runs.lock().unwrap();
+        runs.iter()
+            .map(|run| run.1.join(" "))
+            .filter(|line| !line.starts_with("fetch"))
+            .collect()
+    };
+
+    // On origin, at once; the click is the text's and leaves the mark.
+    state(&mut h, new(&["fork", "origin"]));
+    assert!(h.state().log.is_empty());
+    h.get_by_label("no upstream").click();
+    h.run();
+    settle(&mut h, |_| clicked().len() == 1);
+    assert_eq!(clicked()[0], "push -u origin HEAD");
+    assert!(h.state().confirm.is_none(), "no question first");
+    assert!(h.state().marked.contains(&repo));
+    assert_eq!(h.state().log.len(), 1, "the run is in the output panel");
+
+    // Several remotes and no origin: the question, over the board. Esc
+    // runs nothing.
+    state(&mut h, new(&["fork", "mirror"]));
+    h.get_by_label("no upstream").click();
+    h.run();
+    assert!(h.state().run_ask.is_some());
+    assert!(h.state().repo_view.is_none());
+    h.get_by_label("Publish main to");
+    button(&h, "fork");
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(h.state().run_ask.is_none());
+    assert_eq!(clicked().len(), 1);
+    h.get_by_label("no upstream").click();
+    h.run();
+    button(&h, "mirror").click();
+    h.run();
+    assert!(h.state().run_ask.is_none());
+    settle(&mut h, |_| clicked().len() == 2);
+    assert_eq!(clicked()[1], "push -u mirror HEAD");
+    assert!(h.state().marked.contains(&repo));
+
+    // The compact row has the same text.
+    state(&mut h, new(&["origin"]));
+    h.state_mut().config.compact = true;
+    h.run();
+    h.get_by_label("no upstream").click();
+    h.run();
+    settle(&mut h, |_| clicked().len() == 3);
+    assert_eq!(clicked()[2], "push -u origin HEAD");
+    h.state_mut().config.compact = false;
+    h.run();
+
+    // No branch checked out: the text is plain, and its click marks the
+    // card as any other.
+    let mut detached = new(&["origin"]);
+    detached.status.head = crate::domain::status::Head::Detached("abc1234".into());
+    state(&mut h, detached);
+    h.get_by_label("no upstream").click();
+    h.run();
+    assert!(!h.state().marked.contains(&repo));
+    assert!(h.state().run_ask.is_none());
+    assert_eq!(clicked().len(), 3);
+}
+
+#[test]
+fn a_click_on_upstream_gone_takes_that_card_back_to_main() {
+    use crate::domain::repo::Snapshot;
+    use crate::domain::status::Head;
+    let backend = Arc::new(FakeBackend::default());
+    let mut h = harness(marked_app(backend.clone(), &[]));
+    h.run();
+    let repo = PathBuf::from("/repo");
+    // What git says first, then what the card knows: a probe in between
+    // reads the same.
+    let state = |h: &mut Harness<'static, App>, snap: Snapshot| {
+        *backend.snapshot.lock().unwrap() = Some(snap.clone());
+        settle(h, |a| !a.is_busy(std::path::Path::new("/repo")));
+        h.run();
+        h.state_mut().cards[0].probe = Some(Ok(snap));
+        h.run();
+    };
+    // On the branch topic, whose upstream is gone.
+    let gone = |heads: &[&str]| {
+        let mut snap = snapshot(Counts::default(), Upstream::Gone, &["main", "topic"]);
+        snap.status.head = Head::Branch("topic".into());
+        snap.status.tracking = Some("origin/topic".into());
+        snap.remotes = vec![remote("origin", "")];
+        snap.remote_heads = heads.iter().map(|head| (*head).to_owned()).collect();
+        snap
+    };
+    // The window fetches in the background too: that is not what was
+    // clicked.
+    let clicked = || -> Vec<String> {
+        let runs = backend.runs.lock().unwrap();
+        runs.iter()
+            .map(|run| run.1.join(" "))
+            .filter(|line| !line.starts_with("fetch"))
+            .collect()
+    };
+
+    // At once, with no question; the click is the text's and leaves the
+    // mark. The run is in the output panel, named by its commands.
+    state(&mut h, gone(&["origin/main"]));
+    assert!(h.state().log.is_empty());
+    h.get_by_label("upstream gone").click();
+    h.run();
+    settle(&mut h, |_| clicked().len() == 1);
+    assert_eq!(clicked()[0], "back origin topic Stop");
+    assert!(h.state().confirm.is_none(), "no question first");
+    assert!(h.state().marked.contains(&repo));
+    assert_eq!(h.state().log.len(), 1);
+    assert_eq!(
+        h.state().log.last().map(|run| run.command.as_str()),
+        Some("switch main && git pull --ff-only && git branch -d topic")
+    );
+
+    // The compact row has the same text; a clone that does not know the
+    // main branch goes back too.
+    state(&mut h, gone(&[]));
+    h.state_mut().config.compact = true;
+    h.run();
+    h.get_by_label("upstream gone").click();
+    h.run();
+    settle(&mut h, |_| clicked().len() == 2);
+    assert_eq!(clicked()[1], "back origin topic Stop");
+    h.state_mut().config.compact = false;
+    h.run();
+
+    // The main branch itself lost its upstream: the text is plain, and
+    // its click marks the card as any other.
+    let mut main = gone(&["origin/main"]);
+    main.status.head = Head::Branch("main".into());
+    state(&mut h, main);
+    h.get_by_label("upstream gone").click();
+    h.run();
+    assert!(!h.state().marked.contains(&repo));
+    assert_eq!(clicked().len(), 2);
+    assert_eq!(h.state().log.len(), 2);
+}
+
+#[test]
+fn the_toolbar_marks_filters_publishes_and_goes_back_for_new_and_gone_branches() {
+    use crate::domain::repo::Snapshot;
+    use crate::domain::status::Head;
+    use crate::ui::app::MarkBy;
+    use egui_kittest::kittest::NodeT;
+    let backend = Arc::new(FakeBackend::default());
+    let mut app = marked_app(backend.clone(), &[]);
+    app.cards.push(card("/other"));
+    app.marked.clear();
+    let mut h = harness(app);
+    h.run();
+    let repo = PathBuf::from("/repo");
+    let other = PathBuf::from("/other");
+    // What git says first, then what the cards know: a probe in between
+    // reads the same, so both cards are in the same state.
+    let state = |h: &mut Harness<'static, App>, snap: Snapshot| {
+        *backend.snapshot.lock().unwrap() = Some(snap.clone());
+        settle(h, |a| a.cards.iter().all(|card| !a.is_busy(&card.path)));
+        h.run();
+        for card in &mut h.state_mut().cards {
+            card.probe = Some(Ok(snap.clone()));
+        }
+        h.run();
+    };
+    let mut new = snapshot(Counts::default(), Upstream::None, &["main"]);
+    new.remotes = vec![remote("origin", "")];
+    let mut gone = snapshot(Counts::default(), Upstream::Gone, &["main", "topic"]);
+    gone.status.head = Head::Branch("topic".into());
+    gone.status.tracking = Some("origin/topic".into());
+    gone.remotes = vec![remote("origin", "")];
+    gone.remote_heads = vec!["origin/main".to_owned()];
+    let off =
+        |h: &Harness<'static, App>, label: &str| button(h, label).accesskit_node().is_disabled();
+    // The window fetches in the background too: that is not what was
+    // clicked.
+    let clicked = || -> Vec<(PathBuf, String)> {
+        let runs = backend.runs.lock().unwrap();
+        let mut clicked: Vec<_> = runs
+            .iter()
+            .map(|run| (run.0.clone(), run.1.join(" ")))
+            .filter(|run| !run.1.starts_with("fetch"))
+            .collect();
+        clicked.sort();
+        clicked
+    };
+    let toast = |h: &Harness<'static, App>| h.state().toasts.last().map(|t| t.text.clone());
+
+    // No remote: neither new nor gone. Nothing is marked: nothing to run.
+    h.get_by_label("new (0)");
+    h.get_by_label("gone (0)");
+    assert!(off(&h, "Publish"));
+    assert!(off(&h, "Back to main"));
+
+    // New branches: the mark button, the filter button with its count.
+    state(&mut h, new);
+    h.get_by_label("gone (0)");
+    h.get_by_label("new").click_accesskit();
+    h.run();
+    assert_eq!(h.state().marked.len(), 2);
+    h.get_by_label("new").click_secondary();
+    h.run();
+    assert!(
+        h.state().marked.is_empty(),
+        "a right click marks the others"
+    );
+    h.get_by_label("new (2)").click_accesskit();
+    h.run();
+    assert_eq!(h.state().status_filter, Some(MarkBy::New));
+    assert_eq!(h.state().marked.len(), 2, "the filter marks what it shows");
+    h.get_by_label("gone (0)").click_accesskit();
+    h.run();
+    assert_eq!(h.state().status_filter, Some(MarkBy::Gone));
+    assert!(h.state().marked.is_empty());
+    h.get_by_label("all (2)").click_accesskit();
+    h.run();
+    h.get_by_label("gone").click_secondary();
+    h.run();
+    assert_eq!(h.state().marked.len(), 2);
+
+    // Back to main fits none of them; Publish runs in both, each as a
+    // click on its `no upstream`.
+    assert!(!off(&h, "Publish"));
+    button(&h, "Back to main").click_accesskit();
+    h.run();
+    assert_eq!(
+        toast(&h).as_deref(),
+        Some("No marked repository has a gone upstream")
+    );
+    assert!(h.state().log.is_empty());
+    button(&h, "Publish").click_accesskit();
+    h.run();
+    assert!(h.state().confirm.is_none() && h.state().run_ask.is_none());
+    assert_eq!(h.state().log.len(), 2);
+    settle(&mut h, |_| clicked().len() == 2);
+    assert_eq!(
+        clicked(),
+        [
+            (other.clone(), "push -u origin HEAD".to_owned()),
+            (repo.clone(), "push -u origin HEAD".to_owned()),
+        ]
+    );
+
+    // Gone upstreams: Publish fits none, Back to main runs in both and
+    // asks nothing.
+    state(&mut h, gone);
+    h.get_by_label("gone (2)");
+    h.get_by_label("new (0)");
+    button(&h, "Publish").click_accesskit();
+    h.run();
+    assert_eq!(
+        toast(&h).as_deref(),
+        Some("No marked repository has a new branch")
+    );
+    assert_eq!(h.state().log.len(), 2);
+    button(&h, "Back to main").click_accesskit();
+    h.run();
+    assert!(h.state().confirm.is_none() && h.state().run_ask.is_none());
+    assert_eq!(h.state().log.len(), 4);
+    assert_eq!(
+        h.state().log.last().map(|run| run.command.as_str()),
+        Some("switch main && git pull --ff-only && git branch -d topic")
+    );
+    settle(&mut h, |_| clicked().len() == 4);
+    let back: Vec<_> = clicked()
+        .into_iter()
+        .filter(|run| run.1.starts_with("back"))
+        .collect();
+    assert_eq!(
+        back,
+        [
+            (other, "back origin topic Skip".to_owned()),
+            (repo, "back origin topic Skip".to_owned()),
+        ]
+    );
 }

@@ -10,10 +10,14 @@ use crate::domain::details::{
 };
 use crate::domain::graph::{GraphData, GraphRow, LabelKind, RowKind, graph_rows, labels};
 use crate::domain::naming::title;
+use crate::domain::rewrite::{ResetMode, RewriteAct, meld_parent};
 use crate::domain::staging::{FileAct, FileState, Staged, StashAct, files_of, staged};
+use crate::domain::status::RepoState;
+use crate::domain::stopped::{Side, StopAct, stop_acts, stopped_text};
+use crate::domain::sync::{Pull, Push};
 use crate::ui::app::{App, RepoView};
 use crate::ui::text_menu::{self, TextOf};
-use crate::ui::view::ok_color;
+use crate::ui::view::{BoardAction, card_buttons, ok_color};
 use egui::{Color32, RichText, Ui};
 
 /// What was clicked in the repository view.
@@ -33,6 +37,8 @@ enum Act {
     Tree,
     /// Commit what is staged.
     Commit,
+    /// Amend the newest commit.
+    Amend,
     /// Ask for the message of a stash of the file or folder at this path.
     StartStash(String),
     /// Edit the file at this path in the working tree.
@@ -41,6 +47,14 @@ enum Act {
     Checkout(Checkout),
     /// Take this commit to the board, to apply it to other repositories.
     Apply(String),
+    /// Reset the branch to this commit.
+    Reset(ResetMode, String),
+    /// Revert this commit: a new commit that undoes it.
+    Revert(String),
+    /// Reword or drop this commit, or amend it with what is staged.
+    Rewrite(RewriteAct, String),
+    /// Meld this commit into its parent, after asking for the message.
+    Meld(String),
     /// Apply, pop or drop the stash git names so.
     Stash(StashAct, String),
     /// Stage the file or folder at this path, or unstage it when it is
@@ -48,6 +62,18 @@ enum Act {
     Stage(String),
     /// Stage, unstage or discard the file or folder at this path.
     File(FileAct, String),
+    /// Continue, skip or abort the operation the repository stopped in.
+    Stop(StopAct),
+    /// Solve the conflicted file at this path with one side's version.
+    Take(Side, String),
+    /// Fetch all remotes of the repository.
+    Fetch,
+    /// Pull the checked-out branch.
+    Pull,
+    /// Push the checked-out branch.
+    Push,
+    /// Run the card button with this index in the repository.
+    Button(usize),
     /// The end of the commit list came into view.
     More,
     /// Unfold the run of the graph that starts with this commit.
@@ -70,11 +96,79 @@ impl App {
             ui.set_width((screen.width() - 80.0).max(400.0));
             ui.set_height((screen.height() - 80.0).max(300.0));
             let detached = self.view_detached();
+            let amendable = self.amendable();
+            let reset = self.can_reset();
+            let state = self.view_state();
             ui.horizontal(|ui| {
                 ui.heading(title(&view.repo));
                 ui.weak(view.repo.display().to_string());
                 if let Some(detached) = &detached {
                     ui.colored_label(ui.visuals().warn_fg_color, detached);
+                }
+                if let Some(stopped) = stopped_text(state) {
+                    ui.colored_label(ui.visuals().warn_fg_color, stopped);
+                }
+                for stop_act in stop_acts(state) {
+                    let hover = match stop_act {
+                        StopAct::Continue => "Go on once the conflicts are solved and staged",
+                        StopAct::Skip => "Leave this commit out and go on",
+                        StopAct::Abort => "Give up: the branch goes back to where it was",
+                    };
+                    if ui.button(stop_act.label()).on_hover_text(hover).clicked() {
+                        act = Some(Act::Stop(*stop_act));
+                    }
+                }
+                let fetch = ui
+                    .button("Fetch")
+                    .on_hover_text("Fetch all remotes, and forget branches that are gone there");
+                if fetch.clicked() {
+                    act = Some(Act::Fetch);
+                }
+                let pull = self.view_pull();
+                let why = match pull {
+                    Pull::No(why) => Some(why),
+                    Pull::FastForward | Pull::Ask => None,
+                };
+                let hover = if pull == Pull::Ask {
+                    "The branch and its upstream both moved: rebase or merge"
+                } else {
+                    "Fast-forward the branch to its upstream"
+                };
+                let pull = ui
+                    .add_enabled(why.is_none(), egui::Button::new("Pull"))
+                    .on_hover_text(hover)
+                    .on_disabled_hover_text(why.unwrap_or_default());
+                if pull.clicked() {
+                    act = Some(Act::Pull);
+                }
+                let push = self.view_push();
+                let (why, hover) = match &push {
+                    Push::No(why) => (Some(*why), ""),
+                    Push::Plain => (None, "Push the branch to its upstream"),
+                    Push::Force { .. } => (
+                        None,
+                        "The branch parted from its upstream: replace it there, after asking",
+                    ),
+                    Push::Publish(_) | Push::AskRemote(_) => (
+                        None,
+                        "Publish the branch: push it and make that its upstream",
+                    ),
+                };
+                let push = ui
+                    .add_enabled(why.is_none(), egui::Button::new(push.label()))
+                    .on_hover_text(hover)
+                    .on_disabled_hover_text(why.unwrap_or_default());
+                if push.clicked() {
+                    act = Some(Act::Push);
+                }
+                // The card's buttons, drawn as on the card. Buttons added
+                // to this line go before them.
+                if let Some(card) = self.cards.iter().find(|card| card.path == view.repo) {
+                    let mut clicked = Vec::new();
+                    card_buttons(ui, card, &self.config.buttons, &mut clicked);
+                    if let Some(BoardAction::Button(index, _)) = clicked.first() {
+                        act = Some(Act::Button(*index));
+                    }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Close").clicked() {
@@ -116,11 +210,15 @@ impl App {
                             // and the panel would keep that width.
                             ui.take_available_width();
                             match view.tab {
-                                RepoTab::Files => file_list(ui, details, view, &mut act),
-                                RepoTab::Commits => commit_list(ui, details, view, &mut act),
-                                RepoTab::Graph => graph_list(ui, details, view, &mut act),
+                                RepoTab::Files => file_list(ui, details, view, state, &mut act),
+                                RepoTab::Commits => {
+                                    commit_list(ui, details, view, amendable, reset, &mut act);
+                                }
+                                RepoTab::Graph => graph_list(ui, details, view, reset, &mut act),
                                 RepoTab::Stash => stash_list(ui, details, view, &mut act),
-                                RepoTab::Reflog => reflog_list(ui, details, view, &mut act),
+                                RepoTab::Reflog => {
+                                    reflog_list(ui, details, view, reset, &mut act);
+                                }
                             }
                         });
                     egui::CentralPanel::default().show(ui, |ui| diff_pane(ui, view, &mut act));
@@ -128,6 +226,8 @@ impl App {
             }
             // Esc in a question or dialog over the view is theirs.
             let over = self.confirm.is_some()
+                || self.meld.is_some()
+                || self.run_ask.is_some()
                 || self.commit_dialog.is_some()
                 || self.stash_prompt.is_some();
             if !over && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -145,13 +245,24 @@ impl App {
             Some(Act::FoldCommit(path)) => self.toggle_commit_folder(&path),
             Some(Act::Tree) => self.toggle_file_tree(),
             Some(Act::Commit) => self.start_commit(),
+            Some(Act::Amend) => self.start_amend(),
             Some(Act::StartStash(path)) => self.start_stash(&path),
             Some(Act::Edit(path)) => self.edit_file(&path),
             Some(Act::Checkout(way)) => self.check_out(way),
             Some(Act::Apply(hash)) => self.start_apply(&hash),
+            Some(Act::Reset(mode, hash)) => self.reset_to(mode, &hash),
+            Some(Act::Revert(hash)) => self.revert(&hash),
+            Some(Act::Rewrite(rewrite, hash)) => self.start_rewrite(rewrite, &hash),
+            Some(Act::Meld(hash)) => self.start_meld(&hash),
             Some(Act::Stash(stash_act, name)) => self.stash_act(stash_act, &name),
             Some(Act::Stage(path)) => self.toggle_staged(&path),
             Some(Act::File(file_act, path)) => self.file_act(file_act, &path),
+            Some(Act::Stop(stop_act)) => self.stop_act(stop_act),
+            Some(Act::Take(side, path)) => self.take_side(side, &path),
+            Some(Act::Fetch) => self.fetch_in_view(),
+            Some(Act::Pull) => self.pull_in_view(),
+            Some(Act::Push) => self.push_in_view(),
+            Some(Act::Button(index)) => self.run_button_in_view(index),
             Some(Act::More) => self.load_more_commits(),
             Some(Act::Run(first)) => self.unfold_graph_run(&first),
             Some(Act::Old) => self.show_old_branches(),
@@ -159,8 +270,35 @@ impl App {
             Some(Act::Copy(text, at)) => self.copy(ui, text, at),
             None => {}
         }
+        self.meld_window(ui);
         self.commit_dialog_window(ui);
         self.stash_prompt_window(ui);
+    }
+
+    /// The question how to pull, or where to publish, when it is open:
+    /// its entries and Cancel.
+    pub(super) fn run_ask_window(&mut self, ui: &Ui) {
+        let Some(ask) = &self.run_ask else {
+            return;
+        };
+        let (mut picked, mut cancel) = (None, false);
+        egui::Modal::new(egui::Id::unique("run-ask")).show(ui.ctx(), |ui| {
+            ui.set_width(420.0);
+            ui.heading(&ask.title);
+            for (index, (label, _)) in ask.choices.iter().enumerate() {
+                if ui.button(label).clicked() {
+                    picked = Some(index);
+                }
+            }
+            ui.separator();
+            cancel |= ui.button("Cancel").clicked();
+            cancel |= ui.input(|i| i.key_pressed(egui::Key::Escape));
+        });
+        if let Some(index) = picked {
+            self.answer_run_ask(index);
+        } else if cancel {
+            self.cancel_run_ask();
+        }
     }
 }
 
@@ -295,8 +433,15 @@ fn fold_icon(ui: &Ui, open: bool, response: &egui::Response) {
 }
 
 /// The Files tab: the changed files as a tree. A folder folds on a click;
-/// a file is picked for the right pane.
-fn file_list(ui: &mut Ui, details: &Details, view: &RepoView, act: &mut Option<Act>) {
+/// a file is picked for the right pane. `doing` is what the repository is
+/// in the middle of; it names the sides of a conflicted file.
+fn file_list(
+    ui: &mut Ui,
+    details: &Details,
+    view: &RepoView,
+    doing: RepoState,
+    act: &mut Option<Act>,
+) {
     ui.horizontal(|ui| {
         ui.strong(format!("Changed files ({})", details.files.len()));
         // Both at the right end: anything after the right-to-left part
@@ -333,7 +478,7 @@ fn file_list(ui: &mut Ui, details: &Details, view: &RepoView, act: &mut Option<A
                     if name.clicked() || icon.clicked() {
                         *act = Some(Act::Fold(entry.path.clone()));
                     }
-                    file_menu(&name, &view.repo, &entry.path, act);
+                    file_menu(&name, &view.repo, &entry.path, None, act);
                     return;
                 };
                 let state = details.states.get(&file.path).copied();
@@ -341,9 +486,10 @@ fn file_list(ui: &mut Ui, details: &Details, view: &RepoView, act: &mut Option<A
                 let letters = state_text(ui, state, &entry.name);
                 let hover = format!("{}: {}", file.kind.label(), file.path);
                 let path = file.path.clone();
+                let sides = (file.kind == ChangeKind::Conflict).then_some(doing);
                 let target = DiffTarget::File(file);
                 let shown = row(ui, view, target, letters, &hover, act);
-                file_menu(&shown, &view.repo, &path, act);
+                file_menu(&shown, &view.repo, &path, sides, act);
             });
         }
     });
@@ -389,11 +535,26 @@ fn state_text(ui: &Ui, state: FileState, name: &str) -> egui::text::LayoutJob {
     text
 }
 
-/// The right-click menu of a file or folder in the Files tab.
-fn file_menu(response: &egui::Response, repo: &std::path::Path, path: &str, act: &mut Option<Act>) {
+/// The right-click menu of a file or folder in the Files tab. A file in
+/// conflict has `sides`: what the repository is in the middle of, which
+/// names the two versions it can be solved with.
+fn file_menu(
+    response: &egui::Response,
+    repo: &std::path::Path,
+    path: &str,
+    sides: Option<RepoState>,
+    act: &mut Option<Act>,
+) {
     response.context_menu(|ui| {
         if !path.ends_with('/') {
             edit_entry(ui, repo, path, act);
+        }
+        if let Some(state) = sides {
+            for side in [Side::Ours, Side::Theirs] {
+                if ui.button(side.label(state)).clicked() {
+                    *act = Some(Act::Take(side, path.to_owned()));
+                }
+            }
         }
         for file_act in [
             FileAct::Stage,
@@ -424,8 +585,15 @@ fn edit_entry(ui: &mut Ui, repo: &std::path::Path, path: &str, act: &mut Option<
 }
 
 /// The Reflog tab: where HEAD has been, newest first. A click picks the
-/// commit of a step for the right pane.
-fn reflog_list(ui: &mut Ui, details: &Details, view: &RepoView, act: &mut Option<Act>) {
+/// commit of a step for the right pane. With `reset` its menu offers to
+/// reset the branch to it.
+fn reflog_list(
+    ui: &mut Ui,
+    details: &Details,
+    view: &RepoView,
+    reset: bool,
+    act: &mut Option<Act>,
+) {
     list(ui, "Where HEAD has been", RepoTab::Reflog, |ui| {
         if details.reflog.is_empty() {
             ui.weak("no steps yet");
@@ -453,7 +621,12 @@ fn reflog_list(ui: &mut Ui, details: &Details, view: &RepoView, act: &mut Option
             let hover = format!("{}: {}: {}", step.name, step.action, step.message);
             let target = DiffTarget::Commit(step.hash.clone());
             let shown = row(ui, view, target, text, &hover, act);
-            shown.context_menu(|ui| apply_entry(ui, &step.hash, act));
+            shown.context_menu(|ui| {
+                apply_entry(ui, &step.hash, act);
+                if reset {
+                    reset_entries(ui, &step.hash, act);
+                }
+            });
         }
     });
 }
@@ -506,8 +679,22 @@ fn now() -> i64 {
 }
 
 /// A row of the commit list: the author's initials in the author's color,
-/// the short hash and the title, and the age at the right edge.
-fn commit_row(ui: &mut Ui, view: &RepoView, commit: &LogEntry, now: i64, act: &mut Option<Act>) {
+/// the short hash and the title, and the age at the right edge. With
+/// `amend` its menu offers to amend it, with `reset` to reset the branch
+/// to it and, unless it is a merge, to revert, reword and drop it (the
+/// first commit of the repository is not dropped), to meld it into its
+/// parent (when that is listed and no merge) and, when something is
+/// staged, to amend it with that: all are offered while the branch can be
+/// rewritten.
+fn commit_row(
+    ui: &mut Ui,
+    view: &RepoView,
+    commit: &LogEntry,
+    now: i64,
+    amend: bool,
+    reset: bool,
+    act: &mut Option<Act>,
+) {
     // A row of its own height: a centered layout left to itself takes all
     // the height there is.
     let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
@@ -539,7 +726,64 @@ fn commit_row(ui: &mut Ui, view: &RepoView, commit: &LogEntry, now: i64, act: &m
             let hover = format!("{}, {}\n{}", commit.author, commit.date, commit.subject);
             let target = DiffTarget::Commit(commit.hash.clone());
             let shown = row(ui, view, target, text, &hover, act);
-            shown.context_menu(|ui| apply_entry(ui, &commit.hash, act));
+            shown.context_menu(|ui| {
+                apply_entry(ui, &commit.hash, act);
+                if amend {
+                    let entry = ui
+                        .button("Amend\u{2026}")
+                        .on_hover_text("Add what is staged to it, change its message, or both");
+                    if entry.clicked() {
+                        *act = Some(Act::Amend);
+                    }
+                }
+                if reset && !commit.merge {
+                    let entry = ui
+                        .button("Revert")
+                        .on_hover_text("A new commit that undoes this one");
+                    if entry.clicked() {
+                        *act = Some(Act::Revert(commit.hash.clone()));
+                    }
+                    let entry = ui
+                        .button("Reword\u{2026}")
+                        .on_hover_text("Change its message; the commits after it are rebased");
+                    if entry.clicked() {
+                        *act = Some(Act::Rewrite(RewriteAct::Reword, commit.hash.clone()));
+                    }
+                    if !commit.root {
+                        let entry = ui.button("Drop\u{2026}").on_hover_text(
+                            "Remove it from the branch; the commits after it are rebased",
+                        );
+                        if entry.clicked() {
+                            *act = Some(Act::Rewrite(RewriteAct::Drop, commit.hash.clone()));
+                        }
+                    }
+                    // Looked up here, where the menu is open, not for every row.
+                    let meld = matches!(&view.details, Some(Ok(details))
+                        if meld_parent(&details.commits, &commit.hash).is_some());
+                    if meld {
+                        let entry = ui.button("Fixup into parent\u{2026}").on_hover_text(
+                            "Put its changes into the commit below it, and choose the message",
+                        );
+                        if entry.clicked() {
+                            *act = Some(Act::Meld(commit.hash.clone()));
+                        }
+                    }
+                    let staged = matches!(&view.details, Some(Ok(details))
+                        if details.states.values().any(|s| s.staged()));
+                    if staged {
+                        let entry = ui.button("Amend with staged").on_hover_text(
+                            "Put what is staged into it; its message stays, \
+                             and the commits after it are rebased",
+                        );
+                        if entry.clicked() {
+                            *act = Some(Act::Rewrite(RewriteAct::AmendStaged, commit.hash.clone()));
+                        }
+                    }
+                }
+                if reset {
+                    reset_entries(ui, &commit.hash, act);
+                }
+            });
         });
     });
 }
@@ -555,9 +799,30 @@ fn apply_entry(ui: &mut Ui, hash: &str, act: &mut Option<Act>) {
     }
 }
 
+/// "Reset to here": the three ways to move the branch to this commit,
+/// under their heading.
+fn reset_entries(ui: &mut Ui, hash: &str, act: &mut Option<Act>) {
+    ui.separator();
+    ui.weak("Reset to here");
+    for mode in ResetMode::ALL {
+        if ui.button(mode.label()).clicked() {
+            *act = Some(Act::Reset(mode, hash.to_owned()));
+        }
+    }
+}
+
 /// The Commits tab: the history of the checked-out branch. The next page
-/// is read when the end of the list comes into view.
-fn commit_list(ui: &mut Ui, details: &Details, view: &RepoView, act: &mut Option<Act>) {
+/// is read when the end of the list comes into view. `amendable` is the
+/// commit that can be amended, when there is one; with `reset` the branch
+/// can be reset to any of them.
+fn commit_list(
+    ui: &mut Ui,
+    details: &Details,
+    view: &RepoView,
+    amendable: Option<&str>,
+    reset: bool,
+    act: &mut Option<Act>,
+) {
     list(ui, "Commits", RepoTab::Commits, |ui| {
         if details.commits.is_empty() {
             ui.weak("no commits yet");
@@ -565,7 +830,8 @@ fn commit_list(ui: &mut Ui, details: &Details, view: &RepoView, act: &mut Option
         }
         let now = now();
         for commit in &details.commits {
-            commit_row(ui, view, commit, now, act);
+            let amend = amendable == Some(commit.hash.as_str());
+            commit_row(ui, view, commit, now, amend, reset, act);
         }
         if view.more_commits {
             let end = ui.weak("more commits are read\u{2026}");
@@ -576,9 +842,8 @@ fn commit_list(ui: &mut Ui, details: &Details, view: &RepoView, act: &mut Option
     });
 }
 
-/// How wide a lane of the graph is, and how high a row.
+/// How wide a lane of the graph is.
 const LANE: f32 = 14.0;
-const GRAPH_ROW: f32 = 22.0;
 
 /// The color of a lane: neighbours far apart on the color wheel.
 fn lane_color(ui: &Ui, lane: usize) -> Color32 {
@@ -630,8 +895,9 @@ fn graph_lines(ui: &Ui, gutter: egui::Rect, entry: &GraphRow) {
 }
 
 /// The Graph tab: all branches as a condensed graph. A click on a commit
-/// picks it for the right pane; a click on a folded run unfolds it.
-fn graph_list(ui: &mut Ui, details: &Details, view: &RepoView, act: &mut Option<Act>) {
+/// picks it for the right pane; a click on a folded run unfolds it. With
+/// `reset` the menu of a commit offers to reset the branch to it.
+fn graph_list(ui: &mut Ui, details: &Details, view: &RepoView, reset: bool, act: &mut Option<Act>) {
     let graph = match &view.graph {
         None => {
             ui.weak("loading");
@@ -654,21 +920,27 @@ fn graph_list(ui: &mut Ui, details: &Details, view: &RepoView, act: &mut Option<
         ui.weak("no commits yet");
         return;
     }
-    egui::ScrollArea::both()
-        .id_salt(RepoTab::Graph)
-        .auto_shrink([false, false])
-        .show_rows(ui, GRAPH_ROW, rows.len(), |ui, shown| {
-            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-            for entry in rows.get(shown).unwrap_or_default() {
-                ui.horizontal(|ui| {
-                    ui.set_height(GRAPH_ROW);
-                    let size = egui::vec2(lanes as f32 * LANE, GRAPH_ROW);
-                    let (gutter, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-                    graph_lines(ui, gutter, entry);
-                    graph_row_text(ui, view, entry, &ways, act);
-                });
-            }
-        });
+    // A row is as high as one of the Commits tab with the space below it,
+    // and nothing lies between two rows: the lines of one meet the next's.
+    let pitch = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        egui::ScrollArea::both()
+            .id_salt(RepoTab::Graph)
+            .auto_shrink([false, false])
+            .show_rows(ui, pitch, rows.len(), |ui, shown| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                for entry in rows.get(shown).unwrap_or_default() {
+                    ui.horizontal(|ui| {
+                        ui.set_height(pitch);
+                        let size = egui::vec2(lanes as f32 * LANE, pitch);
+                        let (gutter, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                        graph_lines(ui, gutter, entry);
+                        graph_row_text(ui, view, entry, &ways, reset, act);
+                    });
+                }
+            });
+    });
 }
 
 /// The lines above the graph: old remote branches left out, and a history
@@ -698,6 +970,7 @@ fn graph_row_text(
     view: &RepoView,
     entry: &GraphRow,
     ways: &dyn Fn(&str) -> Vec<Checkout>,
+    reset: bool,
     act: &mut Option<Act>,
 ) {
     match &entry.kind {
@@ -750,6 +1023,9 @@ fn graph_row_text(
                 }
                 ui.separator();
                 apply_entry(ui, hash, act);
+                if reset {
+                    reset_entries(ui, hash, act);
+                }
             });
         }
     }

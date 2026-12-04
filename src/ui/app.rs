@@ -2,6 +2,7 @@
 
 use crate::ui::cli::CliState;
 use crate::ui::text_menu::{self, Picked, TextMenu};
+use std::path::PathBuf;
 
 pub use crate::app::{
     Card, FavoriteDialog, MarkBy, PendingRun, RepoView, SettingsPage, TextOf, Toast,
@@ -21,6 +22,23 @@ pub struct Gui {
     pub text_picked: Option<Picked>,
     /// The app icon for the About page, once it was drawn.
     pub icon: Option<egui::TextureHandle>,
+    /// Widths of the columns of the compact board, as the last frame
+    /// measured them: the widest value of each among the shown rows.
+    pub columns: Vec<f32>,
+    /// Where the last frame drew the rows of the compact board; none while
+    /// the board shows cards.
+    pub rows: Vec<RowPlace>,
+}
+
+/// A row of the compact board on the screen.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RowPlace {
+    pub path: PathBuf,
+    pub rect: egui::Rect,
+    /// Its columns from left to right, each as wide as the column is.
+    pub cells: Vec<egui::Rect>,
+    /// How wide the value of each column is in this row.
+    pub used: Vec<f32>,
 }
 
 /// The "Copied" animation after a click on a card text.

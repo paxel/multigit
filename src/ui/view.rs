@@ -1,5 +1,6 @@
 //! Drawing of the board: toolbar, cards, output panel, CLI, toasts, dialogs.
 
+use crate::domain::back::{LocalChanges, back_hint, can_go_back};
 use crate::domain::board::SortKey;
 use crate::domain::command::{Job, display, shell_name, shell_program};
 use crate::domain::critters::{self, Troupe};
@@ -15,7 +16,8 @@ use crate::domain::status::{Head, RepoState, Upstream};
 use crate::domain::switch::{
     Choice, branch_choices, matching, new_branch_command, remote_choices, tag_choices,
 };
-use crate::ui::app::{App, Card, CopyFlash, MarkBy};
+use crate::domain::sync::can_publish;
+use crate::ui::app::{App, Card, CopyFlash, MarkBy, RowPlace};
 use crate::ui::cli::{CliAction, CliContext};
 use crate::ui::critter;
 use crate::ui::settings;
@@ -33,11 +35,22 @@ const MARKED_STROKE: f32 = 3.0;
 /// Width a card takes on the board: content, margins and the widest frame stroke.
 const CARD_OUTER_WIDTH: f32 = CARD_WIDTH + 2.0 * CARD_MARGIN + 2.0 * MARKED_STROKE;
 
+/// Inner margin of a compact row, and the gap between two rows.
+const ROW_MARGIN: f32 = 4.0;
+const ROW_GAP: f32 = 3.0;
+/// The columns of a compact row: name, path, branch, tag, status, sync,
+/// commit, remote, chips, fetch error, last result, buttons.
+const ROW_COLUMNS: usize = 12;
+/// The column of the branch: the second line of a wrapped row starts under it.
+const BRANCH_COLUMN: usize = 2;
+/// The first of the columns that move to the second line of a wrapped row.
+const WRAP_COLUMN: usize = 6;
+
 /// Width of the filter field.
 const FILTER_WIDTH: f32 = 160.0;
-/// Room at the toolbar's right end for the sort button, the filter field and
-/// its count.
-const VIEW_CONTROLS_WIDTH: f32 = 380.0;
+/// Room at the toolbar's right end for the layout and sort buttons, the
+/// filter field and its count.
+const VIEW_CONTROLS_WIDTH: f32 = 440.0;
 
 /// Id of the name field in the favorite dialog.
 pub fn favorite_name_id() -> egui::Id {
@@ -112,13 +125,39 @@ fn favorite_button(ui: &mut Ui, favorite: &Favorite, active: bool) -> egui::Resp
     )
 }
 
+/// The x at the right end of the filter field `field`. Painted over the
+/// field and not laid out, so the toolbar keeps its place.
+fn clear_filter_x(ui: &Ui, field: egui::Rect) -> egui::Response {
+    let side = field.height();
+    let rect = egui::Rect::from_min_max(egui::pos2(field.right() - side, field.top()), field.max);
+    let response = ui
+        .interact(rect, filter_id().with("clear"), egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Clear the filter");
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Clear the filter"));
+    let color = if response.hovered() {
+        ui.visuals().strong_text_color()
+    } else {
+        ui.visuals().weak_text_color()
+    };
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        "x",
+        egui::TextStyle::Button.resolve(ui.style()),
+        color,
+    );
+    response
+}
+
 /// Id of the filter field.
 pub fn filter_id() -> egui::Id {
     egui::Id::unique("board-filter")
 }
 
 /// Something the user clicked that changes the board; applied after drawing.
-enum BoardAction {
+pub(super) enum BoardAction {
     /// From the right-click menu of this card: take its targets off the
     /// board for good, or hide them.
     Remove(PathBuf),
@@ -145,6 +184,10 @@ enum BoardAction {
     CopyFetchError(PathBuf, egui::Pos2),
     /// A PR or CI chip was clicked: open its page.
     OpenUrl(String),
+    /// `no upstream` was clicked: publish the branch of this repository.
+    Publish(PathBuf),
+    /// `upstream gone` was clicked: take this repository back to main.
+    BackToMain(PathBuf),
 }
 
 /// How long the "Copied" animation lasts, and how far it floats up.
@@ -268,6 +311,8 @@ impl App {
         self.copy_flash_overlay(ui);
         self.favorite_dialog(ui);
         self.repo_view_dialog(ui);
+        // Over the board too: a branch is published from its card.
+        self.run_ask_window(ui);
         // Over the repository view: a discard there asks here.
         self.confirm_dialog(ui, enter_confirms);
         self.text_menu_overlay(ui);
@@ -296,13 +341,14 @@ impl App {
     }
 
     /// The filter field and, while it hides cards by its text, how many show;
-    /// left of it the sort button. Drawn right to left.
+    /// left of it the sort button and the switch between cards and compact
+    /// rows. Drawn right to left.
     fn filter_field(&mut self, ui: &mut Ui) {
         if !self.filter.trim().is_empty() {
             let shown = self.shown_cards().len();
             ui.weak(format!("{shown} of {}", self.cards.len()));
         }
-        ui.add(
+        let field = ui.add(
             egui::TextEdit::singleline(&mut self.filter)
                 .id(filter_id())
                 .hint_text("Filter by name")
@@ -311,6 +357,9 @@ impl App {
                 .min_size(egui::vec2(0.0, ui.spacing().interact_size.y))
                 .align(egui::Align2::LEFT_CENTER),
         );
+        if !self.filter.is_empty() && clear_filter_x(ui, field.rect).clicked() {
+            self.filter.clear();
+        }
         let button = format!("Sort: {}", self.sort.label());
         ui.menu_button(button, |ui| {
             for key in SortKey::ALL {
@@ -319,6 +368,14 @@ impl App {
                 }
             }
         });
+        let (label, hint) = if self.config.compact {
+            ("Cards", "Show the repositories as cards")
+        } else {
+            ("Rows", "Show the repositories as compact rows")
+        };
+        if ui.button(label).on_hover_text(hint).clicked() {
+            self.toggle_compact();
+        }
     }
 
     /// One button per favorite; no line without favorites. A click shows only
@@ -490,6 +547,28 @@ impl App {
                 self.run_button_on_marked(i);
             }
         }
+        // Fixed, after the card buttons: each runs where it fits.
+        if ui
+            .add_enabled(any_marked, egui::Button::new("Publish"))
+            .on_hover_text(
+                "Publish the branches without upstream of the marked repositories.\n\
+                 The other marked repositories are skipped.",
+            )
+            .clicked()
+        {
+            self.publish_marked();
+        }
+        if ui
+            .add_enabled(any_marked, egui::Button::new("Back to main"))
+            .on_hover_text(
+                "Take the marked repositories whose upstream is gone back to main:\n\
+                 switch, pull, delete the merged branch.\n\
+                 The other marked repositories are skipped.",
+            )
+            .clicked()
+        {
+            self.back_marked();
+        }
         ui.separator();
         if ui.button("Settings").clicked() {
             self.settings_open = true;
@@ -497,6 +576,7 @@ impl App {
     }
 
     fn board(&mut self, ui: &mut Ui) {
+        self.gui.rows.clear();
         if self.cards.is_empty() {
             ui.centered_and_justified(|ui| {
                 ui.weak("No repositories yet. Click + to add a repository or a folder.");
@@ -510,6 +590,20 @@ impl App {
             return;
         }
         let mut actions = Vec::new();
+        if self.is_kawaii() {
+            kawaii_background(ui, self.kawaii_clock);
+            self.tend_critters();
+        }
+        if self.config.compact {
+            self.board_rows(ui, &mut actions);
+        } else {
+            self.board_cards(ui, &mut actions);
+        }
+        self.apply_board_actions(ui, actions);
+    }
+
+    /// The board as a grid of cards.
+    fn board_cards(&self, ui: &mut Ui, actions: &mut Vec<BoardAction>) {
         let gap = 10.0;
         let marked_shown = self.marked_repos();
         let kawaii = self.is_kawaii();
@@ -519,10 +613,6 @@ impl App {
         } else {
             0.0
         };
-        if kawaii {
-            kawaii_background(ui, self.kawaii_clock);
-            self.tend_critters();
-        }
         let mut index = 0;
         // Where each card is, for the critters that sit on them.
         let mut places: Vec<(PathBuf, egui::Rect)> = Vec::new();
@@ -544,24 +634,15 @@ impl App {
                             if i > 0 {
                                 ui.add_space(gap);
                             }
-                            let view = CardView {
-                                card,
-                                marked: self.marked.contains(&card.path),
-                                busy: self.is_busy(&card.path),
-                                buttons: &self.config.buttons,
-                                favorites: &self.config.favorites,
-                                marked_shown: &marked_shown,
-                                kawaii,
-                                active_favorite: self.active_favorite,
-                            };
+                            let view = self.card_view(card, &marked_shown);
                             if kawaii {
                                 let offset = self.card_offset(&card.path, index);
                                 moved(ui, offset, |ui| {
-                                    let shown = ui.scope(|ui| view.show(ui, &mut actions));
+                                    let shown = ui.scope(|ui| view.show(ui, actions));
                                     places.push((card.path.clone(), shown.response.rect));
                                 });
                             } else {
-                                view.show(ui, &mut actions);
+                                view.show(ui, actions);
                             }
                             index += 1;
                         }
@@ -569,18 +650,99 @@ impl App {
                     ui.add_space(gap);
                 }
                 if kawaii {
+                    // On a card: along the top edge, each critter at a place
+                    // of its own so two on one card do not hide each other.
+                    let stand = |index: usize, card: &Path| {
+                        let rect = places.iter().find(|(path, _)| path == card)?.1;
+                        let along = 26.0 + (index % 4) as f32 * 34.0;
+                        Some(egui::pos2(rect.left() + along, rect.top() + 2.0))
+                    };
                     let asleep = self.critters.asleep(self.kawaii_clock);
                     critters(
                         ui,
                         &self.critters,
                         self.kawaii_clock,
                         asleep,
-                        &places,
-                        &mut actions,
+                        &stand,
+                        actions,
                     );
                     confetti(ui, &self.bursts, self.kawaii_clock, &places);
                 }
             });
+    }
+
+    /// The board as compact rows, one repository each: the parts of a card
+    /// next to each other, every part a column as wide as its widest value
+    /// among the shown rows. The widths are the ones the last frame measured.
+    /// A board wider than the page moves the columns from the commit on to a
+    /// second line of each row; what is still too wide scrolls sideways.
+    fn board_rows(&mut self, ui: &mut Ui, actions: &mut Vec<BoardAction>) {
+        let marked_shown = self.marked_repos();
+        let kawaii = self.is_kawaii();
+        // What the frame of a row takes of the page, whatever its border.
+        let pad = 2.0 * (ROW_MARGIN + MARKED_STROKE);
+        let room = ui.available_width() - ui.spacing().scroll.allocated_width() - pad;
+        let columns = Columns::new(&self.gui.columns, ui.spacing().item_spacing.x, room);
+        let mut widths = vec![0.0_f32; ROW_COLUMNS];
+        let mut rows: Vec<RowPlace> = Vec::new();
+        egui::ScrollArea::both()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = ROW_GAP;
+                for card in self.shown_cards() {
+                    let view = self.card_view(card, &marked_shown);
+                    let row = view.show_row(ui, &columns, actions);
+                    for (widest, natural) in widths.iter_mut().zip(&row.natural) {
+                        *widest = widest.max(natural.ceil());
+                    }
+                    rows.push(RowPlace {
+                        path: card.path.clone(),
+                        rect: row.rect,
+                        cells: row.cells,
+                        used: row.natural,
+                    });
+                }
+                if kawaii {
+                    let troupe = &self.critters;
+                    let stands = row_stands(&rows, columns.wrap);
+                    // In a row every critter of it has a place of its own.
+                    let stand = |index: usize, row: &Path| {
+                        let home = &troupe.critters.get(index)?.home;
+                        let earlier = troupe.critters.iter().take(index);
+                        let nth = earlier.filter(|other| other.home == *home).count();
+                        let spots = &stands.iter().find(|(path, _)| path == row)?.1;
+                        spots.get(nth % spots.len().max(1)).copied()
+                    };
+                    let asleep = troupe.asleep(self.kawaii_clock);
+                    critters(ui, troupe, self.kawaii_clock, asleep, &stand, actions);
+                    let places: Vec<(PathBuf, egui::Rect)> =
+                        rows.iter().map(|r| (r.path.clone(), r.rect)).collect();
+                    confetti(ui, &self.bursts, self.kawaii_clock, &places);
+                }
+            });
+        if widths_changed(&self.gui.columns, &widths) {
+            // The rows line up in the next frame.
+            self.gui.columns = widths;
+            ui.ctx().request_repaint();
+        }
+        self.gui.rows = rows;
+    }
+
+    /// The card as the board draws it, as a card or as a row.
+    fn card_view<'a>(&'a self, card: &'a Card, marked_shown: &'a [PathBuf]) -> CardView<'a> {
+        CardView {
+            card,
+            marked: self.marked.contains(&card.path),
+            busy: self.is_busy(&card.path),
+            buttons: &self.config.buttons,
+            favorites: &self.config.favorites,
+            marked_shown,
+            kawaii: self.is_kawaii(),
+            active_favorite: self.active_favorite,
+        }
+    }
+
+    fn apply_board_actions(&mut self, ui: &Ui, actions: Vec<BoardAction>) {
         for action in actions {
             match action {
                 BoardAction::Remove(p) => {
@@ -617,6 +779,10 @@ impl App {
                     }
                 }
                 BoardAction::OpenUrl(url) => self.open_url(&url),
+                BoardAction::Publish(p) => self.publish(&p),
+                BoardAction::BackToMain(p) => {
+                    self.back_to_main(&p, LocalChanges::Stop);
+                }
             }
         }
     }
@@ -813,7 +979,14 @@ impl App {
                     repositories(names.len())
                 ),
             ),
-            (None, Job::Git(_) | Job::Steps(_) | Job::Apply { .. }) => (
+            (
+                None,
+                Job::Git(_)
+                | Job::Steps(_)
+                | Job::Apply { .. }
+                | Job::Meld { .. }
+                | Job::BackToMain(_),
+            ) => (
                 "Destructive command",
                 format!(
                     "Run `{}` in {}? This can discard work.",
@@ -947,31 +1120,77 @@ fn confetti(ui: &Ui, bursts: &[(PathBuf, f64)], clock: f64, places: &[(PathBuf, 
     }
 }
 
-/// The critters, each on the top edge of its card or in the air between
-/// two. One under the pointer looks at it; a click on one pets it and does
-/// not reach the card.
+/// What a column of a compact row is to a critter.
+fn ground(column: usize) -> critters::Ground {
+    match column {
+        // Name, branch, state and sync.
+        0 | BRANCH_COLUMN | 4 | 5 => critters::Ground::Kept,
+        // Commit and remote.
+        6 | 7 => critters::Ground::Cover,
+        _ => critters::Ground::Plain,
+    }
+}
+
+/// Where critters may stand in each of the compact `rows`, the best place
+/// first: the feet, on the bottom of the row's line. `wrap` when the columns
+/// from the commit on are on a second line.
+fn row_stands(rows: &[RowPlace], wrap: bool) -> Vec<(PathBuf, Vec<egui::Pos2>)> {
+    let mut above: Vec<critters::Cell> = Vec::new();
+    let mut stands = Vec::new();
+    for row in rows {
+        let cells: Vec<critters::Cell> = row
+            .cells
+            .iter()
+            .zip(&row.used)
+            .enumerate()
+            .map(|(column, (rect, used))| critters::Cell {
+                ground: ground(column),
+                left: rect.left(),
+                width: rect.width(),
+                used: *used,
+            })
+            .collect();
+        let first = if wrap {
+            WRAP_COLUMN.min(cells.len())
+        } else {
+            cells.len()
+        };
+        let (upper, lower) = cells.split_at(first);
+        let lines: Vec<&[critters::Cell]> = [upper, lower]
+            .into_iter()
+            .filter(|line| !line.is_empty())
+            .collect();
+        let feet = critters::spots(&lines, &above, 2.0 * critter::HALF_WIDTH)
+            .iter()
+            .filter_map(|spot| {
+                let column = if spot.line == 0 { 0 } else { first };
+                Some(egui::pos2(spot.x, row.cells.get(column)?.bottom()))
+            })
+            .collect();
+        stands.push((row.path.clone(), feet));
+        above = lines.last().map(|line| line.to_vec()).unwrap_or_default();
+    }
+    stands
+}
+
+/// The critters, each where `stand` puts it (its position in the troupe,
+/// the card it is on) or in the air between two such places. One under the
+/// pointer looks at it; a click on one pets it and does not reach the card.
 fn critters(
     ui: &mut Ui,
     troupe: &Troupe,
     clock: f64,
     asleep: bool,
-    places: &[(PathBuf, egui::Rect)],
+    stand: &dyn Fn(usize, &Path) -> Option<egui::Pos2>,
     actions: &mut Vec<BoardAction>,
 ) {
     let pointer = ui.input(|i| i.pointer.hover_pos());
     for (index, one) in troupe.critters.iter().enumerate() {
-        // Where it stands on a card: along the top edge, each critter at a
-        // place of its own so two on one card do not hide each other.
-        let stand = |card: &Path| {
-            let rect = places.iter().find(|(path, _)| path == card)?.1;
-            let along = 26.0 + (index % 4) as f32 * 34.0;
-            Some(egui::pos2(rect.left() + along, rect.top() + 2.0))
-        };
-        let Some(home) = stand(&one.home) else {
+        let Some(home) = stand(index, &one.home) else {
             continue;
         };
         let pose = critters::pose(one, clock, asleep);
-        let from = stand(&one.from).unwrap_or(home);
+        let from = stand(index, &one.from).unwrap_or(home);
         let feet = from.lerp(home, pose.along) - egui::vec2(0.0, pose.lift * critter::HOP_HEIGHT);
         let body = egui::Rect::from_min_max(
             feet - egui::vec2(critter::HALF_WIDTH, critter::HEIGHT),
@@ -1028,14 +1247,41 @@ struct CardView<'a> {
 
 impl CardView<'_> {
     fn show(&self, ui: &mut Ui, actions: &mut Vec<BoardAction>) {
-        let Self {
-            card,
-            marked,
-            busy,
-            buttons,
-            ..
-        } = *self;
-        let chips: Vec<Chip> = favorites_of(self.favorites, &card.path)
+        let chips = self.chips();
+        let content = self.content(&chips);
+        let frame = card_look(ui, self.marked, self.kawaii).inner_margin(CARD_MARGIN);
+        let anchors = card_ui(ui, &self.card.path, actions, |ui, actions, anchors| {
+            card_frame(ui, frame, &content, actions, anchors);
+        });
+        self.finish(ui, anchors, actions);
+    }
+
+    /// The card as a compact row of the board.
+    fn show_row(&self, ui: &mut Ui, columns: &Columns, actions: &mut Vec<BoardAction>) -> Row {
+        let chips = self.chips();
+        let content = self.content(&chips);
+        let look = card_look(ui, self.marked, self.kawaii);
+        // A thick border takes its room from the margin, so the columns of
+        // marked and unmarked rows start at the same place.
+        let frame = look.inner_margin(ROW_MARGIN + MARKED_STROKE - look.stroke.width);
+        let mut row = Row {
+            rect: egui::Rect::NOTHING,
+            cells: Vec::new(),
+            natural: Vec::new(),
+        };
+        let anchors = card_ui(ui, &self.card.path, actions, |ui, actions, anchors| {
+            row_frame(ui, frame, &content, columns, &mut row, actions, anchors);
+        });
+        if let Some(whole) = anchors.first() {
+            row.rect = whole.rect;
+        }
+        self.finish(ui, anchors, actions);
+        row
+    }
+
+    /// The card's favorites.
+    fn chips(&self) -> Vec<Chip<'_>> {
+        favorites_of(self.favorites, &self.card.path)
             .into_iter()
             .filter_map(|index| {
                 Some(Chip {
@@ -1044,14 +1290,21 @@ impl CardView<'_> {
                     active: self.active_favorite == Some(index),
                 })
             })
-            .collect();
-        let content = CardContent {
-            card,
-            busy,
-            buttons,
-            chips: &chips,
-        };
-        let mut anchors = card_ui(ui, &content, marked, self.kawaii, actions);
+            .collect()
+    }
+
+    fn content<'a>(&'a self, chips: &'a [Chip<'a>]) -> CardContent<'a> {
+        CardContent {
+            card: self.card,
+            busy: self.busy,
+            buttons: self.buttons,
+            chips,
+        }
+    }
+
+    /// What follows the drawing of a card or row: the ring of the Kawaii
+    /// theme and the right-click menu on every anchor.
+    fn finish(&self, ui: &Ui, mut anchors: Vec<egui::Response>, actions: &mut Vec<BoardAction>) {
         if let Some(whole) = anchors.first().filter(|_| self.kawaii) {
             // The card grows a little under the pointer.
             let grown = ui
@@ -1151,17 +1404,10 @@ struct Chip<'a> {
     active: bool,
 }
 
-/// Draws the card; the responses that carry the card's right-click menu, the
-/// whole card first.
-fn card_ui(
-    ui: &mut Ui,
-    content: &CardContent,
-    marked: bool,
-    solid: bool,
-    actions: &mut Vec<BoardAction>,
-) -> Vec<egui::Response> {
-    let card = content.card;
-    let mut frame = egui::Frame::group(ui.style()).inner_margin(CARD_MARGIN);
+/// The frame of a card or row: one plain color over the Kawaii rainbow, a
+/// thick border and a tint when marked.
+fn card_look(ui: &Ui, marked: bool, solid: bool) -> egui::Frame {
+    let mut frame = egui::Frame::group(ui.style());
     if solid {
         // Over a background that is no plain color the text needs a card
         // that is one.
@@ -1179,6 +1425,17 @@ fn card_ui(
             .stroke(egui::Stroke::new(MARKED_STROKE, selection))
             .fill(tint);
     }
+    frame
+}
+
+/// Draws the card of `path` with `body`, as a card or as a row; the
+/// responses that carry the card's right-click menu, the whole card first.
+fn card_ui(
+    ui: &mut Ui,
+    path: &Path,
+    actions: &mut Vec<BoardAction>,
+    body: impl FnOnce(&mut Ui, &mut Vec<BoardAction>, &mut Vec<egui::Response>),
+) -> Vec<egui::Response> {
     // A click on the card toggles its mark; its buttons and the texts that
     // copy themselves sit above this sense and keep their clicks. Texts are
     // not selectable: a drag to select would fight those clicks.
@@ -1186,14 +1443,14 @@ fn card_ui(
     let mut anchors = Vec::new();
     let response = ui.scope_builder(card_sense, |ui| {
         ui.style_mut().interaction.selectable_labels = false;
-        card_frame(ui, frame, content, actions, &mut anchors);
+        body(ui, actions, &mut anchors);
     });
     if response.response.clicked() {
-        actions.push(BoardAction::Toggle(card.path.clone()));
+        actions.push(BoardAction::Toggle(path.to_path_buf()));
     }
     // The second click of a double click has flipped the mark back.
     if response.response.double_clicked() {
-        actions.push(BoardAction::Open(card.path.clone()));
+        actions.push(BoardAction::Open(path.to_path_buf()));
     }
     anchors.insert(0, response.response);
     anchors
@@ -1212,97 +1469,312 @@ fn card_frame(
         buttons,
         chips,
     } = *content;
-    let path_text = card.path.display().to_string();
     frame.show(ui, |ui| {
         ui.set_width(CARD_WIDTH);
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
-                let name = title(&card.path);
-                let text = RichText::new(&name).strong().size(15.0);
-                anchors.push(copyable(ui, text, name, actions).on_hover_text(&path_text));
+                anchors.push(name_part(ui, card, actions));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    // No terminal in a folder that is gone.
-                    let terminal = egui::Button::new(TERMINAL_LABEL).small();
-                    if ui
-                        .add_enabled(card.snapshot().is_some(), terminal)
-                        .on_hover_text("Open a terminal in this repository")
-                        .clicked()
-                    {
-                        actions.push(BoardAction::Terminal(card.path.clone()));
-                    }
+                    terminal_button(ui, card, actions);
                 });
             });
             if !chips.is_empty() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-                    for chip in chips {
-                        let rgb = color_rgb(&chip.favorite.color);
-                        let button = swatch(ui, &chip.favorite.label(), rgb, chip.active, true)
-                            .on_hover_text(if chip.active {
-                                "Show all repositories again"
-                            } else {
-                                "Show only this favorite's repositories"
-                            });
-                        if button.clicked() {
-                            actions.push(BoardAction::ToggleFavorite(chip.index));
-                        }
-                        // A right click on a chip is a right click on the card.
-                        anchors.push(button);
-                    }
-                });
+                ui.horizontal_wrapped(|ui| favorite_chips(ui, chips, actions, anchors));
             }
-            let parents = parent_line(&card.path, |text| fits(ui, text, CARD_WIDTH));
-            let line = copyable(ui, weak(parents), path_text.clone(), actions);
-            anchors.push(line.on_hover_text(&path_text));
-            let greyed = card.snapshot().is_none();
-            if greyed {
-                ui.multiply_opacity(0.55);
+            anchors.push(path_part(ui, card, actions));
+            if card.snapshot().is_none() {
+                ui.multiply_opacity(GREYED);
             }
             status_lines(ui, card, actions);
             service_chips(ui, &card.chips, actions);
-            if let Some(error) = &card.fetch_error {
-                // One line however long git's message is; a click copies
-                // all of the output and takes the error off the card.
-                let red = RichText::new(error.card_text()).color(ui.visuals().error_fg_color);
-                let line = egui::Label::new(red).truncate().sense(egui::Sense::click());
-                let response = ui
-                    .add(line)
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text("Click to copy the whole error and remove it");
-                if response.clicked() {
-                    let at = response
-                        .interact_pointer_pos()
-                        .unwrap_or_else(|| response.rect.center());
-                    actions.push(BoardAction::CopyFetchError(card.path.clone(), at));
-                }
-            }
-            if busy {
-                ui.label(RichText::new("running").color(ui.visuals().warn_fg_color));
-            } else {
-                match card.last_command {
-                    Some(true) => {
-                        ui.label(RichText::new("last command: ok").color(ok_color(ui)));
-                    }
-                    Some(false) => {
-                        let red = ui.visuals().error_fg_color;
-                        ui.label(RichText::new("last command: failed").color(red));
-                    }
-                    None => {}
-                }
-            }
-            ui.horizontal_wrapped(|ui| {
-                for (i, b) in buttons.iter().enumerate() {
-                    if ui
-                        .add_enabled(!greyed, egui::Button::new(&b.label))
-                        .on_hover_text(display(&b.args))
-                        .clicked()
-                    {
-                        actions.push(BoardAction::Button(i, card.path.clone()));
-                    }
-                }
-            });
+            fetch_error_part(ui, card, actions);
+            last_result(ui, card, busy);
+            ui.horizontal_wrapped(|ui| card_buttons(ui, card, buttons, actions));
         });
     });
+}
+
+/// Opacity of what a card says about a repository that cannot be read.
+const GREYED: f32 = 0.55;
+
+/// Where the columns of the compact board are.
+struct Columns {
+    /// The widest value of each column in the last frame.
+    widths: Vec<f32>,
+    /// Gap between two columns.
+    spacing: f32,
+    /// The columns from the commit on are on a second line of each row.
+    wrap: bool,
+    /// Width of a row's content when the page is wider than its columns.
+    room: f32,
+}
+
+impl Columns {
+    /// The columns with these `widths` in rows that have `room` on the page.
+    fn new(widths: &[f32], spacing: f32, room: f32) -> Self {
+        let all = column_offset(widths, spacing, false, widths.len());
+        Self {
+            widths: widths.to_vec(),
+            spacing,
+            wrap: all - spacing > room,
+            room,
+        }
+    }
+
+    /// How far right of the row's left edge column `index` starts.
+    fn offset(&self, index: usize) -> f32 {
+        column_offset(&self.widths, self.spacing, self.wrap, index)
+    }
+
+    fn width(&self, index: usize) -> f32 {
+        self.widths.get(index).copied().unwrap_or(0.0)
+    }
+}
+
+/// How far right of its row's left edge column `index` starts: after the
+/// columns before it on its line, a column without any value taking no room.
+/// The second line of a wrapped row starts under the branch.
+fn column_offset(widths: &[f32], spacing: f32, wrap: bool, index: usize) -> f32 {
+    let span = |from: usize, to: usize| -> f32 {
+        widths
+            .iter()
+            .take(to)
+            .skip(from)
+            .filter(|width| **width > 0.0)
+            .map(|width| width + spacing)
+            .sum()
+    };
+    if wrap && index >= WRAP_COLUMN {
+        span(0, BRANCH_COLUMN) + span(WRAP_COLUMN, index)
+    } else {
+        span(0, index)
+    }
+}
+
+/// Whether the columns measured in this frame are not the ones the rows
+/// were drawn with. A column grows at once and shrinks only by more than a
+/// point: a width that rounds differently from frame to frame must not ask
+/// for frame after frame.
+fn widths_changed(drawn: &[f32], measured: &[f32]) -> bool {
+    drawn.len() != measured.len()
+        || drawn
+            .iter()
+            .zip(measured)
+            .any(|(drawn, measured)| measured > drawn || *measured < drawn - 1.5)
+}
+
+/// What drawing a compact row found out.
+struct Row {
+    rect: egui::Rect,
+    /// Its columns, each as wide as the column is.
+    cells: Vec<egui::Rect>,
+    /// How wide the value of each column is in this row.
+    natural: Vec<f32>,
+}
+
+/// Draws the card as a compact row: its parts next to each other, each at
+/// the place of its column.
+fn row_frame(
+    ui: &mut Ui,
+    frame: egui::Frame,
+    content: &CardContent,
+    columns: &Columns,
+    row: &mut Row,
+    actions: &mut Vec<BoardAction>,
+    anchors: &mut Vec<egui::Response>,
+) {
+    frame.show(ui, |ui| {
+        ui.set_min_width(columns.room.max(0.0));
+        let left = ui.cursor().left();
+        let first_line = if columns.wrap {
+            WRAP_COLUMN
+        } else {
+            ROW_COLUMNS
+        };
+        for line in [0..first_line, first_line..ROW_COLUMNS] {
+            if line.is_empty() {
+                continue;
+            }
+            ui.horizontal(|ui| {
+                for index in line {
+                    // The cell has all the room it wants, so its width is
+                    // the width of its value and not of the column.
+                    let mut room = ui.available_rect_before_wrap();
+                    if !columns.widths.is_empty() {
+                        // Before anything was measured the cells follow
+                        // each other as they come.
+                        room.min.x = left + columns.offset(index);
+                    }
+                    room.max.x = f32::INFINITY;
+                    let cell = egui::UiBuilder::new().max_rect(room);
+                    let drawn = ui
+                        .scope_builder(cell, |ui| row_cell(ui, index, content, actions, anchors))
+                        .response
+                        .rect;
+                    let width = drawn.width().max(columns.width(index));
+                    row.natural.push(drawn.width());
+                    row.cells.push(egui::Rect::from_x_y_ranges(
+                        room.min.x..=room.min.x + width,
+                        room.y_range(),
+                    ));
+                }
+            });
+        }
+    });
+}
+
+/// The part of the card that column `index` of a compact row shows.
+fn row_cell(
+    ui: &mut Ui,
+    index: usize,
+    content: &CardContent,
+    actions: &mut Vec<BoardAction>,
+    anchors: &mut Vec<egui::Response>,
+) {
+    let CardContent {
+        card,
+        busy,
+        buttons,
+        chips,
+    } = *content;
+    let snap = card.snapshot();
+    if snap.is_none() && index >= BRANCH_COLUMN {
+        ui.multiply_opacity(GREYED);
+    }
+    match (index, snap) {
+        (0, _) => anchors.push(name_part(ui, card, actions)),
+        (1, _) => anchors.push(path_part(ui, card, actions)),
+        (2, _) => {
+            if let Some(snap) = snapshot_or_why_not(ui, card) {
+                branch_part(ui, &card.path, snap, actions);
+            }
+        }
+        (3, Some(snap)) => tag_line(ui, &card.path, snap, actions),
+        (4, Some(snap)) => tree_part(ui, snap),
+        (5, Some(snap)) => sync_part(ui, &card.path, snap, actions),
+        (6, Some(snap)) => commit_part(ui, snap, actions),
+        (7, Some(snap)) => remote_lines(ui, &card.path, snap, actions),
+        (8, _) => {
+            favorite_chips(ui, chips, actions, anchors);
+            service_chips(ui, &card.chips, actions);
+        }
+        (9, _) => fetch_error_part(ui, card, actions),
+        (10, _) => last_result(ui, card, busy),
+        (11, _) => {
+            card_buttons(ui, card, buttons, actions);
+            terminal_button(ui, card, actions);
+        }
+        _ => {}
+    }
+}
+
+/// The folder name of the card; a click copies it, the tooltip is the path.
+fn name_part(ui: &mut Ui, card: &Card, actions: &mut Vec<BoardAction>) -> egui::Response {
+    let name = title(&card.path);
+    let text = RichText::new(&name).strong().size(15.0);
+    copyable(ui, text, name, actions).on_hover_text(card.path.display().to_string())
+}
+
+/// The folders above the card's, as many as fit a card; a click copies the
+/// whole path.
+fn path_part(ui: &mut Ui, card: &Card, actions: &mut Vec<BoardAction>) -> egui::Response {
+    let path_text = card.path.display().to_string();
+    let parents = parent_line(&card.path, |text| fits(ui, text, CARD_WIDTH));
+    copyable(ui, weak(parents), path_text.clone(), actions).on_hover_text(path_text)
+}
+
+fn terminal_button(ui: &mut Ui, card: &Card, actions: &mut Vec<BoardAction>) {
+    // No terminal in a folder that is gone.
+    let terminal = egui::Button::new(TERMINAL_LABEL).small();
+    if ui
+        .add_enabled(card.snapshot().is_some(), terminal)
+        .on_hover_text("Open a terminal in this repository")
+        .clicked()
+    {
+        actions.push(BoardAction::Terminal(card.path.clone()));
+    }
+}
+
+/// The chips of the card's favorites; every one of them goes to `anchors`.
+fn favorite_chips(
+    ui: &mut Ui,
+    chips: &[Chip],
+    actions: &mut Vec<BoardAction>,
+    anchors: &mut Vec<egui::Response>,
+) {
+    ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+    for chip in chips {
+        let rgb = color_rgb(&chip.favorite.color);
+        let button = swatch(ui, &chip.favorite.label(), rgb, chip.active, true).on_hover_text(
+            if chip.active {
+                "Show all repositories again"
+            } else {
+                "Show only this favorite's repositories"
+            },
+        );
+        if button.clicked() {
+            actions.push(BoardAction::ToggleFavorite(chip.index));
+        }
+        // A right click on a chip is a right click on the card.
+        anchors.push(button);
+    }
+}
+
+/// A failed background fetch of the card, if there is one.
+fn fetch_error_part(ui: &mut Ui, card: &Card, actions: &mut Vec<BoardAction>) {
+    let Some(error) = &card.fetch_error else {
+        return;
+    };
+    // One line however long git's message is; a click copies
+    // all of the output and takes the error off the card.
+    let red = RichText::new(error.card_text()).color(ui.visuals().error_fg_color);
+    let line = egui::Label::new(red).truncate().sense(egui::Sense::click());
+    let response = ui
+        .add(line)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Click to copy the whole error and remove it");
+    if response.clicked() {
+        let at = response
+            .interact_pointer_pos()
+            .unwrap_or_else(|| response.rect.center());
+        actions.push(BoardAction::CopyFetchError(card.path.clone(), at));
+    }
+}
+
+/// How the last command on the card ended, or that one is running.
+fn last_result(ui: &mut Ui, card: &Card, busy: bool) {
+    if busy {
+        ui.label(RichText::new("running").color(ui.visuals().warn_fg_color));
+        return;
+    }
+    match card.last_command {
+        Some(true) => {
+            ui.label(RichText::new("last command: ok").color(ok_color(ui)));
+        }
+        Some(false) => {
+            let red = ui.visuals().error_fg_color;
+            ui.label(RichText::new("last command: failed").color(red));
+        }
+        None => {}
+    }
+}
+
+pub(super) fn card_buttons(
+    ui: &mut Ui,
+    card: &Card,
+    buttons: &[crate::domain::config::ButtonDef],
+    actions: &mut Vec<BoardAction>,
+) {
+    let greyed = card.snapshot().is_none();
+    for (i, b) in buttons.iter().enumerate() {
+        if ui
+            .add_enabled(!greyed, egui::Button::new(&b.label))
+            .on_hover_text(display(&b.args))
+            .clicked()
+        {
+            actions.push(BoardAction::Button(i, card.path.clone()));
+        }
+    }
 }
 
 /// The color of a chip's light.
@@ -1653,97 +2125,153 @@ fn remote_lines(ui: &mut Ui, path: &Path, snap: &Snapshot, actions: &mut Vec<Boa
 /// The status of a card. Only names a user pastes somewhere copy themselves
 /// (branch, sha, tag); a click on anything else reaches the card.
 fn status_lines(ui: &mut Ui, card: &Card, actions: &mut Vec<BoardAction>) {
-    let snap = match &card.probe {
+    let Some(snap) = snapshot_or_why_not(ui, card) else {
+        return;
+    };
+    ui.horizontal(|ui| branch_part(ui, &card.path, snap, actions));
+    ui.horizontal(|ui| tag_line(ui, &card.path, snap, actions));
+    if snap.commit.is_some() {
+        ui.horizontal(|ui| commit_part(ui, snap, actions));
+    }
+    ui.horizontal(|ui| tree_part(ui, snap));
+    remote_lines(ui, &card.path, snap, actions);
+    ui.horizontal(|ui| sync_part(ui, &card.path, snap, actions));
+}
+
+/// The snapshot of the card's repository; without one, says why.
+fn snapshot_or_why_not<'a>(ui: &mut Ui, card: &'a Card) -> Option<&'a Snapshot> {
+    match &card.probe {
         None => {
             ui.label(weak("loading"));
-            return;
+            None
         }
         Some(Err(e)) => {
             ui.label(RichText::new(e.to_string()).color(ui.visuals().error_fg_color));
-            return;
+            None
         }
-        Some(Ok(snap)) => snap,
-    };
-    let warn = ui.visuals().warn_fg_color;
-    ui.horizontal(|ui| {
-        ui.label(weak("branch"));
-        let head = match &snap.status.head {
-            Head::Branch(b) => copyable(ui, RichText::new(b).monospace(), b.clone(), actions),
-            Head::Unborn(b) => {
-                let name = copyable(ui, RichText::new(b).monospace(), b.clone(), actions);
-                ui.label(RichText::new("(no commits)").monospace());
-                name
-            }
-            Head::Detached(sha) => {
-                ui.label(RichText::new("detached @").monospace());
-                copyable(ui, RichText::new(sha).monospace(), sha.clone(), actions)
-            }
-        };
-        // A right click on the branch switches this one repository.
-        let menu = SwitchMenu {
-            id: egui::Id::unique(("branch-menu", &card.path)),
-            choices: &|| branch_choices(&snap.dated, &snap.refs.remotes),
-            none: "no other branch",
-            new_branch: true,
-        };
-        if let Some(command) = menu.show(&head) {
-            actions.push(BoardAction::Run(card.path.clone(), command));
-        }
-        match snap.state {
-            RepoState::Rebasing => {
-                ui.label(RichText::new("rebasing").color(warn));
-            }
-            RepoState::Merging => {
-                ui.label(RichText::new("merging").color(warn));
-            }
-            RepoState::Normal => {}
-        }
-    });
-    ui.horizontal(|ui| tag_line(ui, &card.path, snap, actions));
-    if let Some(commit) = &snap.commit {
-        ui.horizontal(|ui| {
-            ui.label(weak("commit"));
-            let text = format!("{} {}", commit.short, commit.subject);
-            // A click copies the whole hash, not the short one shown. The
-            // tooltip is the subject; the one a cut-off label brings along
-            // would say it a second time.
-            let line = egui::Label::new(text)
-                .truncate()
-                .show_tooltip_when_elided(false)
-                .sense(egui::Sense::click());
-            let response = ui
-                .add(line)
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(&commit.subject);
-            if response.clicked() {
-                let at = response
-                    .interact_pointer_pos()
-                    .unwrap_or_else(|| response.rect.center());
-                actions.push(BoardAction::Copy(commit.hash.clone(), at));
-            }
-        });
+        Some(Ok(snap)) => Some(snap),
     }
-    let c = snap.status.counts;
-    ui.horizontal(|ui| {
-        ui.label(weak("status"));
-        if c.is_clean() {
-            ui.label(RichText::new("clean").color(ok_color(ui)));
-        } else {
-            let counts = format!(
-                "+{} ~{} ?{} !{}",
-                c.staged, c.modified, c.untracked, c.conflicts
-            );
-            ui.label(RichText::new(counts).monospace())
-                .on_hover_text("+staged ~modified ?untracked !conflicts");
+}
+
+/// The branch, and a rebase or merge in progress.
+fn branch_part(ui: &mut Ui, path: &Path, snap: &Snapshot, actions: &mut Vec<BoardAction>) {
+    let warn = ui.visuals().warn_fg_color;
+    ui.label(weak("branch"));
+    let head = match &snap.status.head {
+        Head::Branch(b) => copyable(ui, RichText::new(b).monospace(), b.clone(), actions),
+        Head::Unborn(b) => {
+            let name = copyable(ui, RichText::new(b).monospace(), b.clone(), actions);
+            ui.label(RichText::new("(no commits)").monospace());
+            name
         }
-    });
-    remote_lines(ui, &card.path, snap, actions);
-    ui.horizontal(|ui| match snap.status.upstream {
+        Head::Detached(sha) => {
+            ui.label(RichText::new("detached @").monospace());
+            copyable(ui, RichText::new(sha).monospace(), sha.clone(), actions)
+        }
+    };
+    // A right click on the branch switches this one repository.
+    let menu = SwitchMenu {
+        id: egui::Id::unique(("branch-menu", path)),
+        choices: &|| branch_choices(&snap.dated, &snap.refs.remotes),
+        none: "no other branch",
+        new_branch: true,
+    };
+    if let Some(command) = menu.show(&head) {
+        actions.push(BoardAction::Run(path.to_path_buf(), command));
+    }
+    match snap.state {
+        RepoState::Rebasing => {
+            ui.label(RichText::new("rebasing").color(warn));
+        }
+        RepoState::Merging => {
+            ui.label(RichText::new("merging").color(warn));
+        }
+        RepoState::Reverting => {
+            ui.label(RichText::new("reverting").color(warn));
+        }
+        RepoState::CherryPicking => {
+            ui.label(RichText::new("cherry-picking").color(warn));
+        }
+        RepoState::Applying => {
+            ui.label(RichText::new("applying").color(warn));
+        }
+        RepoState::Normal => {}
+    }
+}
+
+/// The checked-out commit, if there is one.
+fn commit_part(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<BoardAction>) {
+    let Some(commit) = &snap.commit else {
+        return;
+    };
+    ui.label(weak("commit"));
+    let text = format!("{} {}", commit.short, commit.subject);
+    // A click copies the whole hash, not the short one shown. The
+    // tooltip is the subject; the one a cut-off label brings along
+    // would say it a second time.
+    let line = egui::Label::new(text)
+        .truncate()
+        .show_tooltip_when_elided(false)
+        .sense(egui::Sense::click());
+    let response = ui
+        .add(line)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(&commit.subject);
+    if response.clicked() {
+        let at = response
+            .interact_pointer_pos()
+            .unwrap_or_else(|| response.rect.center());
+        actions.push(BoardAction::Copy(commit.hash.clone(), at));
+    }
+}
+
+/// The working tree: clean, or its counts.
+fn tree_part(ui: &mut Ui, snap: &Snapshot) {
+    let c = snap.status.counts;
+    ui.label(weak("status"));
+    if c.is_clean() {
+        ui.label(RichText::new("clean").color(ok_color(ui)));
+    } else {
+        let counts = format!(
+            "+{} ~{} ?{} !{}",
+            c.staged, c.modified, c.untracked, c.conflicts
+        );
+        ui.label(RichText::new(counts).monospace())
+            .on_hover_text("+staged ~modified ?untracked !conflicts");
+    }
+}
+
+/// The unpushed and unpulled commits, or what the upstream lacks. A click
+/// on `no upstream` publishes the branch and one on `upstream gone` takes
+/// the repository back to main, where that can be done.
+fn sync_part(ui: &mut Ui, path: &Path, snap: &Snapshot, actions: &mut Vec<BoardAction>) {
+    match snap.status.upstream {
+        Upstream::None if can_publish(snap) => {
+            let text = egui::Label::new(weak("no upstream")).sense(egui::Sense::click());
+            let response = ui
+                .add(text)
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Publish: push the branch and set its upstream");
+            if response.clicked() {
+                actions.push(BoardAction::Publish(path.to_path_buf()));
+            }
+        }
         Upstream::None => {
             ui.label(weak("no upstream"));
         }
         Upstream::Gone => {
-            ui.label(RichText::new("upstream gone").color(warn));
+            let text = RichText::new("upstream gone").color(ui.visuals().warn_fg_color);
+            if can_go_back(snap) {
+                let response = ui
+                    .add(egui::Label::new(text).sense(egui::Sense::click()))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(back_hint(snap));
+                if response.clicked() {
+                    actions.push(BoardAction::BackToMain(path.to_path_buf()));
+                }
+            } else {
+                ui.label(text);
+            }
         }
         Upstream::Tracking { ahead, behind } => {
             ui.label(weak("unpushed"));
@@ -1751,7 +2279,7 @@ fn status_lines(ui: &mut Ui, card: &Card, actions: &mut Vec<BoardAction>) {
             ui.label(weak("unpulled"));
             ui.label(RichText::new(behind.to_string()).strong());
         }
-    });
+    }
 }
 
 /// A run or one of its sections the user wants in an editor.
@@ -1818,6 +2346,38 @@ fn section_output(ui: &mut Ui, state: &SectionState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn columns_follow_each_other_and_a_wrapped_row_goes_on_under_the_branch() {
+        // Name, path, branch, tag, status, sync, then the ones that wrap.
+        let widths = [50.0, 0.0, 80.0, 40.0, 30.0, 60.0, 200.0, 100.0];
+        let offset = |wrap, index| column_offset(&widths, 8.0, wrap, index);
+        assert_eq!(offset(false, 0), 0.0);
+        // The empty path column takes no room.
+        assert_eq!(offset(false, BRANCH_COLUMN), 58.0);
+        assert_eq!(offset(false, 3), 146.0);
+        assert_eq!(offset(false, WRAP_COLUMN), 300.0);
+        assert_eq!(offset(false, 7), 508.0);
+        // Wrapped: the leading columns stay, the commit starts under the branch.
+        assert_eq!(offset(true, 3), 146.0);
+        assert_eq!(offset(true, WRAP_COLUMN), offset(true, BRANCH_COLUMN));
+        assert_eq!(offset(true, 7), 266.0);
+
+        // All columns and the gaps between them are 608 wide.
+        assert!(!Columns::new(&widths, 8.0, 608.0).wrap);
+        assert!(Columns::new(&widths, 8.0, 607.0).wrap);
+        assert!(!Columns::new(&[], 8.0, 100.0).wrap, "nothing measured yet");
+    }
+
+    #[test]
+    fn measured_columns_replace_the_drawn_ones_when_they_grew_or_clearly_shrank() {
+        assert!(widths_changed(&[], &[10.0, 20.0]), "the first frame");
+        assert!(!widths_changed(&[10.0, 20.0], &[10.0, 20.0]));
+        assert!(widths_changed(&[10.0, 20.0], &[10.0, 21.0]));
+        // One point less is rounding, two are a shorter value.
+        assert!(!widths_changed(&[10.0, 20.0], &[10.0, 19.0]));
+        assert!(widths_changed(&[10.0, 20.0], &[10.0, 18.0]));
+    }
 
     #[test]
     fn as_many_items_as_fit_show_and_the_first_always() {

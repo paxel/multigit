@@ -188,7 +188,7 @@ impl FileAct {
 
 /// `git` with paths taken as they are: a `*` or `[` in a file name is no
 /// pattern.
-fn literal(command: &[&str], paths: &[&str]) -> Vec<String> {
+pub(super) fn literal(command: &[&str], paths: &[&str]) -> Vec<String> {
     let mut args = vec!["--literal-pathspecs".to_owned()];
     args.extend(command.iter().map(|a| (*a).to_owned()));
     args.push("--".to_owned());

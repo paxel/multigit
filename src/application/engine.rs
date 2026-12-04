@@ -9,11 +9,13 @@
 //! - After a command, the repository is probed again right away.
 
 use crate::application::semaphore::Semaphore;
+use crate::domain::back::BackToMain;
 use crate::domain::command::Job;
 use crate::domain::details::{Details, DiffTarget, LOG_PAGE, LogEntry};
 use crate::domain::graph::GraphData;
 use crate::domain::output::{ProcessOutput, SectionState};
 use crate::domain::repo::{FetchError, ProbeError, Snapshot};
+use crate::domain::rewrite::MeldFacts;
 use crate::domain::services::{ChipQuery, ServiceChip};
 use std::collections::HashMap;
 use std::io;
@@ -65,6 +67,32 @@ pub trait Backend: Send + Sync + 'static {
     fn chips(&self, query: &ChipQuery) -> Vec<ServiceChip> {
         let _ = query;
         Vec::new()
+    }
+    /// Whether the commit `hash` is on the upstream branch of the
+    /// checked-out one. Read-only; same rule as the lists.
+    fn on_upstream(&self, dir: &Path, hash: &str) -> bool {
+        let _ = (dir, hash);
+        false
+    }
+    /// Meld the commit `hash` into its parent, with the message in
+    /// `file`; the commits after it are put back on top.
+    fn meld(&self, dir: &Path, hash: &str, file: &str) -> io::Result<ProcessOutput> {
+        let _ = (dir, hash, file);
+        Err(io::Error::other("melding commits is not supported here"))
+    }
+    /// Take the repository at `dir` back to its main branch: switch to
+    /// it, pull, and delete the branch that was left when it is merged.
+    fn back_to_main(&self, dir: &Path, back: &BackToMain) -> io::Result<ProcessOutput> {
+        let _ = (dir, back);
+        Err(io::Error::other("going back to main is not supported here"))
+    }
+    /// What is asked before the commit `hash` is melded into `parent`:
+    /// both messages, and whether the parent is on the upstream branch.
+    /// `None` when a commit cannot be read. Read-only; same rule as the
+    /// lists.
+    fn meld_facts(&self, dir: &Path, hash: &str, parent: &str) -> Option<MeldFacts> {
+        let _ = (dir, hash, parent);
+        None
     }
 }
 
@@ -137,6 +165,19 @@ pub enum Event {
         repo: PathBuf,
         target: DiffTarget,
         result: Result<String, String>,
+    },
+    /// Whether the commit `hash` is on the upstream branch was read.
+    OnUpstream {
+        repo: PathBuf,
+        hash: String,
+        on: bool,
+    },
+    /// What is asked before the commit `hash` is melded into its parent
+    /// was read.
+    MeldRead {
+        repo: PathBuf,
+        hash: String,
+        facts: Option<MeldFacts>,
     },
 }
 
@@ -329,6 +370,8 @@ impl Engine {
                     Job::Shell(line) => shared.backend.run_shell(&repo, line),
                     Job::Steps(steps) => run_steps(shared.backend.as_ref(), &repo, steps),
                     Job::Apply { source, hash } => shared.backend.apply_commit(&repo, source, hash),
+                    Job::Meld { hash, file } => shared.backend.meld(&repo, hash, file),
+                    Job::BackToMain(back) => shared.backend.back_to_main(&repo, back),
                 };
                 let state = match result {
                     Ok(out) => SectionState::Done(out),
@@ -432,6 +475,26 @@ impl Engine {
                 target,
                 result,
             });
+        });
+    }
+
+    /// Ask whether the commit `hash` is on the upstream branch (sends
+    /// [`Event::OnUpstream`]).
+    pub fn load_on_upstream(&self, repo: PathBuf, hash: String) {
+        let shared = self.shared.clone();
+        thread::spawn(move || {
+            let on = shared.backend.on_upstream(&repo, &hash);
+            shared.send(Event::OnUpstream { repo, hash, on });
+        });
+    }
+
+    /// Ask what is needed before the commit `hash` is melded into `parent`
+    /// (sends [`Event::MeldRead`]).
+    pub fn load_meld(&self, repo: PathBuf, hash: String, parent: String) {
+        let shared = self.shared.clone();
+        thread::spawn(move || {
+            let facts = shared.backend.meld_facts(&repo, &hash, &parent);
+            shared.send(Event::MeldRead { repo, hash, facts });
         });
     }
 
@@ -545,6 +608,9 @@ mod tests {
                 date: String::new(),
                 tags: Vec::new(),
                 subject: String::new(),
+                merge: false,
+                root: false,
+                parent: None,
             };
             // A history of 150 commits.
             Ok((skip..150.min(skip + LOG_PAGE)).map(entry).collect())

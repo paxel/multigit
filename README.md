@@ -31,13 +31,31 @@ Each card shows:
   or `no tag`
 - the checked-out commit: short hash and subject
 - the working tree: `clean`, or `+staged ~modified ?untracked !conflicts`
-- `rebasing` or `merging` while one is in progress
+- `rebasing`, `merging`, `reverting`, `cherry-picking` or `applying` (for
+  `git am`) while one is in progress
 - the remote the branch tracks, as a short URL with the protocol first
   (`ssh github.com/paxel/multigit`; a click copies the URL as git has it),
   and `push:` with the name of the remote the branch pushes to when that is
   another one; a right click lists the remotes, and picking one makes the
   branch track the branch of the same name there
-- unpushed and unpulled commits, `no upstream`, or `upstream gone`
+- unpushed and unpulled commits, `no upstream`, or `upstream gone`; a click
+  on `no upstream` publishes the branch: it is pushed and its upstream set
+  (`push -u <remote> HEAD`), on `origin`, else on the only remote, and with
+  several remotes and no `origin` a menu of the remotes asks. The output
+  goes to the output panel. The text takes no click when no branch is
+  checked out, the branch has no commit, the repository has no remote or an
+  operation is stopped. A click on `upstream gone` (the pull request was
+  merged and the remote branch deleted) takes the repository back to main:
+  it switches to the main branch, pulls fast-forward only and deletes the
+  branch that was left when git sees it as merged (`branch -d`); a branch
+  git does not see as merged, a squashed one for example, stays, and the
+  output panel names it. The main branch is the default branch of the
+  remote (what `origin/HEAD` names); a clone that does not know it asks the
+  remote once (`remote set-head <remote> --auto`). When local changes stop
+  the switch, multigit offers to stash them and switch, as a checkout in
+  the Graph tab does. A pull that cannot fast-forward stops there with what
+  git says. The text takes no click on the main branch itself or while an
+  operation is stopped
 - the result of the last command run on it
 - a failed background fetch as one red line (`Error: auth failed`, for
   example); a click on it copies everything git printed and takes the line
@@ -51,8 +69,21 @@ order, and a card moves as soon as its status changes. The status of every card 
 unpulled count stays current. A repository with a running command is skipped by
 both until the command is done, and is refreshed right after it.
 
+The **Rows** button next to **Sort** shows the board as compact rows instead
+of cards, and **Cards** switches back. A row is one repository, as wide as the
+window, with everything its card shows side by side: name, path, branch, tag,
+working tree, unpushed and unpulled commits, commit, remote, chips, fetch
+error, last result and the buttons. Each of these is a column as wide as its
+widest value among the shown rows, so they line up from row to row. When the
+window is too narrow for a row, the columns from the commit on move to a
+second line that starts under the branch; what is still too wide scrolls
+sideways. A row does everything its card does: click to mark, double click to
+open, right-click menus, texts that copy, buttons and chips. The choice is
+saved, and the window opens the way it was left.
+
 The filter field at the right end of the toolbar shows only the cards whose
-folder name contains the typed text (case ignored), and how many those are. A
+folder name contains the typed text (case ignored), and how many those are.
+While it holds text, an `x` at its right end empties it with a click. A
 card the filter hides keeps its mark, but nothing touches it: commands, the
 toolbar's mark buttons and the right-click menu act on the shown cards only.
 
@@ -118,6 +149,84 @@ ticket key of the branch, or of the last commit when the branch has none
 the last commit wrote its key: `[ABC-9] Fix` gives `[ABC-12] `, `ABC-9: Fix`
 gives `ABC-12: `.
 
+**Amend…** in the right-click menu of the newest commit in the Commits tab
+opens the commit box, headed **Amend the last commit**, with that commit's
+whole message. Committing replaces the commit with one that also holds what is
+staged; with nothing staged only the message changes. When the commit is
+already on the upstream branch, the box says that amending it needs a force
+push, and still commits. It is offered while a branch is checked out and no
+rebase or merge is in progress.
+
+**Reset to here** in the right-click menu of a commit (Commits, Graph and
+Reflog) moves the checked-out branch to that commit, one of three ways:
+**Soft** keeps the changes since, staged; **Mixed** keeps them, unstaged;
+**Hard** throws them away, and asks first, naming how many files have
+uncommitted changes that go with them. A reset to a step of the Reflog takes
+the branch back to where it was before a rewrite. It is offered while a
+branch is checked out and no rebase or merge is in progress; git's output is
+in the output panel.
+
+**Revert** in the right-click menu of a commit in the Commits tab adds a
+commit that undoes it, at once and with git's own message (`Revert "…"`).
+When the revert stops on a conflict it stays stopped, to be continued or
+aborted as below. A merge commit does not offer it. It is offered while a
+branch is checked out and no rebase or merge is in progress; git's output is
+in the output panel.
+
+**Reword…** and **Drop…** in the right-click menu of a commit in the Commits
+tab rewrite the branch. Reword opens the commit box, headed **Reword** and
+the commit's short hash, with the commit's whole message; committing gives
+the commit the new message and nothing else, what is staged stays out of it.
+Drop removes the commit from the branch, and asks first. Both rebase the
+commits that follow: later merges are made again, uncommitted changes are
+put aside and brought back (a staged change to a file git knows comes back
+unstaged), and a conflict leaves the rebase stopped, to be continued or
+aborted as below. When the commit is already on the upstream branch, the box
+or the question says that this needs a force push. A merge commit offers
+neither, and the first commit of the repository is reworded but not dropped.
+They are offered while a branch is checked out and no rebase or merge is in
+progress; git's output is in the output panel.
+
+**Fixup into parent…** in the same menu puts the changes of the commit into
+the commit below it, so the two become one. Before it runs, a question asks
+which message the melded commit keeps, with both subjects shown: **Keep**
+and the parent's subject, **Keep** and the subject of this commit, or
+**Both, edit…**, which opens the commit box, headed **Meld** and the two
+short hashes, with the parent's message, a blank line and this commit's;
+committing melds with what the box holds. The parent's message is first.
+The melded commit keeps the parent's author and date. The
+commits that follow are rebased as after a drop, uncommitted changes put
+aside and brought back. When the parent is already on the upstream branch,
+the question and the box say that this needs a force push. It is not
+offered on a merge commit, on a commit whose parent is a merge, on the
+first commit of the repository, or while the parent is not read into the
+list yet; otherwise when Reword and Drop are.
+
+**Amend with staged** in the same menu puts what is staged into the commit:
+stage a fix in the Files tab, then pick the commit it belongs to. The
+commit keeps its message, and no box opens. It runs at once; only when the
+commit is already on the upstream branch a question comes first and says
+that this needs a force push. The commits that follow are rebased as after
+a reword: changes that are not staged are put aside and brought back as
+they were, also in a file that has staged changes too, and a conflict
+leaves the rebase stopped, to be continued or aborted as below. On the
+newest commit it is a plain amend. It is left out while nothing is staged
+and on a merge commit; the first commit of the repository has it;
+otherwise it is offered when Reword is.
+
+While the repository is in a rebase, merge, revert, cherry-pick or `git am`
+that stopped on a conflict, whoever started it, the heading of the view says
+so (`rebase stopped`) and offers **Continue**, **Skip** (not for a merge)
+and **Abort**. The Files tab shows the files in conflict in red; solve one
+in the editor through **Edit** and stage it with its box, or let its
+right-click menu solve the whole file one way and stage it: **Take the
+branch's version** or **Take the commit's version** (in a merge **Take my
+version** or **Take the merged-in version**). The entries name what is kept,
+because git's own "ours" and "theirs" swap in a rebase; where the kept side
+deleted the file, the file goes. **Continue** keeps the commit messages as
+they are and, while conflicts are left, fails with git's words in the output
+panel. **Abort** asks first: the branch goes back to where it was.
+
 **Apply to repositories…** in the right-click menu of a commit (Commits,
 Graph and Reflog) takes that commit to other repositories: the view closes,
 a bar over the board names the commit, you mark and filter the cards it
@@ -126,6 +235,28 @@ out, with its message and author (`git am --3way`). Where it does not
 apply, the `am` is aborted and the repository stays as it was; a merge
 commit is not applied, and a repository in the middle of an `am` or a
 rebase is left alone. The output panel shows each result.
+
+The line on top of the view has **Fetch**, **Pull** and **Push**; their
+output goes to the output panel. **Fetch** runs `git fetch --all --prune`.
+**Pull** only fast-forwards (`pull --ff-only`). When the branch and its
+upstream have both moved it asks instead: **Rebase onto upstream**
+(`pull --rebase=merges --autostash`, local merge commits are kept),
+**Merge upstream** (`pull --no-rebase --no-edit --autostash`) or
+**Cancel**; a rebase or merge that stops on a conflict is continued or
+aborted as described above. **Push** pushes. On a branch that has parted
+from its upstream (after a rewrite) it reads **Force push**, asks first and
+runs `push --force-with-lease --force-if-includes`: commits on the remote
+that the local branch never had are not overwritten, also when the
+background fetch has already fetched them. On a branch without upstream it
+publishes the branch (`push -u <remote> HEAD`) on `origin`, else on the
+only remote; with several remotes and no `origin` it asks which. Push is
+off when the branch is only behind, its upstream is gone, no branch is
+checked out or the repository has no remote; while an operation is stopped
+only Fetch is offered.
+
+The line on top of the view has the repository's card buttons too: a click
+runs one in this repository, as on its card. The output goes to the output
+panel, and the view reads the repository again when the command is done.
 
 A diff of more than 5000 lines is cut. The view reads the repository
 again when its card notices a change and on **Refresh**; **Close** or Esc
@@ -198,14 +329,27 @@ emoji. A repository can be in several.
 - **Marking**: a click on a card marks it, a second click unmarks it; marked
   cards get a coloured border. The **Mark** buttons of the toolbar mark
   all, dirty (changes or an operation in progress), behind (unpulled
-  commits) or ahead (unpushed commits) of the shown cards and unmark the
-  other shown ones; a right click marks the other cards instead, so a right
-  click on **all** leaves nothing marked. They do not stay pressed. The
-  toolbar repeats the card buttons for all marked repositories.
-- **Filtering**: the **Filter** buttons all, dirty, behind and ahead work
-  like the station buttons of a radio: the clicked one stays pressed, and
-  the board shows only the cards that fit it, as their status changes.
-  Each button says how many cards it would show. Dirty, behind and ahead
+  commits), ahead (unpushed commits), new (a branch without upstream;
+  repositories on no branch or without a remote are left out) or gone (a
+  branch whose upstream is gone, but not the main branch) of the shown
+  cards and unmark the other shown ones; a right click marks the other
+  cards instead, so a right click on **all** leaves nothing marked. They do
+  not stay pressed. The toolbar repeats the card buttons for all marked
+  repositories.
+- **Publish** and **Back to main** stand after those buttons, for the dance
+  after pull requests in many repositories at once. **Publish** does in
+  every marked repository with a new branch what a click on its
+  `no upstream` does, **Back to main** in every marked repository whose
+  upstream is gone what a click on its `upstream gone` does. Each skips the
+  marked repositories it does not fit, and nothing asks: Publish skips a
+  repository with several remotes and no `origin`, Back to main leaves a
+  repository alone whose local changes stop the switch. The output panel
+  names every skipped repository and why. When no marked repository fits,
+  nothing runs.
+- **Filtering**: the **Filter** buttons all, dirty, behind, ahead, new and
+  gone work like the station buttons of a radio: the clicked one stays
+  pressed, and the board shows only the cards that fit it, as their status
+  changes. Each button says how many cards it would show. All but **all**
   mark the cards they show and unmark the ones they hide; a card that comes
   later is marked, one that leaves loses its mark. **all** leaves the marks
   as they are. The filter works together with the favorite and the filter
@@ -332,9 +476,12 @@ Plain keys act on the board; `?` shows them all:
 | space             | Mark or unmark the row                                 |
 | Enter             | Open the repository view (a double click too)          |
 | a, d, b, p        | Mark all, dirty, behind, ahead rows (p for push)       |
-| Alt+a, d, b, p    | Mark the other rows (Alt+a: none)                      |
+| n, u              | Mark new (no upstream), gone (upstream gone) rows      |
+| Alt+a, d, b, p    | Mark the other rows (Alt+a: none); Alt+n, Alt+u too    |
 | A, D, B, P        | Filter: all, dirty, behind, ahead rows                 |
+| N, U              | Filter: new, gone rows                                 |
 | /                 | Type into the filter field; Enter or Esc leaves it     |
+| Ctrl+U, click x   | Clear the filter text (Ctrl+U: in the filter field)    |
 | s                 | Sort                                                   |
 | :                 | Go to the command line; Esc goes back to the board     |
 | x, right click    | The row's menu                                         |
@@ -342,21 +489,36 @@ Plain keys act on the board; `?` shows them all:
 | +                 | Add a repository, or the ones below a folder           |
 | S                 | Settings and About                                     |
 | 1 … 9             | Run that card button on the row                        |
-| m                 | Run a card button on all marked rows                   |
+| m                 | Card buttons, Publish, Back to main on the marked rows |
 | t                 | A shell in the row's folder; `exit` returns            |
 | o                 | Hide or show the output panel                          |
 | Tab               | Go to the output panel and back                        |
 | ?                 | Show or hide the keys                                  |
 | q, Ctrl+C         | Quit                                                   |
 
+While the command line, the filter field or the output panel has the keys,
+it stays bright and everything else is dimmed; with the keys on the table
+nothing is dimmed.
+
 The mark keys work like the toolbar's buttons: the pressed one shows
 reversed, struck through when a second press marked the other rows. A click
-on a row selects and marks it.
+on a row selects and marks it. A click on a row's `no upstream`, or on the
+one under the table, publishes the branch of that repository instead, as
+on the card in the window, whatever is marked; the key for it is **Publish**
+in the row's menu. A click on a row's `upstream gone`, or on the one under
+the table, takes that repository back to main in the same way; the key for
+it is **Back to main** in the row's menu.
+
+The list behind `m` has the card buttons for all marked rows and, after
+them, **Publish** and **Back to main** as in the window's toolbar: each
+runs in the marked rows it fits, asks nothing, and the output panel names
+the rows it skipped.
 
 The row's menu (`x` or a right click) has what a right click on a card has
 in the window: **Switch to**, **Create new branch**, **Switch to tag** and
 **Track remote** for that one repository, with the same lists (typing
-filters them), adding to and removing from favorites and **New favorite**,
+filters them), **Publish** on a branch without upstream that can be
+published, **Back to main** on a branch whose upstream is gone, adding to and removing from favorites and **New favorite**,
 **Hide** and **Remove from board**, and the card's texts to copy: name, path, branch, tags,
 commit hash, remote URL and the fetch error, which then leaves the row.
 Copying asks the terminal to put the text on its clipboard (the OSC 52
@@ -369,7 +531,13 @@ picked in it on the right. `1` to `5` pick the tabs Files, Commits,
 Graph, Stash and Reflog, `[` and `]` are Back and Forward, `j`/`k` and Enter (or a click) move
 and pick, `J`/`K` and PgDn/PgUp scroll the right side, `r` reads the
 repository again, `y` copies all of the right side, and Esc or `q` closes
-it. In the Commits tab the history reads on at its end; for a picked commit
+it. `f` fetches, `u` pulls and `U` pushes, as **Fetch**, **Pull** and
+**Push** do in the window: the questions are menus, and `U push` reads
+`U force push` on a branch that has parted from its upstream. `m` (or a
+click on `m buttons` in the line on top) lists the card
+buttons: a digit runs the button of that number in this repository, Enter
+the picked one, and the view reads the repository again when it is done.
+In the Commits tab the history reads on at its end; for a picked commit
 `c` lists its hash, author, mail, date, message and names to copy, `p` its
 parents to go to, and Tab gives the keys to the right side, where Enter
 unfolds what the commit did to a file (Tab or Esc gives them back). The
@@ -377,7 +545,25 @@ Graph tab draws the lanes with line characters; Enter on a folded run
 unfolds it, and on the line of hidden old remote branches shows them; `o`
 or a right click on a commit offers its checkouts. `a` on a commit starts
 applying it to other repositories; on the board Ctrl+S applies it to the
-marked ones and Esc cancels.
+marked ones and Esc cancels. `A` on the newest commit of the Commits tab
+amends it: the commit box opens with its message, as in the window.
+`R` on a commit of the Commits, Graph or Reflog tab resets the branch to it:
+a menu offers Soft, Mixed and Hard, as in the window, and Hard asks first.
+`V` on a commit of the Commits tab reverts it, as in the window; not on a
+merge commit.
+`W` on a commit of the Commits tab rewords it in the commit box and `D`
+drops it after asking, as in the window; not on a merge commit, and `D` not
+on the first commit of the repository.
+`F` on a commit of the Commits tab melds it into its parent: a menu asks
+which message is kept, as in the window, the parent's first, so Enter twice
+is a plain fixup; not on a merge commit or on top of one, and not on the
+first commit of the repository.
+`M` on a commit of the Commits tab amends it with what is staged, as in the
+window; not on a merge commit, and with nothing staged it only says so.
+While a rebase, merge, revert, cherry-pick or `git am` is stopped, the line
+on top says so and `C` continues it, `S` skips the commit (not in a merge)
+and `X` aborts it after asking; `d` and the right click on a file in
+conflict offer the two **Take …** entries of the window too.
 `` ` `` switches the file lists between tree and flat. In the Files tab
 Space stages or unstages the file or folder, `d` offers the two discards,
 and a right click opens the same menu as in the window; `c` opens the
@@ -386,6 +572,60 @@ Stash tab Space applies the picked stash, `P` pops it and `d` drops it.
 `e` edits the picked file in the terminal: in the editor of the Settings,
 else `$VISUAL` or `$EDITOR`, else `vi`; multigit comes back when it ends. To copy a part, mark it with the terminal's own selection (Shift and drag
 where the terminal leaves the mouse to multigit).
+
+The view takes the mouse like the board: whatever names a key takes a click
+that does what the key does. The tab names pick their tab and `[ back` and
+`] forward` step; on the line above them are `r refresh`, `f fetch`,
+`u pull` and `U push`, `m buttons`, the switch between
+tree and flat (`` ` flat `` or `` ` tree ``, what a click gives), `c commit`
+in the Files tab, `C continue`, `S skip` and `X abort` while an operation is
+stopped, `Esc close`, Tab and `y copy` (with the keys in the
+right side Tab and Esc give them back, and say so). In the right side of a
+picked commit a click on a file unfolds what the commit did to it and gives
+that side the keys (a folder folds), a click on a parent goes to that
+commit (one on `(p goes there)` lists the parents), and a click on the hash, the author, the mail address, the date or a
+branch or tag name copies it. A right click on a row of Commits or Reflog
+offers **Apply to repositories…**, **Copy…** and **Go to parent…**, as `a`,
+`c` and `p` do, and on the newest commit of Commits **Amend…**, as `A`
+does, and on a commit of Commits that is no merge **Revert**, **Reword…**,
+**Drop…** and **Fixup into parent…**, as `V`, `W`, `D` and `F` do, and
+while something is staged **Amend with staged**, as `M` does;
+the menu of a Graph row has **Apply to repositories…** too, and all
+three have **Reset to here…**, as `R` does.
+The wheel scrolls the list or the right side, whichever lies under the
+pointer, and at the end of the Commits list the history reads on. A click in
+the list gives the keys back to it.
+
+A box over the screen takes the mouse: the question before a command runs,
+a prompt, the commit box, the form for a favorite and the help. The keys a
+box names (**Enter runs**, **Esc cancels**, …) can be clicked, as can the
+form's ◀ and ▶; a click beside the box does nothing and reaches nothing
+under it. The wheel scrolls the help and a click on it closes it. While the
+filter field or the command line has the keys, only what it shows itself
+takes a click: its Enter and Esc, the filter's `x`, and a row of the
+completion or history list, which accepts that row.
+
+On the board, whatever names a key takes a click that does what the key
+does: in the toolbar the sort, the filter field (`/ filter` while it is
+empty), `? keys` and `q quit`, the mark keys `a d b p n u` (a right click
+marks the other rows, as Alt with the key) and the filter buttons `[A] [D]
+[B] [P] [N] [U]`; under the table the card buttons `1` … `9`; **Ctrl+S applies** and
+**Esc cancels** while a commit waits for the marked rows; and in the output
+panel's title Tab, `o`, `e` and `C`. A click on a column heading sorts by
+that column: **repository** by name, **branch**, **tag**, **tree** dirty
+first and **sync** behind first. Under the table a click on a favorite's
+chip shows only its rows, a click on the remote copies its URL and a right
+click lists the remotes to track, and a click on a PR or CI chip copies its
+link. While the output panel has the keys, a click on the board gives them
+back to the board first, as Tab does.
+
+Settings and About (`S`) take the mouse too. A click on a row puts the
+cursor there. On the row with the cursor a click on ◀ or ▶ changes the value,
+and a click on a checkbox, on **Add button**, a preset, an unhide, a link or
+**Back** does what Enter does there. The keys named in the bottom line can be
+clicked: `j`, `k`, `←`, `→`, Enter and Esc, and for a card button its label,
+git arguments, move and remove. The wheel moves the cursor. While a prompt
+is open over the page, only its Enter and Esc take a click.
 
 `+` asks for the folder instead of a folder dialog: `~` is the home folder,
 a relative path starts where multigit was started, and Tab completes a
@@ -457,7 +697,11 @@ under the pointer and swing when marked, and a burst of stars on a copy.
 Bunnies and cats sit on the cards: they hop about, sleep while nothing
 happens, look up at a new remote commit, dance for a local one, let their
 ears hang over a failed fetch and jump with a heart when clicked. A command
-that ends well throws hearts and stars out of its card. It
+that ends well throws hearts and stars out of its card. Compact rows do not
+bob or swing. There a bunny or cat sits inside its row, in the room a column
+leaves after a short value; a row without such room has it on the commit or
+the remote, never on name, branch, working tree or the unpushed and unpulled
+commits, also not on those of the row above. It
 moves while the window has focus. Without focus the picture stands still and
 the app draws no more often than in the other themes, except for five seconds
 after something changed on a card.

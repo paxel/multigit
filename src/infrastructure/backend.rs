@@ -1,10 +1,12 @@
 //! The engine's [`Backend`] port implemented over the system git.
 
 use crate::application::engine::Backend;
+use crate::domain::back::BackToMain;
 use crate::domain::details::{Details, DiffTarget, LOG_PAGE, LogEntry};
 use crate::domain::graph::GraphData;
 use crate::domain::output::ProcessOutput;
 use crate::domain::repo::{ProbeError, Snapshot};
+use crate::domain::rewrite::{MeldFacts, on_upstream_args};
 use crate::domain::services::{ChipQuery, ServiceChip};
 use crate::infrastructure::details;
 use crate::infrastructure::git::GitRunner;
@@ -151,6 +153,25 @@ impl Backend for GitBackend {
     fn chips(&self, query: &ChipQuery) -> Vec<ServiceChip> {
         self.chips.read(query)
     }
+
+    fn meld(&self, dir: &Path, hash: &str, file: &str) -> io::Result<ProcessOutput> {
+        crate::infrastructure::meld::meld(&self.runner, dir, hash, file)
+    }
+
+    fn back_to_main(&self, dir: &Path, back: &BackToMain) -> io::Result<ProcessOutput> {
+        crate::infrastructure::back::back_to_main(&self.runner, dir, back)
+    }
+
+    fn meld_facts(&self, dir: &Path, hash: &str, parent: &str) -> Option<MeldFacts> {
+        crate::infrastructure::meld::meld_facts(&self.runner, dir, hash, parent)
+    }
+
+    /// A branch without an upstream makes git fail: the commit is on none.
+    fn on_upstream(&self, dir: &Path, hash: &str) -> bool {
+        self.runner
+            .query(dir, &on_upstream_args(hash))
+            .is_ok_and(|out| out.success())
+    }
 }
 
 #[cfg(test)]
@@ -263,5 +284,21 @@ mod tests {
         let options = backend.options(repo.path(), "pull");
         assert!(options.iter().any(|o| o == "--rebase"), "{options:?}");
         assert!(backend.options(repo.path(), "not-a-command").is_empty());
+    }
+
+    #[test]
+    fn a_commit_is_on_the_upstream_branch_once_it_was_pushed() {
+        let remote = TestRepo::bare();
+        let repo = TestRepo::clone_of(&remote);
+        repo.commit("a.txt", "a");
+        let backend = GitBackend::new(isolated_runner());
+        let head = || repo.git(&["rev-parse", "HEAD"]).trim().to_owned();
+        let pushed = head();
+        // No upstream branch yet: nothing is on it.
+        assert!(!backend.on_upstream(repo.path(), &pushed));
+        repo.git(&["push", "-q", "-u", "origin", "HEAD"]);
+        repo.commit("b.txt", "b");
+        assert!(backend.on_upstream(repo.path(), &pushed));
+        assert!(!backend.on_upstream(repo.path(), &head()));
     }
 }

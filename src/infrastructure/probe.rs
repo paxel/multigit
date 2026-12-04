@@ -161,6 +161,7 @@ pub fn probe_full(runner: &GitRunner, dir: &Path) -> Result<Probed, ProbeError> 
         commit,
         remotes,
         push,
+        remote_heads: parse_remote_heads(&refs_out.stdout),
     };
     Ok(Probed {
         snapshot,
@@ -169,12 +170,21 @@ pub fn probe_full(runner: &GitRunner, dir: &Path) -> Result<Probed, ProbeError> 
     })
 }
 
-/// Rebase and merge are only visible as files in the git dir.
+/// An operation in progress is only visible as files in the git dir. A
+/// rebase picks and reverts with heads of its own, so it comes first; `am`
+/// shares a folder with the rebase that applies patches.
 fn repo_state(git_dir: &Path) -> RepoState {
-    if git_dir.join("rebase-merge").exists() || git_dir.join("rebase-apply").exists() {
+    let there = |name: &str| git_dir.join(name).exists();
+    if there("rebase-apply/applying") {
+        RepoState::Applying
+    } else if there("rebase-merge") || there("rebase-apply") {
         RepoState::Rebasing
-    } else if git_dir.join("MERGE_HEAD").exists() {
+    } else if there("MERGE_HEAD") {
         RepoState::Merging
+    } else if there("REVERT_HEAD") {
+        RepoState::Reverting
+    } else if there("CHERRY_PICK_HEAD") {
+        RepoState::CherryPicking
     } else {
         RepoState::Normal
     }
@@ -184,7 +194,21 @@ fn repo_state(git_dir: &Path) -> RepoState {
 /// annotated tag points at (empty otherwise), and the date the ref's object
 /// was made (the tag's own date, or the commit's).
 const REF_FORMAT: &str =
-    "--format=%(refname)%09%(objectname)%09%(*objectname)%09%(creatordate:unix)";
+    "--format=%(refname)%09%(objectname)%09%(*objectname)%09%(creatordate:unix)%09%(symref:short)";
+
+/// What the `HEAD` of each remote names in the lines of [`REF_FORMAT`]:
+/// its default branch, as `origin/main`.
+pub fn parse_remote_heads(output: &str) -> Vec<String> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split('\t');
+            let name = fields.next()?.strip_prefix("refs/remotes/")?;
+            let target = fields.nth(3).filter(|target| !target.is_empty())?;
+            name.ends_with("/HEAD").then(|| target.to_owned())
+        })
+        .collect()
+}
 
 /// Sort the lines of [`REF_FORMAT`] into branches, remote branches and tags:
 /// their names for completion, and with commit and date for the card.
@@ -405,6 +429,7 @@ mod tests {
         assert!(snap.status.counts.is_clean());
         assert_eq!(snap.refs.branches, vec!["main".to_owned()]);
         assert_eq!(snap.refs.remote_branches, vec!["origin/main".to_owned()]);
+        assert_eq!(snap.remote_heads, ["origin/main"]);
         assert_eq!(snap.refs.remotes, vec!["origin".to_owned()]);
         // The remote of the branch, with its URL; it pushes there too.
         assert_eq!(snap.status.tracking.as_deref(), Some("origin/main"));
@@ -453,6 +478,47 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_operation_is_named_by_what_it_left_in_the_git_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let git_dir = dir.path();
+        assert_eq!(repo_state(git_dir), RepoState::Normal);
+        std::fs::write(git_dir.join("CHERRY_PICK_HEAD"), "").unwrap();
+        assert_eq!(repo_state(git_dir), RepoState::CherryPicking);
+        std::fs::write(git_dir.join("REVERT_HEAD"), "").unwrap();
+        assert_eq!(repo_state(git_dir), RepoState::Reverting);
+        std::fs::write(git_dir.join("MERGE_HEAD"), "").unwrap();
+        assert_eq!(repo_state(git_dir), RepoState::Merging);
+        // A rebase picks commits itself, so it comes before the heads.
+        std::fs::create_dir(git_dir.join("rebase-merge")).unwrap();
+        assert_eq!(repo_state(git_dir), RepoState::Rebasing);
+        std::fs::remove_dir(git_dir.join("rebase-merge")).unwrap();
+        std::fs::create_dir(git_dir.join("rebase-apply")).unwrap();
+        assert_eq!(repo_state(git_dir), RepoState::Rebasing);
+        std::fs::write(git_dir.join("rebase-apply/applying"), "").unwrap();
+        assert_eq!(repo_state(git_dir), RepoState::Applying);
+    }
+
+    #[test]
+    fn a_conflicting_rebase_and_cherry_pick_are_seen() {
+        let repo = TestRepo::new();
+        repo.commit("a.txt", "base\n");
+        repo.git(&["switch", "-q", "-c", "other"]);
+        repo.commit("a.txt", "other\n");
+        repo.git(&["switch", "-q", "main"]);
+        repo.commit("a.txt", "main\n");
+        let runner = isolated_runner();
+        let pick = runner.run(repo.path(), &["cherry-pick", "other"]).unwrap();
+        assert!(!pick.success());
+        let snap = probe(&runner, repo.path()).unwrap();
+        assert_eq!(snap.state, RepoState::CherryPicking);
+        repo.git(&["cherry-pick", "--abort"]);
+        let rebase = runner.run(repo.path(), &["rebase", "other"]).unwrap();
+        assert!(!rebase.success());
+        let snap = probe(&runner, repo.path()).unwrap();
+        assert_eq!(snap.state, RepoState::Rebasing);
+    }
+
+    #[test]
     fn parse_refs_skips_remote_head() {
         let (refs, dated) = parse_refs(
             "refs/heads/main\taaa\t\t100\nrefs/remotes/origin/HEAD\taaa\t\t100\n\
@@ -460,6 +526,14 @@ mod tests {
         );
         assert_eq!(refs.branches, vec!["main"]);
         assert_eq!(refs.remote_branches, vec!["origin/main"]);
+        // What a remote's HEAD names is its default branch.
+        assert_eq!(
+            parse_remote_heads(
+                "refs/heads/main\taaa\t\t100\t\nrefs/remotes/origin/HEAD\taaa\t\t100\torigin/main\n\
+                 refs/remotes/origin/main\taaa\t\t100\t\nrefs/remotes/fork/HEAD\taaa\t\t100\n"
+            ),
+            ["origin/main"]
+        );
         assert_eq!(refs.tags, vec!["v1", "light"]);
         assert_eq!(dated.branches[0].commit, "aaa");
         assert_eq!(dated.remote_branches[0].date, 100);

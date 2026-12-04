@@ -14,12 +14,14 @@ use crate::domain::naming::title;
 use crate::domain::remote::short_url;
 use crate::domain::repo::Snapshot;
 use crate::domain::status::{Head, RepoState, Upstream};
+use crate::domain::sync::can_publish;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton};
 use ratatui::layout::{Constraint, Flex, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState};
+use std::path::PathBuf;
 
 /// Columns of the Kawaii theme's critters in front of the rows.
 pub const KAWAII_WIDTH: u16 = 16;
@@ -80,6 +82,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("/", "filter by name (Enter, Esc: done)"),
     ("s", "sort"),
     ("x, right click", "the row's menu: copy, and more"),
+    ("click no upstream", "publish the branch (in x: Publish)"),
     ("f", "favorites: show, edit, add marked, delete"),
     ("+", "add a repository or scan a folder"),
     ("S", "Settings and About"),
@@ -545,10 +548,12 @@ pub fn tree_text(snap: &Snapshot) -> String {
     text
 }
 
+const NO_UPSTREAM: &str = "no upstream";
+
 /// Unpushed and unpulled commits, or why there are none to count.
 pub fn sync_text(snap: &Snapshot) -> String {
     match snap.status.upstream {
-        Upstream::None => "no upstream".to_owned(),
+        Upstream::None => NO_UPSTREAM.to_owned(),
         Upstream::Gone => "upstream gone".to_owned(),
         Upstream::Tracking { ahead, behind } => format!("\u{2191}{ahead} \u{2193}{behind}"),
     }
@@ -622,6 +627,12 @@ fn draw_table(frame: &mut Frame, app: &mut App, area: Rect) {
     let cards = app.shown_cards();
     let rows: Vec<Row> = cards.iter().map(|c| table_row(app, c)).collect();
     let paths: Vec<_> = cards.iter().map(|c| c.path.clone()).collect();
+    // The rows whose `no upstream` publishes the branch.
+    let publishable: Vec<PathBuf> = cards
+        .iter()
+        .filter(|c| c.snapshot().is_some_and(can_publish))
+        .map(|c| c.path.clone())
+        .collect();
     let kawaii = app.is_kawaii();
     let mut names = vec!["  repository", "branch", "tag", "tree", "sync", "last"];
     let mut widths = vec![
@@ -652,6 +663,10 @@ fn draw_table(frame: &mut Frame, app: &mut App, area: Rect) {
         .flex(Flex::Start)
         .spacing(1)
         .split(heading);
+    let sync = names
+        .iter()
+        .position(|name| *name == "sync")
+        .and_then(|index| columns.get(index).copied());
     let header = Row::new(names).style(dim());
     let table = Table::new(rows, widths)
         .header(header)
@@ -687,6 +702,26 @@ fn draw_table(frame: &mut Frame, app: &mut App, area: Rect) {
         .zip(first_row..)
         .map(|(path, y)| (y, path))
         .collect();
+    // A click on a row's `no upstream` publishes instead of marking.
+    if let Some(sync) = sync {
+        let text = u16::try_from(cols(NO_UPSTREAM)).unwrap_or(u16::MAX);
+        for (y, path) in &app.gui.rows_at {
+            let cell = Rect {
+                x: sync.x,
+                y: *y,
+                width: text.min(sync.width),
+                height: 1,
+            }
+            .intersection(area);
+            if !cell.is_empty() && publishable.contains(path) {
+                app.gui.spots.push(Spot {
+                    area: cell,
+                    button: MouseButton::Left,
+                    action: Action::Publish(path.clone()),
+                });
+            }
+        }
+    }
 }
 
 /// The full card of a repository, as lines, and what of them takes a
@@ -757,8 +792,19 @@ pub fn detail_lines(app: &App, card: &Card) -> (Vec<Line<'static>>, Vec<Part>) {
     let mut status = vec![
         label("status"),
         Span::raw(tree_text(snap)),
-        Span::raw(format!("   {}", sync_text(snap))),
+        Span::raw("   "),
     ];
+    if can_publish(snap) {
+        // As on the row: a click on `no upstream` publishes the branch.
+        parts.push(Part::act(
+            u16::try_from(lines.len()).unwrap_or(u16::MAX),
+            width_of(&status),
+            cols(&sync_text(snap)),
+            MouseButton::Left,
+            Action::Publish(card.path.clone()),
+        ));
+    }
+    status.push(Span::raw(sync_text(snap)));
     let (last, style) = last_text(card, app.is_busy(&card.path));
     if !last.is_empty() {
         status.push(Span::styled(format!("   last command: {last}"), style));

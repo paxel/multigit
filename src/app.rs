@@ -147,11 +147,12 @@ enum AfterRun {
     Pull,
 }
 
-/// A question of the repository view whose every answer is a git command
-/// there: how to pull when both sides moved, or the remote a branch is
-/// published on.
+/// A question whose every answer is a git command in one repository: how
+/// to pull when both sides moved, or the remote a branch is published on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunAsk {
+    /// The repository the answer runs in.
+    pub repo: PathBuf,
     /// What stands over the question.
     pub title: String,
     /// The entries: the label and the git arguments.
@@ -1856,13 +1857,63 @@ impl<G: Default> App<G> {
     /// panel like a card button. The view is read again when it ends.
     fn run_git_in_view(&mut self, args: Vec<String>) -> Option<u64> {
         let repo = self.repo_view.as_ref()?.repo.clone();
-        Some(self.execute(PendingRun {
+        Some(self.run_git_in(repo, args))
+    }
+
+    /// Run `git <args>` in `repo`, in the output panel like a card button.
+    fn run_git_in(&mut self, repo: PathBuf, args: Vec<String>) -> u64 {
+        self.execute(PendingRun {
             command: shell_words::join(&args),
             job: Job::Git(args),
             repos: vec![repo],
             ask: None,
             commit_after: false,
-        }))
+        })
+    }
+
+    /// The question which of `remotes` the branch of `repo` is published
+    /// on.
+    fn ask_where_to_publish(&mut self, repo: PathBuf, branch: &str, remotes: Vec<String>) {
+        self.run_ask = Some(RunAsk {
+            repo,
+            title: publish_title(branch),
+            choices: remotes
+                .into_iter()
+                .map(|remote| {
+                    let args = publish_args(&remote);
+                    (remote, args)
+                })
+                .collect(),
+            selected: 0,
+        });
+    }
+
+    /// Publish the checked-out branch of `repo`, which has no upstream:
+    /// push it and set its upstream, on `origin` or the only remote. With
+    /// several remotes and no `origin` the remote is asked for. Nothing
+    /// happens where Push would not publish.
+    pub fn publish(&mut self, repo: &Path) {
+        let Some(snapshot) = self
+            .cards
+            .iter()
+            .find(|card| card.path == repo)
+            .and_then(Card::snapshot)
+        else {
+            return;
+        };
+        match push_way(snapshot) {
+            Push::Publish(remote) => {
+                self.run_git_in(repo.to_path_buf(), publish_args(&remote));
+            }
+            Push::AskRemote(remotes) => {
+                let branch = match &snapshot.status.head {
+                    Head::Branch(name) | Head::Unborn(name) => name.clone(),
+                    Head::Detached(_) => String::new(),
+                };
+                self.ask_where_to_publish(repo.to_path_buf(), &branch, remotes);
+            }
+            Push::Plain | Push::Force { .. } | Push::No(_) => {}
+        }
     }
 
     /// Fetch in the repository view: all remotes, as the background fetch.
@@ -1895,7 +1946,11 @@ impl<G: Default> App<G> {
     }
 
     fn ask_how_to_pull(&mut self) {
+        let Some(repo) = self.repo_view.as_ref().map(|view| view.repo.clone()) else {
+            return;
+        };
         self.run_ask = Some(RunAsk {
+            repo,
             title: RECONCILE_TITLE.to_owned(),
             choices: Reconcile::ALL
                 .into_iter()
@@ -1939,17 +1994,9 @@ impl<G: Default> App<G> {
                 self.run_git_in_view(publish_args(&remote));
             }
             Push::AskRemote(remotes) => {
-                self.run_ask = Some(RunAsk {
-                    title: publish_title(&branch),
-                    choices: remotes
-                        .into_iter()
-                        .map(|remote| {
-                            let args = publish_args(&remote);
-                            (remote, args)
-                        })
-                        .collect(),
-                    selected: 0,
-                });
+                if let Some(repo) = self.repo_view.as_ref().map(|view| view.repo.clone()) {
+                    self.ask_where_to_publish(repo, &branch, remotes);
+                }
             }
             Push::No(why) => self.toast(why),
         }
@@ -1961,7 +2008,7 @@ impl<G: Default> App<G> {
             return;
         };
         if let Some((_, args)) = ask.choices.into_iter().nth(index) {
-            self.run_git_in_view(args);
+            self.run_git_in(ask.repo, args);
         }
     }
 
@@ -6671,6 +6718,111 @@ pub(crate) mod tests {
         app.pull_in_view();
         app.push_in_view();
         assert_eq!(ran().len(), 9, "no view, nothing runs");
+    }
+
+    #[test]
+    fn a_branch_without_upstream_is_published_from_the_board() {
+        use crate::domain::remote::Remote;
+        let backend = Arc::new(FakeBackend::default());
+        let mut app = app_with(backend.clone(), None);
+        app.cards.push(Card::new(PathBuf::from("/x/a")));
+        app.cards.push(Card::new(PathBuf::from("/x/b")));
+        // The card is read again after every command: git and the card
+        // say the same.
+        let state = |app: &mut App, snap: Snapshot| {
+            settle(app, |a| !a.is_busy(Path::new("/x/a")));
+            app.handle_events();
+            *backend.snapshot.lock().unwrap() = Some(snap.clone());
+            app.cards[0].probe = Some(Ok(snap));
+        };
+        let new_branch = |remotes: &[&str]| {
+            let mut snap = snapshot(Counts::default(), Upstream::None, &["main"]);
+            snap.remotes = remotes
+                .iter()
+                .map(|name| Remote {
+                    name: (*name).to_owned(),
+                    url: String::new(),
+                })
+                .collect();
+            snap
+        };
+        let ran = || -> Vec<(PathBuf, String)> {
+            let runs = backend.runs.lock().unwrap();
+            runs.iter()
+                .map(|run| (run.0.clone(), run.1.join(" ")))
+                .collect()
+        };
+        let wait = |app: &mut App, count: usize| {
+            settle(app, |_| backend.runs.lock().unwrap().len() >= count);
+        };
+
+        // Not read yet, or no remote: nothing.
+        app.publish(Path::new("/x/a"));
+        state(&mut app, new_branch(&[]));
+        app.publish(Path::new("/x/a"));
+        app.publish(Path::new("/x/unknown"));
+        assert!(app.log.is_empty() && app.run_ask.is_none());
+
+        // On origin, in that one repository whatever is marked; the run is
+        // in the output panel.
+        state(&mut app, new_branch(&["fork", "origin"]));
+        app.marked.insert(PathBuf::from("/x/b"));
+        app.publish(Path::new("/x/a"));
+        wait(&mut app, 1);
+        assert_eq!(
+            ran(),
+            [(PathBuf::from("/x/a"), "push -u origin HEAD".to_owned())]
+        );
+        assert_eq!(app.log.len(), 1);
+        assert_eq!(
+            app.log.last().map(|run| run.command.as_str()),
+            Some("push -u origin HEAD")
+        );
+        assert!(app.confirm.is_none(), "no question first");
+
+        // Several remotes and no origin: the question, without a view.
+        state(&mut app, new_branch(&["fork", "mirror"]));
+        app.publish(Path::new("/x/a"));
+        let ask = app.run_ask.clone().expect("asks");
+        assert_eq!(ask.repo, PathBuf::from("/x/a"));
+        assert_eq!(ask.title, "Publish main to");
+        let labels: Vec<&str> = ask.choices.iter().map(|c| c.0.as_str()).collect();
+        assert_eq!(labels, ["fork", "mirror"]);
+        app.cancel_run_ask();
+        assert_eq!(ran().len(), 1);
+        app.publish(Path::new("/x/a"));
+        assert!(app.repo_view.is_none());
+        app.answer_run_ask(1);
+        wait(&mut app, 2);
+        assert_eq!(
+            ran()[1],
+            (PathBuf::from("/x/a"), "push -u mirror HEAD".to_owned())
+        );
+        assert!(app.run_ask.is_none());
+
+        // A branch with an upstream, no branch, a stopped operation:
+        // nothing.
+        let mut tracking = snapshot(
+            Counts::default(),
+            Upstream::Tracking {
+                ahead: 1,
+                behind: 0,
+            },
+            &["main"],
+        );
+        tracking.remotes = new_branch(&["origin"]).remotes;
+        state(&mut app, tracking);
+        app.publish(Path::new("/x/a"));
+        let mut detached = new_branch(&["origin"]);
+        detached.status.head = Head::Detached("abc1234".into());
+        state(&mut app, detached);
+        app.publish(Path::new("/x/a"));
+        let mut stopped = new_branch(&["origin"]);
+        stopped.state = RepoState::Merging;
+        state(&mut app, stopped);
+        app.publish(Path::new("/x/a"));
+        assert!(app.run_ask.is_none() && app.confirm.is_none());
+        assert_eq!(ran().len(), 2);
     }
 
     #[test]

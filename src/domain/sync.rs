@@ -191,6 +191,11 @@ pub fn push_way(snapshot: &Snapshot) -> Push {
     }
 }
 
+/// The branch of `snapshot` has no upstream and Push would publish it.
+pub fn can_publish(snapshot: &Snapshot) -> bool {
+    matches!(push_way(snapshot), Push::Publish(_) | Push::AskRemote(_))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,6 +339,32 @@ mod tests {
         });
         stopped.state = RepoState::Merging;
         assert_eq!(push_way(&stopped), Push::No(STOPPED));
+    }
+
+    #[test]
+    fn a_branch_without_upstream_on_a_remote_can_be_published() {
+        let new =
+            |remotes: &[&str]| snapshot(Head::Branch("topic".into()), Upstream::None, remotes);
+        assert!(can_publish(&new(&["origin"])));
+        assert!(can_publish(&new(&["fork", "mirror"])));
+        assert!(!can_publish(&new(&[])));
+        let detached = snapshot(
+            Head::Detached("abc1234".into()),
+            Upstream::None,
+            &["origin"],
+        );
+        assert!(!can_publish(&detached));
+        let unborn = snapshot(Head::Unborn("main".into()), Upstream::None, &["origin"]);
+        assert!(!can_publish(&unborn));
+        let mut stopped = new(&["origin"]);
+        stopped.state = RepoState::Rebasing;
+        assert!(!can_publish(&stopped));
+        // A branch with an upstream is pushed, not published.
+        assert!(!can_publish(&on_main(Upstream::Tracking {
+            ahead: 1,
+            behind: 0,
+        })));
+        assert!(!can_publish(&on_main(Upstream::Gone)));
     }
 
     #[test]

@@ -3666,3 +3666,90 @@ fn the_repository_view_fetches_pulls_and_pushes_from_its_head_line() {
     assert!(off(&h, "Pull"));
     assert!(off(&h, "Push"));
 }
+
+#[test]
+fn a_click_on_no_upstream_publishes_the_branch_of_that_card() {
+    use crate::domain::repo::Snapshot;
+    let backend = Arc::new(FakeBackend::default());
+    let mut h = harness(marked_app(backend.clone(), &[]));
+    h.run();
+    let repo = PathBuf::from("/repo");
+    // What git says first, then what the card knows: a probe in between
+    // reads the same.
+    let state = |h: &mut Harness<'static, App>, snap: Snapshot| {
+        *backend.snapshot.lock().unwrap() = Some(snap.clone());
+        settle(h, |a| !a.is_busy(std::path::Path::new("/repo")));
+        h.run();
+        h.state_mut().cards[0].probe = Some(Ok(snap));
+        h.run();
+    };
+    let new = |remotes: &[&str]| {
+        let mut snap = snapshot(Counts::default(), Upstream::None, &["main"]);
+        snap.remotes = remotes.iter().map(|name| remote(name, "")).collect();
+        snap
+    };
+    // The window fetches in the background too: that is not what was
+    // clicked.
+    let clicked = || -> Vec<String> {
+        let runs = backend.runs.lock().unwrap();
+        runs.iter()
+            .map(|run| run.1.join(" "))
+            .filter(|line| !line.starts_with("fetch"))
+            .collect()
+    };
+
+    // On origin, at once; the click is the text's and leaves the mark.
+    state(&mut h, new(&["fork", "origin"]));
+    assert!(h.state().log.is_empty());
+    h.get_by_label("no upstream").click();
+    h.run();
+    settle(&mut h, |_| clicked().len() == 1);
+    assert_eq!(clicked()[0], "push -u origin HEAD");
+    assert!(h.state().confirm.is_none(), "no question first");
+    assert!(h.state().marked.contains(&repo));
+    assert_eq!(h.state().log.len(), 1, "the run is in the output panel");
+
+    // Several remotes and no origin: the question, over the board. Esc
+    // runs nothing.
+    state(&mut h, new(&["fork", "mirror"]));
+    h.get_by_label("no upstream").click();
+    h.run();
+    assert!(h.state().run_ask.is_some());
+    assert!(h.state().repo_view.is_none());
+    h.get_by_label("Publish main to");
+    button(&h, "fork");
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(h.state().run_ask.is_none());
+    assert_eq!(clicked().len(), 1);
+    h.get_by_label("no upstream").click();
+    h.run();
+    button(&h, "mirror").click();
+    h.run();
+    assert!(h.state().run_ask.is_none());
+    settle(&mut h, |_| clicked().len() == 2);
+    assert_eq!(clicked()[1], "push -u mirror HEAD");
+    assert!(h.state().marked.contains(&repo));
+
+    // The compact row has the same text.
+    state(&mut h, new(&["origin"]));
+    h.state_mut().config.compact = true;
+    h.run();
+    h.get_by_label("no upstream").click();
+    h.run();
+    settle(&mut h, |_| clicked().len() == 3);
+    assert_eq!(clicked()[2], "push -u origin HEAD");
+    h.state_mut().config.compact = false;
+    h.run();
+
+    // No branch checked out: the text is plain, and its click marks the
+    // card as any other.
+    let mut detached = new(&["origin"]);
+    detached.status.head = crate::domain::status::Head::Detached("abc1234".into());
+    state(&mut h, detached);
+    h.get_by_label("no upstream").click();
+    h.run();
+    assert!(!h.state().marked.contains(&repo));
+    assert!(h.state().run_ask.is_none());
+    assert_eq!(clicked().len(), 3);
+}

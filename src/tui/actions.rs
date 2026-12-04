@@ -35,6 +35,8 @@ pub enum Action {
     Tags(PathBuf),
     /// The remotes this repository's branch can track.
     Remotes(PathBuf),
+    /// Publish the branch of this repository: push it and set its upstream.
+    Publish(PathBuf),
     /// What can be done with this favorite.
     Favorite(usize),
     /// Show only this favorite's rows, or all again.
@@ -182,6 +184,7 @@ pub fn perform(app: &mut App, action: Action) {
             let menu = remote_menu(app, &path);
             app.gui.mode = Mode::Menu(menu);
         }
+        Action::Publish(path) => app.publish(&path),
         Action::Favorite(index) => {
             let menu = favorites::of(app, index);
             app.gui.mode = Mode::Menu(menu);

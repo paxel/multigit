@@ -271,14 +271,13 @@ impl App {
             None => {}
         }
         self.meld_window(ui);
-        self.run_ask_window(ui);
         self.commit_dialog_window(ui);
         self.stash_prompt_window(ui);
     }
 
     /// The question how to pull, or where to publish, when it is open:
     /// its entries and Cancel.
-    fn run_ask_window(&mut self, ui: &Ui) {
+    pub(super) fn run_ask_window(&mut self, ui: &Ui) {
         let Some(ask) = &self.run_ask else {
             return;
         };

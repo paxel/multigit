@@ -38,7 +38,13 @@ Each card shows:
   and `push:` with the name of the remote the branch pushes to when that is
   another one; a right click lists the remotes, and picking one makes the
   branch track the branch of the same name there
-- unpushed and unpulled commits, `no upstream`, or `upstream gone`
+- unpushed and unpulled commits, `no upstream`, or `upstream gone`; a click
+  on `no upstream` publishes the branch: it is pushed and its upstream set
+  (`push -u <remote> HEAD`), on `origin`, else on the only remote, and with
+  several remotes and no `origin` a menu of the remotes asks. The output
+  goes to the output panel. The text takes no click when no branch is
+  checked out, the branch has no commit, the repository has no remote or an
+  operation is stopped
 - the result of the last command run on it
 - a failed background fetch as one red line (`Error: auth failed`, for
   example); a click on it copies everything git printed and takes the line
@@ -470,12 +476,16 @@ nothing is dimmed.
 
 The mark keys work like the toolbar's buttons: the pressed one shows
 reversed, struck through when a second press marked the other rows. A click
-on a row selects and marks it.
+on a row selects and marks it. A click on a row's `no upstream`, or on the
+one under the table, publishes the branch of that repository instead, as
+on the card in the window, whatever is marked; the key for it is **Publish**
+in the row's menu.
 
 The row's menu (`x` or a right click) has what a right click on a card has
 in the window: **Switch to**, **Create new branch**, **Switch to tag** and
 **Track remote** for that one repository, with the same lists (typing
-filters them), adding to and removing from favorites and **New favorite**,
+filters them), **Publish** on a branch without upstream that can be
+published, adding to and removing from favorites and **New favorite**,
 **Hide** and **Remove from board**, and the card's texts to copy: name, path, branch, tags,
 commit hash, remote URL and the fetch error, which then leaves the row.
 Copying asks the terminal to put the text on its clipboard (the OSC 52

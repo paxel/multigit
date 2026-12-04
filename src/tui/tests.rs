@@ -4545,3 +4545,172 @@ fn f_u_and_shift_u_fetch_pull_and_push_in_the_repository_view() {
     settle_runs(&mut app, &backend, 8);
     assert_eq!(ran(7), "fetch --all --prune");
 }
+
+#[test]
+fn a_click_on_no_upstream_publishes_the_branch_of_that_row() {
+    use super::actions::Action;
+    use super::state::Mode;
+    use crate::domain::remote::Remote;
+    use crate::domain::repo::Snapshot;
+    let backend = Arc::new(FakeBackend::default());
+    let mut app = app_on_front::<Tui>(backend.clone(), Arc::new(FakeDesktop::default()), None);
+    let new = |remotes: &[&str]| {
+        let mut snap = snapshot(Counts::default(), Upstream::None, &["main"]);
+        snap.remotes = remotes
+            .iter()
+            .map(|name| Remote {
+                name: (*name).to_owned(),
+                url: String::new(),
+            })
+            .collect();
+        snap
+    };
+    // alpha can be published; beta has no remote, gamma has an upstream.
+    for name in ["alpha", "beta", "gamma"] {
+        app.cards
+            .push(card(name, Counts::default(), Upstream::None));
+    }
+    let mut tracking = snapshot(
+        Counts::default(),
+        Upstream::Tracking {
+            ahead: 1,
+            behind: 0,
+        },
+        &["main"],
+    );
+    tracking.remotes = new(&["origin"]).remotes;
+    app.cards[2].probe = Some(Ok(tracking));
+    let alpha = PathBuf::from("/repos/alpha");
+    let beta = PathBuf::from("/repos/beta");
+    // The card is read again after every command: git and the card say
+    // the same.
+    let state = |app: &mut App, snap: Snapshot| {
+        crate::app::tests::settle(app, |app| !app.is_busy(&PathBuf::from("/repos/alpha")));
+        app.handle_events();
+        *backend.snapshot.lock().unwrap() = Some(snap.clone());
+        app.cards[0].probe = Some(Ok(snap));
+    };
+    let ran = |at: usize| {
+        let (repo, args) = backend.runs.lock().unwrap()[at].clone();
+        (repo, args.join(" "))
+    };
+    let count = || backend.runs.lock().unwrap().len();
+    // What publishes alpha on a click: its cell in the table, and the
+    // text in the detail strip while alpha is the selected row.
+    let cells = |app: &mut App| -> Vec<ratatui::layout::Rect> {
+        let lines = screen(app, 100, 30);
+        let publish = Action::Publish(PathBuf::from("/repos/alpha"));
+        let cells: Vec<_> = app
+            .gui
+            .spots
+            .iter()
+            .filter(|spot| spot.button == MouseButton::Left && spot.action == publish)
+            .map(|spot| spot.area)
+            .collect();
+        for cell in &cells {
+            assert_eq!(drawn_in(&lines, *cell), "no upstream");
+        }
+        cells
+    };
+    let labels = |app: &App| -> Vec<String> {
+        let Mode::Menu(menu) = &app.gui.mode else {
+            panic!("no menu is open");
+        };
+        menu.shown().iter().map(|i| i.label.clone()).collect()
+    };
+
+    state(&mut app, new(&["fork", "origin"]));
+    app.marked.insert(PathBuf::from("/repos/gamma"));
+    let found = cells(&mut app);
+    assert_eq!(found.len(), 2, "the row and the detail strip");
+    let publishing = app
+        .gui
+        .spots
+        .iter()
+        .filter(|spot| matches!(spot.action, Action::Publish(_)))
+        .count();
+    assert_eq!(publishing, 2, "beta and gamma cannot be published");
+    let (alpha_y, _) = app.gui.rows_at[0].clone();
+    let (beta_y, _) = app.gui.rows_at[1].clone();
+    let cell = *found.iter().find(|cell| cell.y == alpha_y).unwrap();
+
+    // The same cell of a row without remote marks the row, as any click.
+    click(&mut app, cell.x, beta_y);
+    assert!(app.marked.contains(&beta));
+    assert_eq!(count(), 0);
+    // Beside the text the click on alpha's row marks it, too.
+    click(&mut app, cell.x + cell.width, alpha_y);
+    assert!(app.marked.contains(&alpha));
+    app.marked.remove(&alpha);
+    app.gui.last_click = None;
+    assert_eq!(count(), 0);
+
+    // On the text it publishes that one repository, whatever is marked,
+    // and marks nothing. The run is in the output panel.
+    screen(&mut app, 100, 30);
+    click(&mut app, cell.x + cell.width - 1, alpha_y);
+    settle_runs(&mut app, &backend, 1);
+    assert_eq!(ran(0), (alpha.clone(), "push -u origin HEAD".to_owned()));
+    assert!(!app.marked.contains(&alpha));
+    assert!(app.confirm.is_none(), "no question first");
+    assert_eq!(app.log.len(), 1);
+
+    // The text in the detail strip does the same.
+    state(&mut app, new(&["fork", "origin"]));
+    app.gui.selected = Some(alpha.clone());
+    let found = cells(&mut app);
+    let strip = *found.iter().find(|cell| cell.y != alpha_y).unwrap();
+    click(&mut app, strip.x, strip.y);
+    settle_runs(&mut app, &backend, 2);
+    assert_eq!(ran(1), (alpha.clone(), "push -u origin HEAD".to_owned()));
+
+    // The key path: Publish in the row's menu, only where it can be done.
+    state(&mut app, new(&["upstream"]));
+    press(&mut app, KeyCode::Char('x'));
+    assert!(labels(&app).contains(&"Publish".to_owned()));
+    pick(&mut app, "Publish");
+    assert_eq!(app.gui.mode, Mode::Board);
+    settle_runs(&mut app, &backend, 3);
+    assert_eq!(ran(2), (alpha.clone(), "push -u upstream HEAD".to_owned()));
+    app.gui.selected = Some(beta.clone());
+    press(&mut app, KeyCode::Char('x'));
+    assert!(!labels(&app).contains(&"Publish".to_owned()));
+    press(&mut app, KeyCode::Esc);
+    app.gui.selected = Some(PathBuf::from("/repos/gamma"));
+    press(&mut app, KeyCode::Char('x'));
+    assert!(!labels(&app).contains(&"Publish".to_owned()));
+    press(&mut app, KeyCode::Esc);
+
+    // Several remotes and no origin: the menu of the remotes asks, over
+    // the board.
+    state(&mut app, new(&["fork", "mirror"]));
+    app.gui.selected = Some(alpha.clone());
+    let found = cells(&mut app);
+    let cell = *found.iter().find(|cell| cell.y == alpha_y).unwrap();
+    click(&mut app, cell.x, cell.y);
+    assert!(app.run_ask.is_some());
+    assert!(app.repo_view.is_none());
+    let lines = screen(&mut app, 100, 30);
+    for label in [" Publish main to ", "fork", "mirror", "Cancel"] {
+        assert!(shown(&lines, label), "{label}: {lines:#?}");
+    }
+    press(&mut app, KeyCode::Esc);
+    assert!(app.run_ask.is_none());
+    assert_eq!(count(), 3);
+    screen(&mut app, 100, 30);
+    click(&mut app, cell.x, cell.y);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    settle_runs(&mut app, &backend, 4);
+    assert_eq!(ran(3), (alpha.clone(), "push -u mirror HEAD".to_owned()));
+    assert!(app.run_ask.is_none());
+
+    // No branch checked out: the text takes no click, the menu has no
+    // entry.
+    let mut detached = new(&["origin"]);
+    detached.status.head = crate::domain::status::Head::Detached("abc1234".into());
+    state(&mut app, detached);
+    assert!(cells(&mut app).is_empty());
+    press(&mut app, KeyCode::Char('x'));
+    assert!(!labels(&app).contains(&"Publish".to_owned()));
+}

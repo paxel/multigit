@@ -15,6 +15,7 @@ use crate::domain::status::{Head, RepoState, Upstream};
 use crate::domain::switch::{
     Choice, branch_choices, matching, new_branch_command, remote_choices, tag_choices,
 };
+use crate::domain::sync::can_publish;
 use crate::ui::app::{App, Card, CopyFlash, MarkBy, RowPlace};
 use crate::ui::cli::{CliAction, CliContext};
 use crate::ui::critter;
@@ -182,6 +183,8 @@ pub(super) enum BoardAction {
     CopyFetchError(PathBuf, egui::Pos2),
     /// A PR or CI chip was clicked: open its page.
     OpenUrl(String),
+    /// `no upstream` was clicked: publish the branch of this repository.
+    Publish(PathBuf),
 }
 
 /// How long the "Copied" animation lasts, and how far it floats up.
@@ -305,6 +308,8 @@ impl App {
         self.copy_flash_overlay(ui);
         self.favorite_dialog(ui);
         self.repo_view_dialog(ui);
+        // Over the board too: a branch is published from its card.
+        self.run_ask_window(ui);
         // Over the repository view: a discard there asks here.
         self.confirm_dialog(ui, enter_confirms);
         self.text_menu_overlay(ui);
@@ -749,6 +754,7 @@ impl App {
                     }
                 }
                 BoardAction::OpenUrl(url) => self.open_url(&url),
+                BoardAction::Publish(p) => self.publish(&p),
             }
         }
     }
@@ -1610,7 +1616,7 @@ fn row_cell(
         }
         (3, Some(snap)) => tag_line(ui, &card.path, snap, actions),
         (4, Some(snap)) => tree_part(ui, snap),
-        (5, Some(snap)) => sync_part(ui, snap),
+        (5, Some(snap)) => sync_part(ui, &card.path, snap, actions),
         (6, Some(snap)) => commit_part(ui, snap, actions),
         (7, Some(snap)) => remote_lines(ui, &card.path, snap, actions),
         (8, _) => {
@@ -2094,7 +2100,7 @@ fn status_lines(ui: &mut Ui, card: &Card, actions: &mut Vec<BoardAction>) {
     }
     ui.horizontal(|ui| tree_part(ui, snap));
     remote_lines(ui, &card.path, snap, actions);
-    ui.horizontal(|ui| sync_part(ui, snap));
+    ui.horizontal(|ui| sync_part(ui, &card.path, snap, actions));
 }
 
 /// The snapshot of the card's repository; without one, says why.
@@ -2200,9 +2206,20 @@ fn tree_part(ui: &mut Ui, snap: &Snapshot) {
     }
 }
 
-/// The unpushed and unpulled commits, or what the upstream lacks.
-fn sync_part(ui: &mut Ui, snap: &Snapshot) {
+/// The unpushed and unpulled commits, or what the upstream lacks. A click
+/// on `no upstream` publishes the branch, where that can be done.
+fn sync_part(ui: &mut Ui, path: &Path, snap: &Snapshot, actions: &mut Vec<BoardAction>) {
     match snap.status.upstream {
+        Upstream::None if can_publish(snap) => {
+            let text = egui::Label::new(weak("no upstream")).sense(egui::Sense::click());
+            let response = ui
+                .add(text)
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Publish: push the branch and set its upstream");
+            if response.clicked() {
+                actions.push(BoardAction::Publish(path.to_path_buf()));
+            }
+        }
         Upstream::None => {
             ui.label(weak("no upstream"));
         }

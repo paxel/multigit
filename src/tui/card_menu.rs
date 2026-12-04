@@ -7,6 +7,7 @@ use super::board::repositories;
 use super::widgets::{Item, Menu};
 use crate::domain::naming::title;
 use crate::domain::status::Head;
+use crate::domain::sync::can_publish;
 use std::path::Path;
 
 /// The menu of the row of `path`. It acts on that row, or on all marked
@@ -38,7 +39,18 @@ pub fn card_menu(app: &App, path: &Path) -> Menu {
             "Switch to tag\u{2026}",
             Action::Tags(own.clone()),
         ));
-        items.push(Item::new("Track remote\u{2026}", Action::Remotes(own)));
+        items.push(Item::new(
+            "Track remote\u{2026}",
+            Action::Remotes(own.clone()),
+        ));
+    }
+    let publishable = app
+        .cards
+        .iter()
+        .any(|c| c.path == path && c.snapshot().is_some_and(can_publish));
+    if publishable {
+        // The click on the row's `no upstream`, for the keys.
+        items.push(Item::new("Publish", Action::Publish(own)));
     }
     for (i, favorite) in app.config.favorites.iter().enumerate() {
         items.push(Item::new(

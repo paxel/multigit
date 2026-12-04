@@ -3514,12 +3514,15 @@ fn the_repository_view_has_the_card_buttons_on_its_head_line() {
     let mut h = harness(app);
     h.run();
     view_open(&mut h);
-    // The toolbar repeats the labels; the view's are on the line of Refresh.
+    // The toolbar repeats the labels, under the view and two pixels off its
+    // head line; the view's are on the line of Fetch, right of it.
     let in_view = |h: &Harness<'static, App>, label: &str| {
-        let line = button(h, "Refresh").rect().center().y;
+        let fetch = button(h, "Fetch").rect();
         h.get_all_by_role_and_label(egui::accesskit::Role::Button, label)
             .map(|node| node.rect())
-            .find(|rect| (rect.center().y - line).abs() < 6.0)
+            .find(|rect| {
+                (rect.center().y - fetch.center().y).abs() < 1.0 && rect.left() > fetch.right()
+            })
             .unwrap_or_else(|| panic!("no {label} on the head line"))
     };
     let first = in_view(&h, "oneline");

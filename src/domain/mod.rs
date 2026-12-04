@@ -28,4 +28,5 @@ pub mod staging;
 pub mod status;
 pub mod stopped;
 pub mod switch;
+pub mod sync;
 pub mod system;

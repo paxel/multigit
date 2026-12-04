@@ -38,6 +38,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("  J / K, PgDn / PgUp", "scroll the right pane"),
     ("  [ / ]", "back / forward"),
     ("  r / y / Esc", "refresh / copy the pane / close"),
+    ("  f / u / U", "fetch / pull / push (or force push)"),
     ("  m", "the card buttons; a digit there runs one"),
     ("  Tab", "keys to the right pane and back"),
     ("  c / p", "a commit's values to copy / its parents"),
@@ -134,6 +135,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
     if let Some(ask) = &app.meld {
         app.gui.menu_rows = draw_menu(frame, &super::repo::meld_menu(ask));
+    }
+    if let Some(ask) = &app.run_ask {
+        app.gui.menu_rows = draw_menu(frame, &super::repo::run_ask_menu(ask));
     }
     if app.confirm.is_some() {
         draw_confirm(frame, app);

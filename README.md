@@ -219,6 +219,24 @@ apply, the `am` is aborted and the repository stays as it was; a merge
 commit is not applied, and a repository in the middle of an `am` or a
 rebase is left alone. The output panel shows each result.
 
+The line on top of the view has **Fetch**, **Pull** and **Push**; their
+output goes to the output panel. **Fetch** runs `git fetch --all --prune`.
+**Pull** only fast-forwards (`pull --ff-only`). When the branch and its
+upstream have both moved it asks instead: **Rebase onto upstream**
+(`pull --rebase=merges --autostash`, local merge commits are kept),
+**Merge upstream** (`pull --no-rebase --no-edit --autostash`) or
+**Cancel**; a rebase or merge that stops on a conflict is continued or
+aborted as described above. **Push** pushes. On a branch that has parted
+from its upstream (after a rewrite) it reads **Force push**, asks first and
+runs `push --force-with-lease --force-if-includes`: commits on the remote
+that the local branch never had are not overwritten, also when the
+background fetch has already fetched them. On a branch without upstream it
+publishes the branch (`push -u <remote> HEAD`) on `origin`, else on the
+only remote; with several remotes and no `origin` it asks which. Push is
+off when the branch is only behind, its upstream is gone, no branch is
+checked out or the repository has no remote; while an operation is stopped
+only Fetch is offered.
+
 The line on top of the view has the repository's card buttons too: a click
 runs one in this repository, as on its card. The output goes to the output
 panel, and the view reads the repository again when the command is done.
@@ -470,7 +488,10 @@ picked in it on the right. `1` to `5` pick the tabs Files, Commits,
 Graph, Stash and Reflog, `[` and `]` are Back and Forward, `j`/`k` and Enter (or a click) move
 and pick, `J`/`K` and PgDn/PgUp scroll the right side, `r` reads the
 repository again, `y` copies all of the right side, and Esc or `q` closes
-it. `m` (or a click on `m buttons` in the line on top) lists the card
+it. `f` fetches, `u` pulls and `U` pushes, as **Fetch**, **Pull** and
+**Push** do in the window: the questions are menus, and `U push` reads
+`U force push` on a branch that has parted from its upstream. `m` (or a
+click on `m buttons` in the line on top) lists the card
 buttons: a digit runs the button of that number in this repository, Enter
 the picked one, and the view reads the repository again when it is done.
 In the Commits tab the history reads on at its end; for a picked commit
@@ -511,10 +532,11 @@ where the terminal leaves the mouse to multigit).
 
 The view takes the mouse like the board: whatever names a key takes a click
 that does what the key does. The tab names pick their tab and `[ back` and
-`] forward` step; on the line above them are `r refresh`, the switch between
+`] forward` step; on the line above them are `r refresh`, `f fetch`,
+`u pull` and `U push`, `m buttons`, the switch between
 tree and flat (`` ` flat `` or `` ` tree ``, what a click gives), `c commit`
 in the Files tab, `C continue`, `S skip` and `X abort` while an operation is
-stopped, `Esc close`, Tab and `y copy all` (with the keys in the
+stopped, `Esc close`, Tab and `y copy` (with the keys in the
 right side Tab and Esc give them back, and say so). In the right side of a
 picked commit a click on a file unfolds what the commit did to it and gives
 that side the keys (a folder folds), a click on a parent goes to that

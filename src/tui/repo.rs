@@ -8,13 +8,14 @@ use super::board::{Part, cols, record, width_of};
 use super::commits::PaneRow;
 use super::state::Mode;
 use super::widgets::{Item, Menu, plain};
-use crate::app::{MeldAsk, RepoView, TextOf};
+use crate::app::{MeldAsk, RepoView, RunAsk, TextOf};
 use crate::domain::details::{ChangeKind, DiffTarget, LineKind, RepoTab, file_lines, file_rows};
 use crate::domain::naming::title;
 use crate::domain::rewrite::{MeldKeep, ResetMode, RewriteAct};
 use crate::domain::staging::{FileAct, FileState, StashAct};
 use crate::domain::status::RepoState;
 use crate::domain::stopped::{Side, StopAct, stop_acts, stopped_text};
+use crate::domain::sync::Push;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, MouseButton};
 use ratatui::layout::{Constraint, Layout};
@@ -370,6 +371,49 @@ pub fn meld_click(app: &mut App, row: u16) {
     }
 }
 
+/// The question how to pull, or where to publish, as a menu: its entries
+/// and Cancel.
+pub fn run_ask_menu(ask: &RunAsk) -> Menu {
+    let mut items: Vec<Item> = ask
+        .choices
+        .iter()
+        .map(|(label, _)| Item::new(label.clone(), Action::Nothing))
+        .collect();
+    items.push(Item::new("Cancel", Action::Nothing));
+    let mut menu = Menu::new(ask.title.clone(), items);
+    menu.selected = ask.selected;
+    menu
+}
+
+/// A key in that question: up and down, Enter picks, Esc closes.
+pub fn run_ask_key(app: &mut App, key: KeyEvent) {
+    let Some(ask) = &mut app.run_ask else {
+        return;
+    };
+    // Cancel is the entry after the last.
+    let last = ask.choices.len();
+    match key.code {
+        KeyCode::Char('j') | KeyCode::Down => ask.selected = (ask.selected + 1).min(last),
+        KeyCode::Char('k') | KeyCode::Up => ask.selected = ask.selected.saturating_sub(1),
+        KeyCode::Enter => {
+            let selected = ask.selected;
+            app.answer_run_ask(selected);
+        }
+        KeyCode::Esc => app.cancel_run_ask(),
+        _ => {}
+    }
+}
+
+/// A click while that question is open: on an entry it picks it, beside
+/// the menu it closes it.
+pub fn run_ask_click(app: &mut App, row: u16) {
+    let hit = app.gui.menu_rows.iter().find(|(y, _)| *y == row);
+    match hit {
+        Some(&(_, index)) => app.answer_run_ask(index),
+        None => app.cancel_run_ask(),
+    }
+}
+
 /// What the menu of a commit offers besides what every commit has.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Offered {
@@ -705,6 +749,9 @@ fn list_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('[') | KeyCode::Backspace => app.repo_view_back(),
         KeyCode::Char(']') => app.repo_view_forward(),
         KeyCode::Char('r') => app.refresh_repo_view_and_chips(),
+        KeyCode::Char('f') => app.fetch_in_view(),
+        KeyCode::Char('u') => app.pull_in_view(),
+        KeyCode::Char('U') => app.push_in_view(),
         KeyCode::Char('m') => app.gui.mode = Mode::Menu(buttons_menu(app)),
         KeyCode::Char('`') => app.toggle_file_tree(),
         KeyCode::Char('?') => app.gui.help = true,
@@ -869,12 +916,12 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let live = app.gui.mode == Mode::Board
         && app.confirm.is_none()
         && app.meld.is_none()
+        && app.run_ask.is_none()
         && app.commit_dialog.is_none()
         && !app.gui.help;
     let focused = app.gui.pane_focus;
     let mut head_spans = vec![
         Span::styled(title(&view.repo), Style::new().add_modifier(Modifier::BOLD)),
-        Span::styled(format!("  {}", view.repo.display()), dim()),
         Span::styled(
             app.view_detached()
                 .map(|d| format!("  {d}"))
@@ -883,6 +930,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         ),
         Span::raw(" "),
     ];
+    let path = Span::styled(format!("  {}", view.repo.display()), dim());
     // A stopped operation comes first: the head line has no room to spare.
     let state = app.view_state();
     if let Some(stopped) = stopped_text(state) {
@@ -903,6 +951,17 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     // Keys added to this line go between refresh and the card buttons.
     hints.extend([
         ("r refresh", KeyCode::Char('r')),
+        ("f fetch", KeyCode::Char('f')),
+    ]);
+    // A stopped operation is ended first: no pull and no push meanwhile.
+    if state == RepoState::Normal {
+        let push = match app.view_push() {
+            Push::Force { .. } => "U force push",
+            _ => "U push",
+        };
+        hints.extend([("u pull", KeyCode::Char('u')), (push, KeyCode::Char('U'))]);
+    }
+    hints.extend([
         ("m buttons", KeyCode::Char('m')),
         (
             if view.tree { "` flat" } else { "` tree" },
@@ -915,8 +974,13 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     hints.extend([
         (if focused { "Esc list" } else { "Esc close" }, KeyCode::Esc),
         (if focused { "Tab list" } else { "Tab pane" }, KeyCode::Tab),
-        ("y copy all", KeyCode::Char('y')),
+        ("y copy", KeyCode::Char('y')),
     ]);
+    // The keys come before the path: it is left out when both do not fit.
+    let keys: usize = hints.iter().map(|(label, _)| cols(label) + 2).sum();
+    if width_of(&head_spans) + path.width() + keys <= usize::from(head.width) {
+        head_spans.insert(1, path);
+    }
     let mut head_parts = Vec::new();
     for (label, code) in hints {
         head_spans.push(Span::raw("  "));

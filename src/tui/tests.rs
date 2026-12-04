@@ -4386,3 +4386,162 @@ fn m_lists_the_card_buttons_of_the_repository_view_and_a_digit_runs_one() {
     press(&mut app, KeyCode::Char('m'));
     assert_eq!(labels(&app), ["no card buttons: add them in the settings"]);
 }
+
+#[test]
+fn f_u_and_shift_u_fetch_pull_and_push_in_the_repository_view() {
+    use crate::domain::remote::Remote;
+    use crate::domain::repo::Snapshot;
+    use crate::domain::status::RepoState;
+    let (mut app, backend) = repo_app();
+    // The card is read again after every command: git and the card say
+    // the same.
+    let state = |app: &mut App, snap: Snapshot| {
+        crate::app::tests::settle(app, |app| !app.is_busy(&PathBuf::from("/repos/alpha")));
+        app.handle_events();
+        *backend.snapshot.lock().unwrap() = Some(snap.clone());
+        app.cards[0].probe = Some(Ok(snap));
+    };
+    let tracking = |ahead, behind| {
+        let mut snap = snapshot(
+            Counts::default(),
+            Upstream::Tracking { ahead, behind },
+            &["main"],
+        );
+        snap.status.tracking = Some("origin/main".into());
+        snap
+    };
+    let ran = |at: usize| backend.runs.lock().unwrap()[at].1.join(" ");
+    let count = || backend.runs.lock().unwrap().len();
+    let said = |app: &App, text: &str| app.toasts.iter().any(|t| t.text == text);
+    // The row of the open question's entry `index`.
+    let entry = |app: &mut App, index: usize| -> u16 {
+        screen(app, 100, 30);
+        let rows = &app.gui.menu_rows;
+        rows.iter().find(|(_, i)| *i == index).unwrap().0
+    };
+
+    // Behind: the head line names the three between refresh and the card
+    // buttons, and each takes the click.
+    state(&mut app, tracking(0, 2));
+    open_view(&mut app);
+    let lines = screen(&mut app, 100, 30);
+    let head = &lines[0];
+    let at = |label: &str| {
+        head.find(label)
+            .unwrap_or_else(|| panic!("no {label}: {head}"))
+    };
+    assert!(at("r refresh") < at("f fetch"));
+    assert!(at("f fetch") < at("u pull"));
+    assert!(at("u pull") < at("U push"));
+    assert!(at("U push") < at("m buttons"));
+    let read = *backend.details_read.lock().unwrap();
+    click_label(&mut app, "f fetch");
+    settle_runs(&mut app, &backend, 1);
+    assert_eq!(ran(0), "fetch --all --prune");
+    assert_eq!(app.log.len(), 1, "the run is in the output panel");
+    crate::app::tests::settle(&mut app, |_| *backend.details_read.lock().unwrap() > read);
+    click_label(&mut app, "u pull");
+    settle_runs(&mut app, &backend, 2);
+    assert_eq!(ran(1), "pull --ff-only");
+    click_label(&mut app, "U push");
+    assert!(said(&app, "Nothing to push; the branch is behind"));
+    assert_eq!(count(), 2);
+
+    // Ahead: U pushes.
+    state(&mut app, tracking(1, 0));
+    press(&mut app, KeyCode::Char('U'));
+    settle_runs(&mut app, &backend, 3);
+    assert_eq!(ran(2), "push");
+
+    // Both moved: u asks how. The menu has Cancel, and Esc closes it.
+    state(&mut app, tracking(2, 3));
+    press(&mut app, KeyCode::Char('u'));
+    assert!(app.run_ask.is_some());
+    let lines = screen(&mut app, 100, 30);
+    for label in ["Rebase onto upstream", "Merge upstream", "Cancel"] {
+        assert!(shown(&lines, label), "{label}: {lines:#?}");
+    }
+    press(&mut app, KeyCode::Esc);
+    assert!(app.run_ask.is_none());
+    assert!(app.repo_view.is_some(), "the view stays open");
+    press(&mut app, KeyCode::Char('u'));
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.run_ask.as_ref().unwrap().selected, 2, "Cancel");
+    press(&mut app, KeyCode::Enter);
+    assert!(app.run_ask.is_none());
+    assert_eq!(count(), 3);
+    // Other keys are the question's while it is open.
+    press(&mut app, KeyCode::Char('u'));
+    press(&mut app, KeyCode::Char('f'));
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Enter);
+    settle_runs(&mut app, &backend, 4);
+    assert_eq!(ran(3), "pull --no-rebase --no-edit --autostash");
+    assert!(app.run_ask.is_none());
+    // A click picks an entry; one beside the menu closes it.
+    state(&mut app, tracking(2, 3));
+    press(&mut app, KeyCode::Char('u'));
+    let row = entry(&mut app, 0);
+    click(&mut app, 50, row);
+    settle_runs(&mut app, &backend, 5);
+    assert_eq!(ran(4), "pull --rebase=merges --autostash");
+    state(&mut app, tracking(2, 3));
+    press(&mut app, KeyCode::Char('u'));
+    screen(&mut app, 100, 30);
+    click(&mut app, 0, 29);
+    assert!(app.run_ask.is_none());
+    assert_eq!(count(), 5);
+
+    // Parted: the head line says force push, and it asks first.
+    click_label(&mut app, "U force push");
+    let pending = app.confirm.clone().expect("asks");
+    assert_eq!(
+        pending.ask.unwrap().1,
+        "Force push main to origin/main? 3 commits on origin/main are replaced."
+    );
+    press(&mut app, KeyCode::Esc);
+    assert!(app.confirm.is_none());
+    assert_eq!(count(), 5);
+    press(&mut app, KeyCode::Char('U'));
+    press(&mut app, KeyCode::Enter);
+    settle_runs(&mut app, &backend, 6);
+    assert_eq!(ran(5), "push --force-with-lease --force-if-includes");
+
+    // No upstream, two remotes and no origin: U asks which one.
+    let mut new = snapshot(Counts::default(), Upstream::None, &["main"]);
+    new.remotes = ["fork", "mirror"]
+        .map(|name| Remote {
+            name: name.to_owned(),
+            url: String::new(),
+        })
+        .to_vec();
+    state(&mut app, new);
+    press(&mut app, KeyCode::Char('U'));
+    let lines = screen(&mut app, 100, 30);
+    for label in [" Publish main to ", "fork", "mirror", "Cancel"] {
+        assert!(shown(&lines, label), "{label}: {lines:#?}");
+    }
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    settle_runs(&mut app, &backend, 7);
+    assert_eq!(ran(6), "push -u mirror HEAD");
+
+    // A stopped operation: fetch only.
+    let mut stopped = tracking(1, 1);
+    stopped.state = RepoState::Rebasing;
+    state(&mut app, stopped);
+    let lines = screen(&mut app, 100, 30);
+    assert!(shown(&lines, "f fetch"), "{lines:#?}");
+    assert!(!shown(&lines, "u pull"));
+    assert!(!shown(&lines, "U push") && !shown(&lines, "U force push"));
+    press(&mut app, KeyCode::Char('u'));
+    press(&mut app, KeyCode::Char('U'));
+    assert!(said(&app, "Not while an operation is stopped"));
+    assert!(app.confirm.is_none() && app.run_ask.is_none());
+    assert_eq!(count(), 7);
+    press(&mut app, KeyCode::Char('f'));
+    settle_runs(&mut app, &backend, 8);
+    assert_eq!(ran(7), "fetch --all --prune");
+}

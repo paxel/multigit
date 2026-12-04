@@ -2,7 +2,7 @@
 //! no toolkit here. The egui window and the terminal both drive an [`App`].
 
 use crate::application::desktop::Desktop;
-use crate::application::engine::{Backend, Engine, Event, Notify, ProbeCause};
+use crate::application::engine::{Backend, Engine, Event, FETCH_ARGS, Notify, ProbeCause};
 use crate::application::music::Music;
 use crate::application::schedule::{Due, Schedule};
 use crate::domain::audio::{self, SAMPLE_RATE, Sound};
@@ -39,6 +39,10 @@ use crate::domain::staging::{
 };
 use crate::domain::status::{Head, RepoState, Upstream};
 use crate::domain::stopped::{Side, StopAct, abort_question, take_steps};
+use crate::domain::sync::{
+    Pull, Push, RECONCILE_TITLE, Reconcile, both_moved, force_push_args, force_push_question,
+    publish_args, publish_title, pull_args, pull_way, push_args, push_way,
+};
 use crate::infrastructure::audio::decode;
 use crate::infrastructure::desktop::{scratch_dir, write_scratch_file};
 use crate::infrastructure::scan::{is_repo, scan};
@@ -138,7 +142,26 @@ enum AfterRun {
     /// The same; when local changes stopped the checkout, the offer to
     /// stash them and check out.
     Checkout(Checkout),
+    /// The same; when git says that both sides moved, the question how to
+    /// pull.
+    Pull,
 }
+
+/// A question of the repository view whose every answer is a git command
+/// there: how to pull when both sides moved, or the remote a branch is
+/// published on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunAsk {
+    /// What stands over the question.
+    pub title: String,
+    /// The entries: the label and the git arguments.
+    pub choices: Vec<(String, Vec<String>)>,
+    /// The entry the keys are on; one past the last is Cancel.
+    pub selected: usize,
+}
+
+/// Why Pull and Push do nothing before the repository was read.
+const NOT_READ: &str = "The repository is not read yet";
 
 /// The commit dialog of the repository view: one box whose first line is
 /// the subject.
@@ -584,6 +607,8 @@ pub struct App<G = ()> {
     pub commit_dialog: Option<CommitDialog>,
     /// The open question which message a meld keeps.
     pub meld: Option<MeldAsk>,
+    /// The open question how to pull, or where to publish.
+    pub run_ask: Option<RunAsk>,
     /// The window's question for the message of a stash.
     pub stash_prompt: Option<StashPrompt>,
     /// The board picks the repositories a commit goes to.
@@ -672,6 +697,7 @@ impl<G: Default> App<G> {
             view_runs: HashMap::new(),
             commit_dialog: None,
             meld: None,
+            run_ask: None,
             stash_prompt: None,
             apply: None,
             settings_open: false,
@@ -1017,6 +1043,7 @@ impl<G: Default> App<G> {
     pub fn close_repo_view(&mut self) {
         self.repo_view = None;
         self.meld = None;
+        self.run_ask = None;
     }
 
     /// Read the lists of the open view again.
@@ -1367,6 +1394,13 @@ impl<G: Default> App<G> {
                 ask: Some(("Stash and check out".to_owned(), question)),
                 commit_after: false,
             });
+        }
+        // The numbers Pull went by were old: the upstream moved meanwhile.
+        if after == AfterRun::Pull
+            && error.as_deref().is_some_and(both_moved)
+            && self.repo_view.as_ref().is_some_and(|v| v.repo == repo)
+        {
+            self.ask_how_to_pull();
         }
         if matches!(after, AfterRun::Commit)
             && let Some(dialog) = &mut self.commit_dialog
@@ -1795,7 +1829,7 @@ impl<G: Default> App<G> {
         }
     }
 
-    fn execute(&mut self, run: PendingRun) {
+    fn execute(&mut self, run: PendingRun) -> u64 {
         let id = self.log.start(&run.command, &run.repos);
         if matches!(&run.job, Job::Git(args) if args.first().is_some_and(|a| a == "push")) {
             self.push_runs.insert(id);
@@ -1815,6 +1849,125 @@ impl<G: Default> App<G> {
         if run.commit_after {
             self.open_commit_dialog();
         }
+        id
+    }
+
+    /// Run `git <args>` in the repository of the open view, in the output
+    /// panel like a card button. The view is read again when it ends.
+    fn run_git_in_view(&mut self, args: Vec<String>) -> Option<u64> {
+        let repo = self.repo_view.as_ref()?.repo.clone();
+        Some(self.execute(PendingRun {
+            command: shell_words::join(&args),
+            job: Job::Git(args),
+            repos: vec![repo],
+            ask: None,
+            commit_after: false,
+        }))
+    }
+
+    /// Fetch in the repository view: all remotes, as the background fetch.
+    pub fn fetch_in_view(&mut self) {
+        self.run_git_in_view(FETCH_ARGS.iter().map(|a| (*a).to_owned()).collect());
+    }
+
+    /// What Pull does in the repository of the open view.
+    pub fn view_pull(&self) -> Pull {
+        self.view_snapshot().map_or(Pull::No(NOT_READ), pull_way)
+    }
+
+    /// What Push does in the repository of the open view.
+    pub fn view_push(&self) -> Push {
+        self.view_snapshot().map_or(Push::No(NOT_READ), push_way)
+    }
+
+    /// Pull in the repository view: a fast-forward. When the branch and
+    /// its upstream both moved, the question how.
+    pub fn pull_in_view(&mut self) {
+        match self.view_pull() {
+            Pull::FastForward => {
+                if let Some(run) = self.run_git_in_view(pull_args()) {
+                    self.view_runs.insert(run, AfterRun::Pull);
+                }
+            }
+            Pull::Ask => self.ask_how_to_pull(),
+            Pull::No(why) => self.toast(why),
+        }
+    }
+
+    fn ask_how_to_pull(&mut self) {
+        self.run_ask = Some(RunAsk {
+            title: RECONCILE_TITLE.to_owned(),
+            choices: Reconcile::ALL
+                .into_iter()
+                .map(|way| (way.label().to_owned(), way.args()))
+                .collect(),
+            selected: 0,
+        });
+    }
+
+    /// Push in the repository view. A branch that parted from its upstream
+    /// is pushed by force, after asking; one without upstream is published.
+    pub fn push_in_view(&mut self) {
+        let Some(snapshot) = self.view_snapshot() else {
+            self.toast(NOT_READ);
+            return;
+        };
+        let branch = match &snapshot.status.head {
+            Head::Branch(name) | Head::Unborn(name) => name.clone(),
+            Head::Detached(_) => String::new(),
+        };
+        let upstream = snapshot.status.tracking.clone();
+        match push_way(snapshot) {
+            Push::Plain => {
+                self.run_git_in_view(push_args());
+            }
+            Push::Force { behind } => {
+                let Some(repo) = self.repo_view.as_ref().map(|view| view.repo.clone()) else {
+                    return;
+                };
+                let upstream = upstream.unwrap_or_else(|| "its upstream".to_owned());
+                let args = force_push_args();
+                self.confirm = Some(PendingRun {
+                    command: shell_words::join(&args),
+                    job: Job::Git(args),
+                    repos: vec![repo],
+                    ask: Some(force_push_question(&branch, &upstream, behind)),
+                    commit_after: false,
+                });
+            }
+            Push::Publish(remote) => {
+                self.run_git_in_view(publish_args(&remote));
+            }
+            Push::AskRemote(remotes) => {
+                self.run_ask = Some(RunAsk {
+                    title: publish_title(&branch),
+                    choices: remotes
+                        .into_iter()
+                        .map(|remote| {
+                            let args = publish_args(&remote);
+                            (remote, args)
+                        })
+                        .collect(),
+                    selected: 0,
+                });
+            }
+            Push::No(why) => self.toast(why),
+        }
+    }
+
+    /// An entry of the open question was picked: its command runs.
+    pub fn answer_run_ask(&mut self, index: usize) {
+        let Some(ask) = self.run_ask.take() else {
+            return;
+        };
+        if let Some((_, args)) = ask.choices.into_iter().nth(index) {
+            self.run_git_in_view(args);
+        }
+    }
+
+    /// Cancel or Esc in the open question: nothing runs.
+    pub fn cancel_run_ask(&mut self) {
+        self.run_ask = None;
     }
 
     /// Run `steps` (git arguments, one command after the other) in the
@@ -6350,5 +6503,242 @@ pub(crate) mod tests {
         // A button that is not there does nothing.
         app.run_button_in_view(7);
         assert_eq!(app.log.len(), 1);
+    }
+
+    #[test]
+    fn fetch_pull_and_push_in_the_view_follow_the_state_of_the_branch() {
+        use crate::domain::remote::Remote;
+        let backend = Arc::new(FakeBackend::default());
+        *backend.details.lock().unwrap() = Some(Details::default());
+        let mut app = app_with(backend.clone(), None);
+        app.cards.push(Card::new(PathBuf::from("/x/a")));
+        app.open_repo_view(Path::new("/x/a"));
+        settle(&mut app, |a| {
+            a.repo_view.as_ref().unwrap().details.is_some()
+        });
+        // The card is read again after every command: git and the card
+        // say the same.
+        let state = |app: &mut App, snap: Snapshot| {
+            settle(app, |a| !a.is_busy(Path::new("/x/a")));
+            app.handle_events();
+            *backend.snapshot.lock().unwrap() = Some(snap.clone());
+            app.cards[0].probe = Some(Ok(snap));
+        };
+        let tracking = |ahead, behind| {
+            let mut snap = snapshot(
+                Counts::default(),
+                Upstream::Tracking { ahead, behind },
+                &["main"],
+            );
+            snap.status.tracking = Some("origin/main".into());
+            snap
+        };
+        let new_branch = |remotes: &[&str]| {
+            let mut snap = snapshot(Counts::default(), Upstream::None, &["main"]);
+            snap.remotes = remotes
+                .iter()
+                .map(|name| Remote {
+                    name: (*name).to_owned(),
+                    url: String::new(),
+                })
+                .collect();
+            snap
+        };
+        let ran = || -> Vec<String> {
+            let runs = backend.runs.lock().unwrap();
+            runs.iter().map(|run| run.1.join(" ")).collect()
+        };
+        let wait = |app: &mut App, count: usize| {
+            settle(app, |_| backend.runs.lock().unwrap().len() >= count);
+        };
+        let said = |app: &App, text: &str| app.toasts.iter().any(|t| t.text == text);
+
+        // Not read yet: only Fetch runs. Its output is in the panel, and
+        // the view reads again.
+        app.pull_in_view();
+        app.push_in_view();
+        assert!(said(&app, "The repository is not read yet"));
+        assert!(app.log.is_empty());
+        let read = *backend.details_read.lock().unwrap();
+        app.fetch_in_view();
+        wait(&mut app, 1);
+        assert_eq!(ran(), ["fetch --all --prune"]);
+        assert_eq!(app.log.len(), 1);
+        settle(&mut app, |_| *backend.details_read.lock().unwrap() > read);
+
+        // Behind: Pull fast-forwards, Push has nothing to push.
+        state(&mut app, tracking(0, 2));
+        app.pull_in_view();
+        wait(&mut app, 2);
+        assert_eq!(ran()[1], "pull --ff-only");
+        app.push_in_view();
+        assert!(said(&app, "Nothing to push; the branch is behind"));
+        assert!(app.confirm.is_none() && app.run_ask.is_none());
+
+        // Ahead: Push pushes.
+        state(&mut app, tracking(1, 0));
+        app.push_in_view();
+        wait(&mut app, 3);
+        assert_eq!(ran()[2], "push");
+
+        // Both moved: Pull asks how, and Cancel runs nothing.
+        state(&mut app, tracking(2, 3));
+        app.pull_in_view();
+        let ask = app.run_ask.clone().expect("asks");
+        assert_eq!(ask.title, "The branch and its upstream both moved");
+        let labels: Vec<&str> = ask.choices.iter().map(|c| c.0.as_str()).collect();
+        assert_eq!(labels, ["Rebase onto upstream", "Merge upstream"]);
+        app.cancel_run_ask();
+        assert!(app.run_ask.is_none());
+        app.pull_in_view();
+        app.answer_run_ask(0);
+        wait(&mut app, 4);
+        assert_eq!(ran()[3], "pull --rebase=merges --autostash");
+        assert!(app.run_ask.is_none());
+        state(&mut app, tracking(2, 3));
+        app.pull_in_view();
+        app.answer_run_ask(1);
+        wait(&mut app, 5);
+        assert_eq!(ran()[4], "pull --no-rebase --no-edit --autostash");
+
+        // Parted: Push is a force push, and asks first.
+        state(&mut app, tracking(2, 3));
+        app.push_in_view();
+        let pending = app.confirm.clone().expect("asks");
+        assert_eq!(
+            pending.ask,
+            Some((
+                "Force push".to_owned(),
+                "Force push main to origin/main? 3 commits on origin/main are replaced.".to_owned()
+            ))
+        );
+        app.cancel_run();
+        assert_eq!(ran().len(), 5);
+        app.push_in_view();
+        app.confirm_run();
+        wait(&mut app, 6);
+        assert_eq!(ran()[5], "push --force-with-lease --force-if-includes");
+
+        // No upstream: the branch is published, on origin or the only
+        // remote; several without origin are asked for.
+        state(&mut app, new_branch(&["fork", "origin"]));
+        app.push_in_view();
+        wait(&mut app, 7);
+        assert_eq!(ran()[6], "push -u origin HEAD");
+        state(&mut app, new_branch(&["fork", "mirror"]));
+        app.push_in_view();
+        let ask = app.run_ask.clone().expect("asks");
+        assert_eq!(ask.title, "Publish main to");
+        let labels: Vec<&str> = ask.choices.iter().map(|c| c.0.as_str()).collect();
+        assert_eq!(labels, ["fork", "mirror"]);
+        app.answer_run_ask(1);
+        wait(&mut app, 8);
+        assert_eq!(ran()[7], "push -u mirror HEAD");
+        state(&mut app, new_branch(&[]));
+        app.push_in_view();
+        assert!(said(&app, "The repository has no remote"));
+        app.pull_in_view();
+        assert!(said(&app, "The branch has no upstream"));
+
+        // A gone upstream: neither.
+        let mut gone = snapshot(Counts::default(), Upstream::Gone, &["main"]);
+        gone.status.tracking = Some("origin/main".into());
+        state(&mut app, gone);
+        app.pull_in_view();
+        app.push_in_view();
+        assert!(said(&app, "The upstream branch is gone"));
+
+        // A stopped operation: only Fetch.
+        let mut stopped = tracking(1, 1);
+        stopped.state = RepoState::Rebasing;
+        state(&mut app, stopped);
+        app.pull_in_view();
+        app.push_in_view();
+        assert!(said(&app, "Not while an operation is stopped"));
+        assert!(app.confirm.is_none() && app.run_ask.is_none());
+        assert_eq!(ran().len(), 8);
+        app.fetch_in_view();
+        wait(&mut app, 9);
+        assert_eq!(ran()[8], "fetch --all --prune");
+
+        // Closing the view closes its question.
+        state(&mut app, tracking(2, 3));
+        app.pull_in_view();
+        assert!(app.run_ask.is_some());
+        app.close_repo_view();
+        assert!(app.run_ask.is_none());
+        app.fetch_in_view();
+        app.pull_in_view();
+        app.push_in_view();
+        assert_eq!(ran().len(), 9, "no view, nothing runs");
+    }
+
+    #[test]
+    fn a_pull_git_cannot_fast_forward_asks_how_to_pull() {
+        let backend = Arc::new(FakeBackend::default());
+        *backend.details.lock().unwrap() = Some(Details::default());
+        // The upstream moved since the card was read: it knows of nothing
+        // to pull.
+        let mut snap = snapshot(
+            Counts::default(),
+            Upstream::Tracking {
+                ahead: 1,
+                behind: 0,
+            },
+            &["main"],
+        );
+        snap.status.tracking = Some("origin/main".into());
+        *backend.snapshot.lock().unwrap() = Some(snap.clone());
+        let mut app = app_with(backend.clone(), None);
+        let mut card = Card::new(PathBuf::from("/x/a"));
+        card.probe = Some(Ok(snap));
+        app.cards.push(card);
+        app.open_repo_view(Path::new("/x/a"));
+        settle(&mut app, |a| {
+            a.repo_view.as_ref().unwrap().details.is_some()
+        });
+        let failed = |text: &str| {
+            SectionState::Done(ProcessOutput {
+                exit_code: Some(128),
+                stdout: String::new(),
+                stderr: text.to_owned(),
+            })
+        };
+
+        // Any other failure only shows in the output.
+        app.pull_in_view();
+        assert!(app.run_ask.is_none());
+        let run = *app.view_runs.keys().next().unwrap();
+        app.handle_event(Event::Section {
+            run,
+            repo: "/x/a".into(),
+            state: failed("fatal: unable to access 'https://example.org/x.git/'\n"),
+        });
+        assert!(app.run_ask.is_none());
+        assert!(app.view_runs.is_empty());
+
+        app.pull_in_view();
+        let run = *app.view_runs.keys().next().unwrap();
+        app.handle_event(Event::Section {
+            run,
+            repo: "/x/a".into(),
+            state: failed(
+                "hint: Diverging branches can't be fast-forwarded, you need to either:\n\
+                 fatal: Not possible to fast-forward, aborting.\n",
+            ),
+        });
+        let ask = app.run_ask.clone().expect("asks how to pull");
+        assert_eq!(ask.choices.len(), 2);
+        assert_eq!(
+            ask.choices[0].1.join(" "),
+            "pull --rebase=merges --autostash"
+        );
+        // The answer runs like one picked at once.
+        app.answer_run_ask(1);
+        settle(&mut app, |_| {
+            let runs = backend.runs.lock().unwrap();
+            runs.iter()
+                .any(|run| run.1.join(" ") == "pull --no-rebase --no-edit --autostash")
+        });
     }
 }

@@ -3545,3 +3545,124 @@ fn the_repository_view_has_the_card_buttons_on_its_head_line() {
     settle(&mut h, |_| *backend.details_read.lock().unwrap() > read);
     assert!(h.state().repo_view.is_some());
 }
+
+#[test]
+fn the_repository_view_fetches_pulls_and_pushes_from_its_head_line() {
+    use crate::domain::details::Details;
+    use crate::domain::repo::Snapshot;
+    use egui_kittest::kittest::NodeT;
+    let backend = Arc::new(FakeBackend::default());
+    *backend.details.lock().unwrap() = Some(Details::default());
+    let mut app = marked_app(backend.clone(), &[]);
+    app.config.buttons.clear();
+    let mut h = harness(app);
+    h.run();
+    view_open(&mut h);
+    // What git says first, then what the card knows: a probe in between
+    // reads the same.
+    let state = |h: &mut Harness<'static, App>, snap: Snapshot| {
+        *backend.snapshot.lock().unwrap() = Some(snap.clone());
+        settle(h, |a| !a.is_busy(std::path::Path::new("/repo")));
+        h.run();
+        h.state_mut().cards[0].probe = Some(Ok(snap));
+        h.run();
+    };
+    let tracking = |ahead, behind| {
+        let mut snap = snapshot(
+            Counts::default(),
+            Upstream::Tracking { ahead, behind },
+            &["main"],
+        );
+        snap.status.tracking = Some("origin/main".into());
+        snap
+    };
+    let off =
+        |h: &Harness<'static, App>, label: &str| button(h, label).accesskit_node().is_disabled();
+    // The window fetches in the background too: that is not what was
+    // clicked.
+    let clicked = || -> Vec<String> {
+        let runs = backend.runs.lock().unwrap();
+        runs.iter()
+            .map(|run| run.1.join(" "))
+            .filter(|line| !line.starts_with("fetch"))
+            .collect()
+    };
+
+    // The three are on the line of Refresh, in this order. A branch
+    // without upstream in a repository without remote: only Fetch.
+    let line = button(&h, "Refresh").rect().center().y;
+    let rects = ["Fetch", "Pull", "Push"].map(|label| button(&h, label).rect());
+    for rect in rects {
+        assert!((rect.center().y - line).abs() < 6.0, "{rect:?}");
+    }
+    assert!(rects[0].right() < rects[1].left());
+    assert!(rects[1].right() < rects[2].left());
+    assert!(!off(&h, "Fetch"));
+    assert!(off(&h, "Pull"));
+    assert!(off(&h, "Push"));
+    assert!(h.state().log.is_empty());
+    button(&h, "Fetch").click();
+    h.run();
+    assert_eq!(h.state().log.len(), 1, "the fetch is in the output panel");
+
+    // Behind: Pull fast-forwards, and there is nothing to push.
+    state(&mut h, tracking(0, 2));
+    assert!(off(&h, "Push"));
+    let read = *backend.details_read.lock().unwrap();
+    button(&h, "Pull").click();
+    h.run();
+    settle(&mut h, |_| clicked().len() == 1);
+    assert_eq!(clicked()[0], "pull --ff-only");
+    // The view is read again when the command is done.
+    settle(&mut h, |_| *backend.details_read.lock().unwrap() > read);
+
+    // Ahead: Push pushes.
+    state(&mut h, tracking(1, 0));
+    button(&h, "Push").click();
+    h.run();
+    settle(&mut h, |_| clicked().len() == 2);
+    assert_eq!(clicked()[1], "push");
+
+    // Both moved: Pull asks how. Esc runs nothing and leaves the view open.
+    state(&mut h, tracking(2, 3));
+    button(&h, "Pull").click();
+    h.run();
+    h.get_by_label("The branch and its upstream both moved");
+    button(&h, "Rebase onto upstream");
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(h.state().run_ask.is_none());
+    assert!(h.state().repo_view.is_some());
+    assert_eq!(clicked().len(), 2);
+    button(&h, "Pull").click();
+    h.run();
+    button(&h, "Merge upstream").click();
+    h.run();
+    assert!(h.state().run_ask.is_none());
+    settle(&mut h, |_| clicked().len() == 3);
+    assert_eq!(clicked()[2], "pull --no-rebase --no-edit --autostash");
+
+    // Parted: Push reads Force push, and asks first.
+    state(&mut h, tracking(2, 3));
+    assert!(
+        h.query_by_role_and_label(egui::accesskit::Role::Button, "Push")
+            .is_none()
+    );
+    button(&h, "Force push").click();
+    h.run();
+    assert!(h.state().confirm.is_some());
+    h.get_by_label_contains("3 commits on origin/main are replaced.");
+    assert_eq!(clicked().len(), 3, "nothing ran yet");
+    button(&h, "Run").click();
+    h.run();
+    settle(&mut h, |_| clicked().len() == 4);
+    assert_eq!(clicked()[3], "push --force-with-lease --force-if-includes");
+
+    // A stopped operation leaves Fetch only.
+    let mut stopped = tracking(1, 1);
+    stopped.state = crate::domain::status::RepoState::Merging;
+    state(&mut h, stopped);
+    assert!(!off(&h, "Fetch"));
+    assert!(off(&h, "Pull"));
+    assert!(off(&h, "Push"));
+}

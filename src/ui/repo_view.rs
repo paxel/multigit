@@ -14,6 +14,7 @@ use crate::domain::rewrite::{ResetMode, RewriteAct, meld_parent};
 use crate::domain::staging::{FileAct, FileState, Staged, StashAct, files_of, staged};
 use crate::domain::status::RepoState;
 use crate::domain::stopped::{Side, StopAct, stop_acts, stopped_text};
+use crate::domain::sync::{Pull, Push};
 use crate::ui::app::{App, RepoView};
 use crate::ui::text_menu::{self, TextOf};
 use crate::ui::view::{BoardAction, card_buttons, ok_color};
@@ -65,6 +66,12 @@ enum Act {
     Stop(StopAct),
     /// Solve the conflicted file at this path with one side's version.
     Take(Side, String),
+    /// Fetch all remotes of the repository.
+    Fetch,
+    /// Pull the checked-out branch.
+    Pull,
+    /// Push the checked-out branch.
+    Push,
     /// Run the card button with this index in the repository.
     Button(usize),
     /// The end of the commit list came into view.
@@ -110,6 +117,49 @@ impl App {
                     if ui.button(stop_act.label()).on_hover_text(hover).clicked() {
                         act = Some(Act::Stop(*stop_act));
                     }
+                }
+                let fetch = ui
+                    .button("Fetch")
+                    .on_hover_text("Fetch all remotes, and forget branches that are gone there");
+                if fetch.clicked() {
+                    act = Some(Act::Fetch);
+                }
+                let pull = self.view_pull();
+                let why = match pull {
+                    Pull::No(why) => Some(why),
+                    Pull::FastForward | Pull::Ask => None,
+                };
+                let hover = if pull == Pull::Ask {
+                    "The branch and its upstream both moved: rebase or merge"
+                } else {
+                    "Fast-forward the branch to its upstream"
+                };
+                let pull = ui
+                    .add_enabled(why.is_none(), egui::Button::new("Pull"))
+                    .on_hover_text(hover)
+                    .on_disabled_hover_text(why.unwrap_or_default());
+                if pull.clicked() {
+                    act = Some(Act::Pull);
+                }
+                let push = self.view_push();
+                let (why, hover) = match &push {
+                    Push::No(why) => (Some(*why), ""),
+                    Push::Plain => (None, "Push the branch to its upstream"),
+                    Push::Force { .. } => (
+                        None,
+                        "The branch parted from its upstream: replace it there, after asking",
+                    ),
+                    Push::Publish(_) | Push::AskRemote(_) => (
+                        None,
+                        "Publish the branch: push it and make that its upstream",
+                    ),
+                };
+                let push = ui
+                    .add_enabled(why.is_none(), egui::Button::new(push.label()))
+                    .on_hover_text(hover)
+                    .on_disabled_hover_text(why.unwrap_or_default());
+                if push.clicked() {
+                    act = Some(Act::Push);
                 }
                 // The card's buttons, drawn as on the card. Buttons added
                 // to this line go before them.
@@ -177,6 +227,7 @@ impl App {
             // Esc in a question or dialog over the view is theirs.
             let over = self.confirm.is_some()
                 || self.meld.is_some()
+                || self.run_ask.is_some()
                 || self.commit_dialog.is_some()
                 || self.stash_prompt.is_some();
             if !over && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -208,6 +259,9 @@ impl App {
             Some(Act::File(file_act, path)) => self.file_act(file_act, &path),
             Some(Act::Stop(stop_act)) => self.stop_act(stop_act),
             Some(Act::Take(side, path)) => self.take_side(side, &path),
+            Some(Act::Fetch) => self.fetch_in_view(),
+            Some(Act::Pull) => self.pull_in_view(),
+            Some(Act::Push) => self.push_in_view(),
             Some(Act::Button(index)) => self.run_button_in_view(index),
             Some(Act::More) => self.load_more_commits(),
             Some(Act::Run(first)) => self.unfold_graph_run(&first),
@@ -217,8 +271,35 @@ impl App {
             None => {}
         }
         self.meld_window(ui);
+        self.run_ask_window(ui);
         self.commit_dialog_window(ui);
         self.stash_prompt_window(ui);
+    }
+
+    /// The question how to pull, or where to publish, when it is open:
+    /// its entries and Cancel.
+    fn run_ask_window(&mut self, ui: &Ui) {
+        let Some(ask) = &self.run_ask else {
+            return;
+        };
+        let (mut picked, mut cancel) = (None, false);
+        egui::Modal::new(egui::Id::unique("run-ask")).show(ui.ctx(), |ui| {
+            ui.set_width(420.0);
+            ui.heading(&ask.title);
+            for (index, (label, _)) in ask.choices.iter().enumerate() {
+                if ui.button(label).clicked() {
+                    picked = Some(index);
+                }
+            }
+            ui.separator();
+            cancel |= ui.button("Cancel").clicked();
+            cancel |= ui.input(|i| i.key_pressed(egui::Key::Escape));
+        });
+        if let Some(index) = picked {
+            self.answer_run_ask(index);
+        } else if cancel {
+            self.cancel_run_ask();
+        }
     }
 }
 

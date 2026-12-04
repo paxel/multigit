@@ -59,6 +59,10 @@ pub fn on_key(app: &mut App, key: KeyEvent) {
         super::repo::meld_key(app, key);
         return;
     }
+    if app.run_ask.is_some() {
+        super::repo::run_ask_key(app, key);
+        return;
+    }
     if app.commit_dialog.is_some() {
         super::commit::key(app, key);
         return;
@@ -269,6 +273,12 @@ pub fn on_mouse(app: &mut App, mouse: MouseEvent) {
     if app.meld.is_some() {
         if let MouseEventKind::Down(_) = mouse.kind {
             super::repo::meld_click(app, mouse.row);
+        }
+        return;
+    }
+    if app.run_ask.is_some() {
+        if let MouseEventKind::Down(_) = mouse.kind {
+            super::repo::run_ask_click(app, mouse.row);
         }
         return;
     }

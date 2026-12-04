@@ -20,6 +20,10 @@ pub enum Action {
     Sort(SortKey),
     /// Card button `n` on every marked row.
     ButtonOnMarked(usize),
+    /// Publish the branch of every marked row that has a new one.
+    PublishMarked,
+    /// Take every marked row whose upstream is gone back to main.
+    BackMarked,
     /// Card button `n` in the repository of the open view.
     Button(usize),
     /// Put this text on the clipboard.
@@ -161,6 +165,8 @@ pub fn perform(app: &mut App, action: Action) {
         Action::Nothing => {}
         Action::Sort(key) => app.sort = key,
         Action::ButtonOnMarked(index) => app.run_button_on_marked(index),
+        Action::PublishMarked => app.publish_marked(),
+        Action::BackMarked => app.back_marked(),
         Action::Button(index) => app.run_button_in_view(index),
         Action::Copy(text) => copy(app, text),
         Action::CopyFetchError(path) => {

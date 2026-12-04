@@ -6,7 +6,9 @@ use crate::application::engine::{Backend, Engine, Event, FETCH_ARGS, Notify, Pro
 use crate::application::music::Music;
 use crate::application::schedule::{Due, Schedule};
 use crate::domain::audio::{self, SAMPLE_RATE, Sound};
-use crate::domain::back::{BackToMain, LocalChanges, back_line, known_main, stopped_in, way_back};
+use crate::domain::back::{
+    BackToMain, LocalChanges, back_line, back_skip, can_go_back, known_main, stopped_in, way_back,
+};
 use crate::domain::board::{SortKey, Sorted, compare, is_ahead, matches_filter};
 use crate::domain::checkout::{
     Checkout, STASH_AND_CHECK_OUT, checkouts, refused_for_changes, stash_before, stash_question,
@@ -26,7 +28,7 @@ use crate::domain::graph::GraphData;
 use crate::domain::history::History;
 use crate::domain::kawaii;
 use crate::domain::naming::{board_order, title};
-use crate::domain::output::{OutputLog, ProcessOutput, SectionState};
+use crate::domain::output::{OutputLog, ProcessOutput, SectionState, skipped_line, skipped_title};
 use crate::domain::remote::host_and_path;
 use crate::domain::repo::{FetchError, ProbeError, Snapshot};
 use crate::domain::rewrite::{
@@ -43,8 +45,9 @@ use crate::domain::staging::{
 use crate::domain::status::{Head, RepoState, Upstream};
 use crate::domain::stopped::{Side, StopAct, abort_question, take_steps};
 use crate::domain::sync::{
-    Pull, Push, RECONCILE_TITLE, Reconcile, both_moved, force_push_args, force_push_question,
-    publish_args, publish_title, pull_args, pull_way, push_args, push_way,
+    Pull, Push, RECONCILE_TITLE, Reconcile, both_moved, can_publish, force_push_args,
+    force_push_question, publish_args, publish_title, publish_unasked, pull_args, pull_way,
+    push_args, push_way,
 };
 use crate::infrastructure::audio::decode;
 use crate::infrastructure::desktop::{scratch_dir, write_scratch_file};
@@ -404,10 +407,21 @@ pub enum MarkBy {
     Dirty,
     Behind,
     Ahead,
+    /// On a branch without upstream that can be published.
+    New,
+    /// On a branch whose upstream is gone, which is not the main branch.
+    Gone,
 }
 
 impl MarkBy {
-    pub const EACH: [MarkBy; 4] = [MarkBy::All, MarkBy::Dirty, MarkBy::Behind, MarkBy::Ahead];
+    pub const EACH: [MarkBy; 6] = [
+        MarkBy::All,
+        MarkBy::Dirty,
+        MarkBy::Behind,
+        MarkBy::Ahead,
+        MarkBy::New,
+        MarkBy::Gone,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -415,6 +429,8 @@ impl MarkBy {
             MarkBy::Dirty => "dirty",
             MarkBy::Behind => "behind",
             MarkBy::Ahead => "ahead",
+            MarkBy::New => "new",
+            MarkBy::Gone => "gone",
         }
     }
 
@@ -425,6 +441,8 @@ impl MarkBy {
             MarkBy::Dirty => "the repositories with changes or an operation in progress",
             MarkBy::Behind => "the repositories with unpulled commits",
             MarkBy::Ahead => "the repositories with unpushed commits",
+            MarkBy::New => "the repositories whose branch has no upstream",
+            MarkBy::Gone => "the repositories whose upstream is gone",
         }
     }
 
@@ -434,6 +452,8 @@ impl MarkBy {
             MarkBy::Dirty => card.is_dirty(),
             MarkBy::Behind => card.is_behind(),
             MarkBy::Ahead => card.is_ahead(),
+            MarkBy::New => card.snapshot().is_some_and(can_publish),
+            MarkBy::Gone => card.snapshot().is_some_and(can_go_back),
         }
     }
 }
@@ -1743,8 +1763,8 @@ impl<G: Default> App<G> {
 
     /// A filter button: show only the cards that fit it, as they fit it
     /// now and later; `All` shows all. Like radio buttons, the same one
-    /// again changes nothing. Dirty, behind and ahead mark the cards they
-    /// show and unmark the ones they hide; all leaves the marks alone.
+    /// again changes nothing. All but `All` mark the cards they show and
+    /// unmark the ones they hide; `All` leaves the marks alone.
     pub fn filter_by(&mut self, by: MarkBy) {
         if self.filtered_by() == by {
             return;
@@ -2977,6 +2997,91 @@ impl<G: Default> App<G> {
             let repos = self.marked_repos();
             self.start_run(&button.args, repos);
         }
+    }
+
+    /// The marked cards the board shows, each with what `fit` says of its
+    /// snapshot: what to do there, or why it is skipped.
+    fn sort_marked<T>(
+        &self,
+        fit: impl Fn(&Snapshot) -> Result<T, &'static str>,
+    ) -> Vec<(PathBuf, Result<T, &'static str>)> {
+        self.shown_cards()
+            .into_iter()
+            .filter(|card| self.marked.contains(&card.path))
+            .map(|card| {
+                let fits = card.snapshot().map_or(Err("no status"), &fit);
+                (card.path.clone(), fits)
+            })
+            .collect()
+    }
+
+    /// The skipped repositories of an action on the marked ones, as a run
+    /// of the output panel that is done at once: a line for each.
+    fn log_skipped(&mut self, action: &str, skipped: &[(PathBuf, &'static str)]) {
+        if skipped.is_empty() {
+            return;
+        }
+        let repos: Vec<PathBuf> = skipped.iter().map(|(repo, _)| repo.clone()).collect();
+        let id = self.log.start(&skipped_title(action), &repos);
+        for (repo, reason) in skipped {
+            let out = ProcessOutput {
+                exit_code: Some(0),
+                stdout: format!("{}\n", skipped_line(&title(repo), reason)),
+                stderr: String::new(),
+            };
+            self.log.update(id, repo, SectionState::Done(out));
+        }
+    }
+
+    /// Publish on all marked cards: each branch without upstream is
+    /// pushed with its upstream set, as [`App::publish`] does it. Nobody
+    /// is asked: the other repositories are skipped, the ones with several
+    /// remotes and no `origin` too, and the output panel names them.
+    pub fn publish_marked(&mut self) {
+        let mut fitting = Vec::new();
+        let mut skipped = Vec::new();
+        for (repo, fits) in self.sort_marked(publish_unasked) {
+            match fits {
+                Ok(remote) => fitting.push((repo, remote)),
+                Err(reason) => skipped.push((repo, reason)),
+            }
+        }
+        if fitting.is_empty() {
+            if !skipped.is_empty() {
+                self.toast("No marked repository has a new branch");
+            }
+            return;
+        }
+        for (repo, remote) in fitting {
+            self.run_git_in(repo, publish_args(&remote));
+        }
+        self.log_skipped("Publish", &skipped);
+    }
+
+    /// Back to main on all marked cards: each on a branch whose upstream
+    /// is gone goes back as [`App::back_to_main`] does it. Nobody is
+    /// asked: one whose local changes stop the switch is left as it is and
+    /// says so. The output panel names the other repositories as skipped.
+    pub fn back_marked(&mut self) {
+        let fits = |snapshot: &Snapshot| back_skip(snapshot).map_or(Ok(()), Err);
+        let mut fitting = Vec::new();
+        let mut skipped = Vec::new();
+        for (repo, fits) in self.sort_marked(fits) {
+            match fits {
+                Ok(()) => fitting.push(repo),
+                Err(reason) => skipped.push((repo, reason)),
+            }
+        }
+        if fitting.is_empty() {
+            if !skipped.is_empty() {
+                self.toast("No marked repository has a gone upstream");
+            }
+            return;
+        }
+        for repo in fitting {
+            self.back_to_main(&repo, LocalChanges::Skip);
+        }
+        self.log_skipped("Back to main", &skipped);
     }
 
     /// Apply all worker events.
@@ -6889,6 +6994,184 @@ pub(crate) mod tests {
         app.publish(Path::new("/x/a"));
         assert!(app.run_ask.is_none() && app.confirm.is_none());
         assert_eq!(ran().len(), 2);
+    }
+
+    #[test]
+    fn publish_and_back_to_main_run_on_the_marked_cards_they_fit() {
+        use crate::domain::remote::Remote;
+        let backend = Arc::new(FakeBackend::default());
+        let mut app = app_with(backend.clone(), None);
+        let names = ["a", "b", "c", "d", "e", "f", "g"];
+        let path = |name: &str| PathBuf::from(format!("/x/{name}"));
+        for name in names {
+            app.cards.push(Card::new(path(name)));
+        }
+        let new_branch = |remotes: &[&str]| {
+            let mut snap = snapshot(Counts::default(), Upstream::None, &["main"]);
+            snap.remotes = remotes
+                .iter()
+                .map(|name| Remote {
+                    name: (*name).to_owned(),
+                    url: String::new(),
+                })
+                .collect();
+            snap
+        };
+        let gone = |branch: &str| {
+            let mut snap = snapshot(Counts::default(), Upstream::Gone, &["main", "topic"]);
+            snap.status.head = Head::Branch(branch.into());
+            snap.status.tracking = Some(format!("origin/{branch}"));
+            snap.remote_heads = vec!["origin/main".to_owned()];
+            snap.remotes = new_branch(&["origin"]).remotes;
+            snap
+        };
+        // a and b have a new branch, b with nobody to ask; c and g are on
+        // a branch whose upstream is gone; d is on main, whose upstream
+        // is gone; e has no remote; f is not read yet. The cards are read
+        // again after every command, so they are set before each press.
+        let set = |app: &mut App| {
+            settle(app, |a| names.iter().all(|name| !a.is_busy(&path(name))));
+            app.handle_events();
+            let states = [
+                Some(new_branch(&["upstream"])),
+                Some(new_branch(&["fork", "mirror"])),
+                Some(gone("topic")),
+                Some(gone("main")),
+                Some(new_branch(&[])),
+                None,
+                Some(gone("topic")),
+            ];
+            for (card, state) in app.cards.iter_mut().zip(states) {
+                card.probe = state.map(Ok);
+            }
+        };
+        let ran = || -> Vec<(PathBuf, String)> {
+            let runs = backend.runs.lock().unwrap();
+            let mut ran: Vec<_> = runs
+                .iter()
+                .map(|run| (run.0.clone(), run.1.join(" ")))
+                .collect();
+            ran.sort();
+            ran
+        };
+        let wait = |app: &mut App, count: usize| {
+            settle(app, |_| backend.runs.lock().unwrap().len() >= count);
+        };
+        let toasts = |app: &App| -> Vec<String> {
+            app.toasts.iter().map(|toast| toast.text.clone()).collect()
+        };
+
+        // The marks and the filters: new is what can be published, gone
+        // what can go back to main.
+        set(&mut app);
+        assert_eq!(app.filter_count(MarkBy::New), 2);
+        assert_eq!(app.filter_count(MarkBy::Gone), 2);
+        app.press_mark(MarkBy::New, false);
+        assert_eq!(app.marked_repos(), [path("a"), path("b")]);
+        app.press_mark(MarkBy::Gone, false);
+        assert_eq!(app.marked_repos(), [path("c"), path("g")]);
+        app.filter_by(MarkBy::Gone);
+        assert_eq!(app.shown_cards().len(), 2);
+        assert_eq!(app.marked_repos(), [path("c"), path("g")]);
+        app.filter_by(MarkBy::New);
+        assert_eq!(app.marked_repos(), [path("a"), path("b")]);
+        app.filter_by(MarkBy::All);
+
+        // Nothing marked: nothing, and nothing to say.
+        app.press_mark(MarkBy::All, true);
+        app.publish_marked();
+        app.back_marked();
+        assert!(app.log.is_empty() && app.toasts.is_empty());
+
+        // Nothing marked fits: a toast, and no run.
+        app.marked.insert(path("c"));
+        app.publish_marked();
+        assert_eq!(toasts(&app), ["No marked repository has a new branch"]);
+        app.marked.clear();
+        app.marked.insert(path("a"));
+        app.back_marked();
+        assert_eq!(
+            toasts(&app).last().map(String::as_str),
+            Some("No marked repository has a gone upstream")
+        );
+        assert!(app.log.is_empty());
+        assert!(ran().is_empty());
+
+        // Publish: all but g are marked. One run for a, as a click on its
+        // `no upstream` starts it, and one that names the skipped.
+        for name in ["a", "b", "c", "d", "e", "f"] {
+            app.marked.insert(path(name));
+        }
+        app.publish_marked();
+        assert!(
+            app.run_ask.is_none() && app.confirm.is_none(),
+            "nobody asks"
+        );
+        assert_eq!(app.log.len(), 2);
+        let commands: Vec<&str> = app.log.runs().map(|run| run.command.as_str()).collect();
+        assert_eq!(commands, ["push -u upstream HEAD", "# Publish: skipped"]);
+        let skipped = app.log.last().unwrap();
+        assert_eq!(skipped.outcome(), Some(true), "done at once, no failure");
+        assert_eq!(
+            skipped.text("# Publish: skipped", None),
+            "# Publish: skipped\n\
+             \n== /x/b (exit 0) ==\nb: skipped, several remotes and no origin\n\
+             \n== /x/c (exit 0) ==\nc: skipped, the branch has an upstream\n\
+             \n== /x/d (exit 0) ==\nd: skipped, the branch has an upstream\n\
+             \n== /x/e (exit 0) ==\ne: skipped, no remote\n\
+             \n== /x/f (exit 0) ==\nf: skipped, no status\n"
+        );
+        wait(&mut app, 1);
+        assert_eq!(ran(), [(path("a"), "push -u upstream HEAD".to_owned())]);
+
+        // Back to main: c and g go, and local changes would be skipped
+        // there without a question.
+        set(&mut app);
+        app.marked.insert(path("g"));
+        app.marked.remove(&path("f"));
+        app.log.clear();
+        app.back_marked();
+        assert!(
+            app.run_ask.is_none() && app.confirm.is_none(),
+            "nobody asks"
+        );
+        let commands: Vec<&str> = app.log.runs().map(|run| run.command.as_str()).collect();
+        let back = "switch main && git pull --ff-only && git branch -d topic";
+        assert_eq!(commands, [back, back, "# Back to main: skipped"]);
+        assert_eq!(
+            app.log
+                .last()
+                .unwrap()
+                .text("# Back to main: skipped", None),
+            "# Back to main: skipped\n\
+             \n== /x/a (exit 0) ==\na: skipped, the upstream is not gone\n\
+             \n== /x/b (exit 0) ==\nb: skipped, the upstream is not gone\n\
+             \n== /x/d (exit 0) ==\nd: skipped, on the main branch\n\
+             \n== /x/e (exit 0) ==\ne: skipped, the upstream is not gone\n"
+        );
+        wait(&mut app, 3);
+        assert_eq!(
+            ran(),
+            [
+                (path("a"), "push -u upstream HEAD".to_owned()),
+                (path("c"), "back origin topic Skip".to_owned()),
+                (path("g"), "back origin topic Skip".to_owned()),
+            ]
+        );
+        set(&mut app);
+        assert!(app.confirm.is_none(), "and nobody asks afterwards");
+
+        // A marked card the board hides is left alone.
+        app.log.clear();
+        app.marked.clear();
+        app.marked.insert(path("a"));
+        app.marked.insert(path("c"));
+        app.filter = "c".to_owned();
+        app.publish_marked();
+        assert!(app.log.is_empty());
+        app.filter = "a".to_owned();
+        app.publish_marked();
+        assert_eq!(app.log.len(), 1, "no run for skipped ones: there are none");
     }
 
     #[test]

@@ -547,6 +547,28 @@ impl App {
                 self.run_button_on_marked(i);
             }
         }
+        // Fixed, after the card buttons: each runs where it fits.
+        if ui
+            .add_enabled(any_marked, egui::Button::new("Publish"))
+            .on_hover_text(
+                "Publish the branches without upstream of the marked repositories.\n\
+                 The other marked repositories are skipped.",
+            )
+            .clicked()
+        {
+            self.publish_marked();
+        }
+        if ui
+            .add_enabled(any_marked, egui::Button::new("Back to main"))
+            .on_hover_text(
+                "Take the marked repositories whose upstream is gone back to main:\n\
+                 switch, pull, delete the merged branch.\n\
+                 The other marked repositories are skipped.",
+            )
+            .clicked()
+        {
+            self.back_marked();
+        }
         ui.separator();
         if ui.button("Settings").clicked() {
             self.settings_open = true;

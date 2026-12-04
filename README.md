@@ -329,14 +329,27 @@ emoji. A repository can be in several.
 - **Marking**: a click on a card marks it, a second click unmarks it; marked
   cards get a coloured border. The **Mark** buttons of the toolbar mark
   all, dirty (changes or an operation in progress), behind (unpulled
-  commits) or ahead (unpushed commits) of the shown cards and unmark the
-  other shown ones; a right click marks the other cards instead, so a right
-  click on **all** leaves nothing marked. They do not stay pressed. The
-  toolbar repeats the card buttons for all marked repositories.
-- **Filtering**: the **Filter** buttons all, dirty, behind and ahead work
-  like the station buttons of a radio: the clicked one stays pressed, and
-  the board shows only the cards that fit it, as their status changes.
-  Each button says how many cards it would show. Dirty, behind and ahead
+  commits), ahead (unpushed commits), new (a branch without upstream;
+  repositories on no branch or without a remote are left out) or gone (a
+  branch whose upstream is gone, but not the main branch) of the shown
+  cards and unmark the other shown ones; a right click marks the other
+  cards instead, so a right click on **all** leaves nothing marked. They do
+  not stay pressed. The toolbar repeats the card buttons for all marked
+  repositories.
+- **Publish** and **Back to main** stand after those buttons, for the dance
+  after pull requests in many repositories at once. **Publish** does in
+  every marked repository with a new branch what a click on its
+  `no upstream` does, **Back to main** in every marked repository whose
+  upstream is gone what a click on its `upstream gone` does. Each skips the
+  marked repositories it does not fit, and nothing asks: Publish skips a
+  repository with several remotes and no `origin`, Back to main leaves a
+  repository alone whose local changes stop the switch. The output panel
+  names every skipped repository and why. When no marked repository fits,
+  nothing runs.
+- **Filtering**: the **Filter** buttons all, dirty, behind, ahead, new and
+  gone work like the station buttons of a radio: the clicked one stays
+  pressed, and the board shows only the cards that fit it, as their status
+  changes. Each button says how many cards it would show. All but **all**
   mark the cards they show and unmark the ones they hide; a card that comes
   later is marked, one that leaves loses its mark. **all** leaves the marks
   as they are. The filter works together with the favorite and the filter
@@ -463,8 +476,10 @@ Plain keys act on the board; `?` shows them all:
 | space             | Mark or unmark the row                                 |
 | Enter             | Open the repository view (a double click too)          |
 | a, d, b, p        | Mark all, dirty, behind, ahead rows (p for push)       |
-| Alt+a, d, b, p    | Mark the other rows (Alt+a: none)                      |
+| n, u              | Mark new (no upstream), gone (upstream gone) rows      |
+| Alt+a, d, b, p    | Mark the other rows (Alt+a: none); Alt+n, Alt+u too    |
 | A, D, B, P        | Filter: all, dirty, behind, ahead rows                 |
+| N, U              | Filter: new, gone rows                                 |
 | /                 | Type into the filter field; Enter or Esc leaves it     |
 | Ctrl+U, click x   | Clear the filter text (Ctrl+U: in the filter field)    |
 | s                 | Sort                                                   |
@@ -474,7 +489,7 @@ Plain keys act on the board; `?` shows them all:
 | +                 | Add a repository, or the ones below a folder           |
 | S                 | Settings and About                                     |
 | 1 … 9             | Run that card button on the row                        |
-| m                 | Run a card button on all marked rows                   |
+| m                 | Card buttons, Publish, Back to main on the marked rows |
 | t                 | A shell in the row's folder; `exit` returns            |
 | o                 | Hide or show the output panel                          |
 | Tab               | Go to the output panel and back                        |
@@ -493,6 +508,11 @@ on the card in the window, whatever is marked; the key for it is **Publish**
 in the row's menu. A click on a row's `upstream gone`, or on the one under
 the table, takes that repository back to main in the same way; the key for
 it is **Back to main** in the row's menu.
+
+The list behind `m` has the card buttons for all marked rows and, after
+them, **Publish** and **Back to main** as in the window's toolbar: each
+runs in the marked rows it fits, asks nothing, and the output panel names
+the rows it skipped.
 
 The row's menu (`x` or a right click) has what a right click on a card has
 in the window: **Switch to**, **Create new branch**, **Switch to tag** and
@@ -587,9 +607,9 @@ completion or history list, which accepts that row.
 
 On the board, whatever names a key takes a click that does what the key
 does: in the toolbar the sort, the filter field (`/ filter` while it is
-empty), `? keys` and `q quit`, the mark keys `a d b p` (a right click marks
-the other rows, as Alt with the key) and the filter buttons `[A] [D] [B]
-[P]`; under the table the card buttons `1` … `9`; **Ctrl+S applies** and
+empty), `? keys` and `q quit`, the mark keys `a d b p n u` (a right click
+marks the other rows, as Alt with the key) and the filter buttons `[A] [D]
+[B] [P] [N] [U]`; under the table the card buttons `1` … `9`; **Ctrl+S applies** and
 **Esc cancels** while a commit waits for the marked rows; and in the output
 panel's title Tab, `o`, `e` and `C`. A click on a column heading sorts by
 that column: **repository** by name, **branch**, **tag**, **tree** dirty

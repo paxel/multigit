@@ -82,6 +82,23 @@ pub fn can_go_back(snapshot: &Snapshot) -> bool {
     way_back(snapshot, LocalChanges::Stop).is_some()
 }
 
+/// Why Back to main, run on many repositories, skips the one of
+/// `snapshot`; `None` where it goes back.
+pub fn back_skip(snapshot: &Snapshot) -> Option<&'static str> {
+    if can_go_back(snapshot) {
+        return None;
+    }
+    Some(if !matches!(snapshot.status.head, Head::Branch(_)) {
+        "not on a branch"
+    } else if snapshot.status.upstream != Upstream::Gone {
+        "the upstream is not gone"
+    } else if snapshot.state != RepoState::Normal {
+        "an operation is in progress"
+    } else {
+        "on the main branch"
+    })
+}
+
 /// What a click on `upstream gone` does, for the hover text.
 pub fn back_hint(snapshot: &Snapshot) -> String {
     let main = known_main(snapshot).unwrap_or("main");
@@ -280,6 +297,29 @@ mod tests {
             let other = snapshot(head, upstream, Some("origin/topic"));
             assert!(!can_go_back(&other), "{other:?}");
         }
+    }
+
+    #[test]
+    fn back_to_main_on_many_says_why_it_skips() {
+        let mut snap = gone("topic", "origin/topic");
+        snap.remote_heads = vec!["origin/main".into()];
+        assert_eq!(back_skip(&snap), None);
+        let mut main = gone("main", "origin/main");
+        main.remote_heads = vec!["origin/main".into()];
+        assert_eq!(back_skip(&main), Some("on the main branch"));
+        let mut stopped = snap.clone();
+        stopped.state = RepoState::Rebasing;
+        assert_eq!(back_skip(&stopped), Some("an operation is in progress"));
+        let tracking = Upstream::Tracking {
+            ahead: 0,
+            behind: 0,
+        };
+        for upstream in [Upstream::None, tracking] {
+            let other = snapshot(Head::Branch("topic".into()), upstream, None);
+            assert_eq!(back_skip(&other), Some("the upstream is not gone"));
+        }
+        let detached = snapshot(Head::Detached("abc1234".into()), Upstream::Gone, None);
+        assert_eq!(back_skip(&detached), Some("not on a branch"));
     }
 
     #[test]

@@ -4859,3 +4859,160 @@ fn a_click_on_upstream_gone_takes_that_row_back_to_main() {
     assert!(!labels(&app).contains(&entry));
     assert_eq!(count(), 3);
 }
+
+#[test]
+fn n_and_u_mark_and_filter_new_and_gone_rows_and_m_runs_publish_and_back_to_main() {
+    use super::state::Mode;
+    use crate::app::MarkBy;
+    use crate::domain::remote::Remote;
+    use crate::domain::status::Head;
+    let backend = Arc::new(FakeBackend::default());
+    let mut app = app_on_front::<Tui>(backend.clone(), Arc::new(FakeDesktop::default()), None);
+    for name in ["alpha", "beta", "gamma"] {
+        app.cards
+            .push(card(name, Counts::default(), Upstream::None));
+    }
+    let origin = vec![Remote {
+        name: "origin".to_owned(),
+        url: String::new(),
+    }];
+    // alpha is on a new branch, the upstream of beta's branch is gone,
+    // gamma has no remote.
+    let mut new = snapshot(Counts::default(), Upstream::None, &["main"]);
+    new.remotes = origin.clone();
+    let mut gone = snapshot(Counts::default(), Upstream::Gone, &["main", "topic"]);
+    gone.status.head = Head::Branch("topic".into());
+    gone.status.tracking = Some("origin/topic".into());
+    gone.remote_heads = vec!["origin/main".to_owned()];
+    gone.remotes = origin;
+    app.cards[0].probe = Some(Ok(new));
+    app.cards[1].probe = Some(Ok(gone));
+    let alpha = PathBuf::from("/repos/alpha");
+    let beta = PathBuf::from("/repos/beta");
+    let gamma = PathBuf::from("/repos/gamma");
+    let labels = |app: &App| -> Vec<String> {
+        let Mode::Menu(menu) = &app.gui.mode else {
+            panic!("no menu is open");
+        };
+        menu.shown().iter().map(|i| i.label.clone()).collect()
+    };
+    let ran = |at: usize| {
+        let (repo, args) = backend.runs.lock().unwrap()[at].clone();
+        (repo, args.join(" "))
+    };
+    let count = || backend.runs.lock().unwrap().len();
+
+    // The keys, drawn in the toolbar beside the others.
+    let lines = screen(&mut app, 120, 30);
+    assert!(shown(&lines, "mark a d b p n u"), "{lines:#?}");
+    assert!(shown(&lines, "[N] new (1) [U] gone (1)"), "{lines:#?}");
+    press(&mut app, KeyCode::Char('n'));
+    assert_eq!(app.marked_repos(), vec![alpha.clone()]);
+    alt(&mut app, 'n');
+    assert_eq!(app.marked_repos(), vec![beta.clone(), gamma.clone()]);
+    press(&mut app, KeyCode::Char('u'));
+    assert_eq!(app.marked_repos(), vec![beta.clone()]);
+    assert_eq!(app.status_filter, None, "marking never filters");
+    press(&mut app, KeyCode::Char('N'));
+    assert_eq!(app.status_filter, Some(MarkBy::New));
+    assert_eq!(app.shown_cards().len(), 1);
+    assert_eq!(app.marked_repos(), vec![alpha.clone()]);
+    press(&mut app, KeyCode::Char('U'));
+    assert_eq!(app.status_filter, Some(MarkBy::Gone));
+    assert_eq!(app.marked_repos(), vec![beta.clone()]);
+    press(&mut app, KeyCode::Char('A'));
+    assert_eq!(app.status_filter, None);
+
+    // They take clicks as the others do; a right click on a mark key
+    // marks the other rows.
+    let lines = screen(&mut app, 120, 30);
+    let n = column_of(&lines[1], " n ") + 1;
+    let u = column_of(&lines[1], " u ") + 1;
+    click(&mut app, n, 1);
+    assert_eq!(app.marked_repos(), vec![alpha.clone()]);
+    click(&mut app, u, 1);
+    assert_eq!(app.marked_repos(), vec![beta.clone()]);
+    right_click(&mut app, u, 1);
+    assert_eq!(app.marked_repos(), vec![alpha.clone(), gamma.clone()]);
+    click(&mut app, column_of(&lines[1], "[U]"), 1);
+    assert_eq!(app.status_filter, Some(MarkBy::Gone));
+    screen(&mut app, 120, 30);
+    click(&mut app, column_of(&lines[1], "[N]"), 1);
+    assert_eq!(app.status_filter, Some(MarkBy::New));
+    press(&mut app, KeyCode::Char('A'));
+
+    // Nothing marked: the menu has nothing to run.
+    alt(&mut app, 'a');
+    press(&mut app, KeyCode::Char('m'));
+    assert_eq!(labels(&app), ["mark repositories first"]);
+    press(&mut app, KeyCode::Esc);
+
+    // Publish and Back to main stand after the card buttons.
+    press(&mut app, KeyCode::Char('a'));
+    press(&mut app, KeyCode::Char('m'));
+    let entries = labels(&app);
+    assert_eq!(entries.len(), app.config.buttons.len() + 2);
+    assert_eq!(
+        entries[app.config.buttons.len()..],
+        ["Publish", "Back to main"]
+    );
+    let lines = screen(&mut app, 120, 30);
+    assert!(shown(&lines, "Publish") && shown(&lines, "Back to main"));
+
+    // Publish runs where the branch is new and names the rest.
+    pick(&mut app, "Publish");
+    assert_eq!(app.gui.mode, Mode::Board);
+    assert!(
+        app.run_ask.is_none() && app.confirm.is_none(),
+        "nobody asks"
+    );
+    let skipped = app.log.last().unwrap();
+    assert_eq!(skipped.command, "# Publish: skipped");
+    let text = skipped.text("", None);
+    assert!(
+        text.contains("beta: skipped, the branch has an upstream"),
+        "{text}"
+    );
+    assert!(text.contains("gamma: skipped, no remote"), "{text}");
+    assert!(!text.contains("alpha"), "{text}");
+    settle_runs(&mut app, &backend, 1);
+    assert_eq!(ran(0), (alpha.clone(), "push -u origin HEAD".to_owned()));
+
+    // Back to main runs where the upstream is gone, and leaves local
+    // changes alone without a question.
+    crate::app::tests::settle(&mut app, |app| !app.is_busy(&alpha));
+    app.handle_events();
+    app.marked.remove(&alpha);
+    press(&mut app, KeyCode::Char('m'));
+    pick(&mut app, "Back to main");
+    assert!(
+        app.run_ask.is_none() && app.confirm.is_none(),
+        "nobody asks"
+    );
+    let skipped = app.log.last().unwrap();
+    assert_eq!(skipped.command, "# Back to main: skipped");
+    let text = skipped.text("", None);
+    assert!(
+        text.contains("gamma: skipped, the upstream is not gone"),
+        "{text}"
+    );
+    settle_runs(&mut app, &backend, 2);
+    assert_eq!(ran(1), (beta.clone(), "back origin topic Skip".to_owned()));
+
+    // Nothing marked fits: nothing runs, and a toast says so.
+    crate::app::tests::settle(&mut app, |app| !app.is_busy(&beta));
+    app.handle_events();
+    app.marked.clear();
+    app.marked.insert(gamma);
+    let runs = app.log.len();
+    for (entry, toast) in [
+        ("Publish", "No marked repository has a new branch"),
+        ("Back to main", "No marked repository has a gone upstream"),
+    ] {
+        press(&mut app, KeyCode::Char('m'));
+        pick(&mut app, entry);
+        assert_eq!(app.toasts.last().map(|t| t.text.as_str()), Some(toast));
+    }
+    assert_eq!(app.log.len(), runs);
+    assert_eq!(count(), 2);
+}

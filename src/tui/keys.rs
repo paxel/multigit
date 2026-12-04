@@ -146,12 +146,14 @@ fn board_key(app: &mut App, key: KeyEvent) {
                 app.open_repo_view(&path);
             }
         }
-        KeyCode::Char(c @ ('a' | 'd' | 'b' | 'p')) => {
+        KeyCode::Char(c @ ('a' | 'd' | 'b' | 'p' | 'n' | 'u')) => {
             let by = match c {
                 'a' => MarkBy::All,
                 'd' => MarkBy::Dirty,
                 'b' => MarkBy::Behind,
-                _ => MarkBy::Ahead,
+                'p' => MarkBy::Ahead,
+                'n' => MarkBy::New,
+                _ => MarkBy::Gone,
             };
             app.press_mark(by, key.modifiers.contains(KeyModifiers::ALT));
         }
@@ -159,6 +161,8 @@ fn board_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('D') => app.filter_by(MarkBy::Dirty),
         KeyCode::Char('B') => app.filter_by(MarkBy::Behind),
         KeyCode::Char('P') => app.filter_by(MarkBy::Ahead),
+        KeyCode::Char('N') => app.filter_by(MarkBy::New),
+        KeyCode::Char('U') => app.filter_by(MarkBy::Gone),
         KeyCode::Char('/') => app.gui.mode = Mode::Filter,
         KeyCode::Char(':') => app.gui.mode = Mode::Command,
         KeyCode::Char('o') => app.config.output_hidden = !app.config.output_hidden,
@@ -225,17 +229,20 @@ fn run_button(app: &mut App, digit: char) {
     }
 }
 
-/// The card buttons, for all marked rows.
+/// The card buttons, for all marked rows, and after them Publish and
+/// Back to main for the marked rows they fit.
 pub fn marked_buttons_menu(app: &App) -> Menu {
     let marked = app.marked_repos().len();
     let items = if marked == 0 {
         vec![Item::disabled("mark repositories first")]
     } else {
-        app.config
-            .buttons
-            .iter()
-            .enumerate()
+        let buttons = app.config.buttons.iter().enumerate();
+        buttons
             .map(|(i, b)| Item::new(b.label.clone(), Action::ButtonOnMarked(i)))
+            .chain([
+                Item::new("Publish", Action::PublishMarked),
+                Item::new("Back to main", Action::BackMarked),
+            ])
             .collect()
     };
     Menu::new(

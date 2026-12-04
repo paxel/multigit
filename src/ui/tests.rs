@@ -3832,3 +3832,140 @@ fn a_click_on_upstream_gone_takes_that_card_back_to_main() {
     assert_eq!(clicked().len(), 2);
     assert_eq!(h.state().log.len(), 2);
 }
+
+#[test]
+fn the_toolbar_marks_filters_publishes_and_goes_back_for_new_and_gone_branches() {
+    use crate::domain::repo::Snapshot;
+    use crate::domain::status::Head;
+    use crate::ui::app::MarkBy;
+    use egui_kittest::kittest::NodeT;
+    let backend = Arc::new(FakeBackend::default());
+    let mut app = marked_app(backend.clone(), &[]);
+    app.cards.push(card("/other"));
+    app.marked.clear();
+    let mut h = harness(app);
+    h.run();
+    let repo = PathBuf::from("/repo");
+    let other = PathBuf::from("/other");
+    // What git says first, then what the cards know: a probe in between
+    // reads the same, so both cards are in the same state.
+    let state = |h: &mut Harness<'static, App>, snap: Snapshot| {
+        *backend.snapshot.lock().unwrap() = Some(snap.clone());
+        settle(h, |a| a.cards.iter().all(|card| !a.is_busy(&card.path)));
+        h.run();
+        for card in &mut h.state_mut().cards {
+            card.probe = Some(Ok(snap.clone()));
+        }
+        h.run();
+    };
+    let mut new = snapshot(Counts::default(), Upstream::None, &["main"]);
+    new.remotes = vec![remote("origin", "")];
+    let mut gone = snapshot(Counts::default(), Upstream::Gone, &["main", "topic"]);
+    gone.status.head = Head::Branch("topic".into());
+    gone.status.tracking = Some("origin/topic".into());
+    gone.remotes = vec![remote("origin", "")];
+    gone.remote_heads = vec!["origin/main".to_owned()];
+    let off =
+        |h: &Harness<'static, App>, label: &str| button(h, label).accesskit_node().is_disabled();
+    // The window fetches in the background too: that is not what was
+    // clicked.
+    let clicked = || -> Vec<(PathBuf, String)> {
+        let runs = backend.runs.lock().unwrap();
+        let mut clicked: Vec<_> = runs
+            .iter()
+            .map(|run| (run.0.clone(), run.1.join(" ")))
+            .filter(|run| !run.1.starts_with("fetch"))
+            .collect();
+        clicked.sort();
+        clicked
+    };
+    let toast = |h: &Harness<'static, App>| h.state().toasts.last().map(|t| t.text.clone());
+
+    // No remote: neither new nor gone. Nothing is marked: nothing to run.
+    h.get_by_label("new (0)");
+    h.get_by_label("gone (0)");
+    assert!(off(&h, "Publish"));
+    assert!(off(&h, "Back to main"));
+
+    // New branches: the mark button, the filter button with its count.
+    state(&mut h, new);
+    h.get_by_label("gone (0)");
+    h.get_by_label("new").click_accesskit();
+    h.run();
+    assert_eq!(h.state().marked.len(), 2);
+    h.get_by_label("new").click_secondary();
+    h.run();
+    assert!(
+        h.state().marked.is_empty(),
+        "a right click marks the others"
+    );
+    h.get_by_label("new (2)").click_accesskit();
+    h.run();
+    assert_eq!(h.state().status_filter, Some(MarkBy::New));
+    assert_eq!(h.state().marked.len(), 2, "the filter marks what it shows");
+    h.get_by_label("gone (0)").click_accesskit();
+    h.run();
+    assert_eq!(h.state().status_filter, Some(MarkBy::Gone));
+    assert!(h.state().marked.is_empty());
+    h.get_by_label("all (2)").click_accesskit();
+    h.run();
+    h.get_by_label("gone").click_secondary();
+    h.run();
+    assert_eq!(h.state().marked.len(), 2);
+
+    // Back to main fits none of them; Publish runs in both, each as a
+    // click on its `no upstream`.
+    assert!(!off(&h, "Publish"));
+    button(&h, "Back to main").click_accesskit();
+    h.run();
+    assert_eq!(
+        toast(&h).as_deref(),
+        Some("No marked repository has a gone upstream")
+    );
+    assert!(h.state().log.is_empty());
+    button(&h, "Publish").click_accesskit();
+    h.run();
+    assert!(h.state().confirm.is_none() && h.state().run_ask.is_none());
+    assert_eq!(h.state().log.len(), 2);
+    settle(&mut h, |_| clicked().len() == 2);
+    assert_eq!(
+        clicked(),
+        [
+            (other.clone(), "push -u origin HEAD".to_owned()),
+            (repo.clone(), "push -u origin HEAD".to_owned()),
+        ]
+    );
+
+    // Gone upstreams: Publish fits none, Back to main runs in both and
+    // asks nothing.
+    state(&mut h, gone);
+    h.get_by_label("gone (2)");
+    h.get_by_label("new (0)");
+    button(&h, "Publish").click_accesskit();
+    h.run();
+    assert_eq!(
+        toast(&h).as_deref(),
+        Some("No marked repository has a new branch")
+    );
+    assert_eq!(h.state().log.len(), 2);
+    button(&h, "Back to main").click_accesskit();
+    h.run();
+    assert!(h.state().confirm.is_none() && h.state().run_ask.is_none());
+    assert_eq!(h.state().log.len(), 4);
+    assert_eq!(
+        h.state().log.last().map(|run| run.command.as_str()),
+        Some("switch main && git pull --ff-only && git branch -d topic")
+    );
+    settle(&mut h, |_| clicked().len() == 4);
+    let back: Vec<_> = clicked()
+        .into_iter()
+        .filter(|run| run.1.starts_with("back"))
+        .collect();
+    assert_eq!(
+        back,
+        [
+            (other, "back origin topic Skip".to_owned()),
+            (repo, "back origin topic Skip".to_owned()),
+        ]
+    );
+}

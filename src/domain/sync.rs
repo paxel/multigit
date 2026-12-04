@@ -196,6 +196,30 @@ pub fn can_publish(snapshot: &Snapshot) -> bool {
     matches!(push_way(snapshot), Push::Publish(_) | Push::AskRemote(_))
 }
 
+/// The remote that Publish, run on many repositories, publishes the
+/// branch of `snapshot` on, or why it skips that repository: nobody is
+/// asked for a remote there.
+pub fn publish_unasked(snapshot: &Snapshot) -> Result<String, &'static str> {
+    match push_way(snapshot) {
+        Push::Publish(remote) => Ok(remote),
+        Push::AskRemote(_) => Err("several remotes and no origin"),
+        Push::Plain | Push::Force { .. } | Push::No(_) => Err(not_new(snapshot)),
+    }
+}
+
+/// Why the branch of `snapshot` is not one to publish.
+fn not_new(snapshot: &Snapshot) -> &'static str {
+    if snapshot.state != RepoState::Normal {
+        return "an operation is in progress";
+    }
+    match snapshot.status.head {
+        Head::Detached(_) => "not on a branch",
+        Head::Unborn(_) => "the branch has no commit yet",
+        Head::Branch(_) if snapshot.status.upstream == Upstream::None => "no remote",
+        Head::Branch(_) => "the branch has an upstream",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -339,6 +363,49 @@ mod tests {
         });
         stopped.state = RepoState::Merging;
         assert_eq!(push_way(&stopped), Push::No(STOPPED));
+    }
+
+    #[test]
+    fn publish_on_many_names_the_remote_or_why_it_skips() {
+        let new =
+            |remotes: &[&str]| snapshot(Head::Branch("topic".into()), Upstream::None, remotes);
+        assert_eq!(publish_unasked(&new(&["origin"])), Ok("origin".into()));
+        assert_eq!(
+            publish_unasked(&new(&["fork", "origin"])),
+            Ok("origin".into())
+        );
+        assert_eq!(publish_unasked(&new(&["fork"])), Ok("fork".into()));
+        // Nobody is asked.
+        assert_eq!(
+            publish_unasked(&new(&["fork", "mirror"])),
+            Err("several remotes and no origin")
+        );
+        assert_eq!(publish_unasked(&new(&[])), Err("no remote"));
+        let tracking = Upstream::Tracking {
+            ahead: 1,
+            behind: 0,
+        };
+        for upstream in [tracking, Upstream::Gone] {
+            let has = snapshot(Head::Branch("topic".into()), upstream, &["origin"]);
+            assert_eq!(publish_unasked(&has), Err("the branch has an upstream"));
+        }
+        let detached = snapshot(
+            Head::Detached("abc1234".into()),
+            Upstream::None,
+            &["origin"],
+        );
+        assert_eq!(publish_unasked(&detached), Err("not on a branch"));
+        let unborn = snapshot(Head::Unborn("main".into()), Upstream::None, &["origin"]);
+        assert_eq!(
+            publish_unasked(&unborn),
+            Err("the branch has no commit yet")
+        );
+        let mut stopped = new(&["origin"]);
+        stopped.state = RepoState::Merging;
+        assert_eq!(
+            publish_unasked(&stopped),
+            Err("an operation is in progress")
+        );
     }
 
     #[test]

@@ -75,11 +75,13 @@ pub const HELP: &[(&str, &str)] = &[
         "file: unfold / parent: go there / value: copy",
     ),
     ("a d b p", "mark all / dirty / behind / ahead"),
+    ("n u", "mark new (no upstream) / gone (upstream gone)"),
     (
-        "Alt+a d b p",
-        "mark the opposite: none / not dirty / not behind / not ahead",
+        "Alt+a d b p n u",
+        "mark the opposite: none / not dirty / not behind / \u{2026}",
     ),
     ("A D B P", "show all / only dirty / behind / ahead"),
+    ("N U", "show only new / gone"),
     ("/", "filter by name (Enter, Esc: done)"),
     ("s", "sort"),
     ("x, right click", "the row's menu: copy, and more"),
@@ -89,7 +91,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("+", "add a repository or scan a folder"),
     ("S", "Settings and About"),
     ("1 .. 9", "run that card button on the row"),
-    ("m", "run a card button on all marked rows"),
+    ("m", "card buttons, Publish, Back to main on marked rows"),
     ("t", "a shell in the row's folder (exit: back)"),
     ("o", "hide or show the output panel"),
     ("Tab", "to the output panel and back"),
@@ -438,7 +440,7 @@ fn toolbar_lines(app: &App) -> (Vec<Line<'static>>, usize, usize, Vec<Part>) {
         }
     }
     let mut second = vec![Span::styled("mark", dim())];
-    for c in ['a', 'd', 'b', 'p'] {
+    for c in ['a', 'd', 'b', 'p', 'n', 'u'] {
         second.push(Span::raw(" "));
         let from = width_of(&second);
         parts.push(Part::key(1, from, 1, key(c)));
@@ -460,6 +462,8 @@ fn toolbar_lines(app: &App) -> (Vec<Line<'static>>, usize, usize, Vec<Part>) {
         ('D', MarkBy::Dirty),
         ('B', MarkBy::Behind),
         ('P', MarkBy::Ahead),
+        ('N', MarkBy::New),
+        ('U', MarkBy::Gone),
     ] {
         let button = filter_button(app, c, by);
         parts.push(Part::key(1, width_of(&second), button.width(), key(c)));

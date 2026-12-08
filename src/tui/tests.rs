@@ -3012,6 +3012,28 @@ fn the_repository_view_takes_clicks_on_its_head_and_tab_lines() {
 }
 
 #[test]
+fn the_commits_tab_names_the_rewrite_keys_and_takes_their_clicks() {
+    let (mut app, _backend) = dirty_view();
+    let rewrites = ["W reword", "D drop", "F fixup"];
+    let lines = screen(&mut app, 100, 30);
+    for key in rewrites {
+        assert!(!shown(&lines, key), "only the Commits tab names {key}");
+    }
+    press(&mut app, KeyCode::Char('2'));
+    // They come last: a narrow line cuts them first.
+    let lines = screen(&mut app, 120, 30);
+    let at = |label: &str| column_of(&lines[0], label);
+    assert!(at("y copy") < at("W reword"));
+    assert!(at("W reword") < at("D drop"));
+    assert!(at("D drop") < at("F fixup"));
+    // A click on a key is the key: W opens the commit box on the commit.
+    click(&mut app, at("W reword") + 1, 0);
+    crate::app::tests::settle(&mut app, |a| a.commit_dialog.is_some());
+    let lines = screen(&mut app, 100, 30);
+    assert!(shown(&lines, " Reword aaaabbb "));
+}
+
+#[test]
 fn a_click_on_the_repository_views_top_takes_the_keys_back_from_the_pane() {
     use crate::domain::details::RepoTab;
     let (mut app, _) = dirty_view();

@@ -2905,6 +2905,32 @@ fn revert_in_the_menu_of_a_commit_runs_at_once_and_a_merge_does_not_offer_it() {
 }
 
 #[test]
+fn the_hover_of_a_commit_row_names_its_menu() {
+    use crate::domain::details::{Details, RepoTab, parse_log};
+    let backend = Arc::new(FakeBackend::default());
+    *backend.details.lock().unwrap() = Some(Details {
+        commits: parse_log(
+            "aaaabbbb\taaaabbb\tAda Lovelace\t1700000000\t2023-11-14 22:13\t\tFix the thing\n",
+        ),
+        ..Details::default()
+    });
+    let mut h = harness(marked_app(backend, &[]));
+    h.run();
+    view_open(&mut h);
+    h.state_mut().switch_repo_tab(RepoTab::Commits);
+    h.run();
+    h.get_by_label("AL aaaabbb Fix the thing").hover();
+    // Tooltips come up after the pointer has rested.
+    for _ in 0..8 {
+        h.step();
+    }
+    h.get_by_label(
+        "Ada Lovelace, 2023-11-14 22:13\nFix the thing\n\
+         Right-click: reword, drop, amend, meld, reset, revert",
+    );
+}
+
+#[test]
 fn reword_and_drop_in_the_menu_of_a_commit_open_the_box_and_ask_first() {
     use crate::domain::details::{Details, RepoTab, parse_log};
     let backend = Arc::new(FakeBackend::default());

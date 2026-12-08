@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 - The background fetch runs every 2 minutes and only for the shown repositories' upstream remotes, at most 120 fetches an hour (then it pauses for 15 minutes), and the **Autofetch** button (terminal: Settings) switches it off ([mgit-1060](https://github.com/paxel/multigit/issues/143)).
 - Each compact row takes exactly 3 lines: name, path and branch first, then the buttons split over two lines, the favorites in two thin rows with the PR and CI chips under them, status and last result, sync, and tag, remote and commit at the end; the columns line up over all rows, and text that does not fit is cut with "…" (hover shows it all, a click copies it all), so a long branch no longer pushes the buttons out of the window ([mgit-1061](https://github.com/paxel/multigit/issues/144)).
+- The hover of a commit row in the Commits tab names its right-click menu (reword, drop, amend, meld, reset, revert), and the terminal's Commits tab names `W reword`, `D drop` and `F fixup` at the end of its hint line, while the branch can be rewritten ([mgit-1062](https://github.com/paxel/multigit/issues/145)).
 
 ### Fixed
 - In the terminal's repository view, a click on a key hint or a tab at the top takes the keys back from the right pane before it acts, so the keys go to the list again ([mgit-1068](https://github.com/paxel/multigit/issues/151)).

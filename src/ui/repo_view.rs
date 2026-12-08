@@ -678,6 +678,9 @@ fn now() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
+/// What the menu of a commit row offers, in its hover.
+const COMMIT_MENU_HINT: &str = "Right-click: reword, drop, amend, meld, reset, revert";
+
 /// A row of the commit list: the author's initials in the author's color,
 /// the short hash and the title, and the age at the right edge. With
 /// `amend` its menu offers to amend it, with `reset` to reset the branch
@@ -723,7 +726,12 @@ fn commit_row(
             }
             let title = part(&body, ui.visuals().text_color());
             text.append(&commit.subject, 0.0, title);
-            let hover = format!("{}, {}\n{}", commit.author, commit.date, commit.subject);
+            let mut hover = format!("{}, {}\n{}", commit.author, commit.date, commit.subject);
+            // The rewrites are found in the menu only when the hover names it.
+            if reset {
+                hover.push('\n');
+                hover.push_str(COMMIT_MENU_HINT);
+            }
             let target = DiffTarget::Commit(commit.hash.clone());
             let shown = row(ui, view, target, text, &hover, act);
             shown.context_menu(|ui| {

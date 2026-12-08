@@ -976,6 +976,15 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         (if focused { "Tab list" } else { "Tab pane" }, KeyCode::Tab),
         ("y copy", KeyCode::Char('y')),
     ]);
+    // The rewrites, while the branch can be rewritten, as in the window; last,
+    // so a narrow line cuts them before the keys that leave the view.
+    if view.tab == RepoTab::Commits && app.can_reset() {
+        hints.extend([
+            ("W reword", KeyCode::Char('W')),
+            ("D drop", KeyCode::Char('D')),
+            ("F fixup", KeyCode::Char('F')),
+        ]);
+    }
     // The keys come before the path: it is left out when both do not fit.
     let keys: usize = hints.iter().map(|(label, _)| cols(label) + 2).sum();
     if width_of(&head_spans) + path.width() + keys <= usize::from(head.width) {

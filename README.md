@@ -79,16 +79,19 @@ for 15 minutes, a toast says so and the button counts down
 Both numbers are in Settings.
 
 The **Rows** button next to **Sort** shows the board as compact rows instead
-of cards, and **Cards** switches back. A row is one repository, as wide as the
-window, with everything its card shows side by side: name, path, branch, tag,
-working tree, unpushed and unpulled commits, commit, remote, chips, fetch
-error, last result and the buttons. Each of these is a column as wide as its
-widest value among the shown rows, so they line up from row to row. When the
-window is too narrow for a row, the columns from the commit on move to a
-second line that starts under the branch; what is still too wide scrolls
-sideways. A row does everything its card does: click to mark, double click to
-open, right-click menus, texts that copy, buttons and chips. The choice is
-saved, and the window opens the way it was left.
+of cards, and **Cards** switches back. A row is one repository in three lines,
+as wide as the window and never wider. The first line is the name, path and
+branch. The second has the first half of the buttons, the favorite chips in
+two thin rows, the working tree, the unpushed and unpulled commits, then tag
+and remote. The third has the rest of the buttons and the terminal button, the
+PR and CI chips, the last result, then the commit, or the fetch error in its
+place. The buttons, chips, status and sync are columns as wide as their
+widest value among the shown rows, so they line up from row to row; the text
+at the end of a line is cut with "…" when it does not fit, its hover shows it
+all and a click still copies it all. A row does everything its card does:
+click to mark, double click to open, right-click menus, texts that copy,
+buttons and chips. The choice is saved, and the window opens the way it was
+left.
 
 The filter field at the right end of the toolbar shows only the cards whose
 folder name contains the typed text (case ignored), and how many those are.

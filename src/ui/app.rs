@@ -35,9 +35,10 @@ pub struct Gui {
 pub struct RowPlace {
     pub path: PathBuf,
     pub rect: egui::Rect,
-    /// Its columns from left to right, each as wide as the column is.
+    /// Its cells line by line from left to right, each as wide as its
+    /// column is.
     pub cells: Vec<egui::Rect>,
-    /// How wide the value of each column is in this row.
+    /// How wide the value of each cell is in this row.
     pub used: Vec<f32>,
 }
 

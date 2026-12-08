@@ -51,6 +51,7 @@ use crate::domain::sync::{
     force_push_question, publish_args, publish_title, publish_unasked, pull_args, pull_way,
     push_args, push_way,
 };
+use crate::domain::teach::{self, Lesson};
 use crate::infrastructure::audio::decode;
 use crate::infrastructure::desktop::{scratch_dir, write_scratch_file};
 use crate::infrastructure::scan::{is_repo, scan};
@@ -141,6 +142,22 @@ pub struct PendingRun {
     /// The Commits tab waits for the commit to amend into when it is
     /// confirmed.
     pub pick_after: bool,
+    /// The built-in action it is, whose teach box comes first in teach
+    /// mode; `None` for a typed line or a card button.
+    pub lesson: Option<Lesson>,
+}
+
+/// The teach box: the git commands a built-in action runs, each with what
+/// it does, before it runs ([mgit-1065](https://github.com/paxel/multigit/issues/148)).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeachAsk {
+    pub lesson: Lesson,
+    /// Each git command, as shown, and what it does.
+    pub commands: Vec<(String, String)>,
+    /// The repositories it runs in.
+    pub repos: Vec<PathBuf>,
+    /// What runs on Run, and what follows when each ends.
+    runs: Vec<(PendingRun, Option<AfterRun>)>,
 }
 
 /// What follows when a run started from the repository view ends.
@@ -287,6 +304,30 @@ pub struct StashPrompt {
     /// The file, or the folder with its `/`.
     pub path: String,
     pub message: String,
+}
+
+/// `git <args>` in `repo`, in the output panel like a card button, as the
+/// built-in action `lesson`.
+fn git_run(repo: PathBuf, args: Vec<String>, lesson: Option<Lesson>) -> PendingRun {
+    PendingRun {
+        command: shell_words::join(&args),
+        job: Job::Git(args),
+        repos: vec![repo],
+        ask: None,
+        commit_after: false,
+        pick_after: false,
+        lesson,
+    }
+}
+
+/// The built-in action of a file act.
+fn file_lesson(act: FileAct) -> Lesson {
+    match act {
+        FileAct::Stage => Lesson::Stage,
+        FileAct::Unstage => Lesson::Unstage,
+        FileAct::DiscardAll => Lesson::DiscardAll,
+        FileAct::DiscardUnstaged => Lesson::DiscardUnstaged,
+    }
 }
 
 /// What a failed command said, for a dialog: its error lines, or its
@@ -656,6 +697,8 @@ pub struct App<G = ()> {
     /// of the mark.
     wobbles: HashMap<PathBuf, f64>,
     pub confirm: Option<PendingRun>,
+    /// The open teach box.
+    pub teach: Option<TeachAsk>,
     /// Runs started from the repository view: the view is read again when
     /// each ends.
     view_runs: HashMap<u64, AfterRun>,
@@ -751,6 +794,7 @@ impl<G: Default> App<G> {
             kawaii_awake: 0.0,
             wobbles: HashMap::new(),
             confirm: None,
+            teach: None,
             view_runs: HashMap::new(),
             commit_dialog: None,
             meld: None,
@@ -1457,6 +1501,7 @@ impl<G: Default> App<G> {
                 ask: Some((STASH_AND_CHECK_OUT.to_owned(), stash_question(&why))),
                 commit_after: false,
                 pick_after: false,
+                lesson: Some(Lesson::StashAndCheckout),
             });
         }
         // The same offer on the way back to main, which says itself when
@@ -1482,6 +1527,7 @@ impl<G: Default> App<G> {
                 ask: Some((STASH_AND_CHECK_OUT.to_owned(), stash_question(why))),
                 commit_after: false,
                 pick_after: false,
+                lesson: Some(Lesson::StashAndCheckout),
             });
         }
         // The numbers Pull went by were old: the upstream moved meanwhile.
@@ -1786,15 +1832,19 @@ impl<G: Default> App<G> {
         }
         self.apply = None;
         let short: String = apply.hash.chars().take(7).collect();
-        let command = format!("am --3way {short} (from {})", title(&apply.source));
-        let id = self.log.start(&command, &targets);
-        for repo in &targets {
-            let job = Job::Apply {
+        let run = PendingRun {
+            command: format!("am --3way {short} (from {})", title(&apply.source)),
+            job: Job::Apply {
                 source: apply.source.clone(),
                 hash: apply.hash.clone(),
-            };
-            self.run_command(id, repo, job);
-        }
+            },
+            repos: targets,
+            ask: None,
+            commit_after: false,
+            pick_after: false,
+            lesson: Some(Lesson::Apply),
+        };
+        self.start(run, None);
     }
 
     /// Cancel in the bar: the commit goes nowhere.
@@ -1893,6 +1943,7 @@ impl<G: Default> App<G> {
                     ask: None,
                     commit_after: false,
                     pick_after: false,
+                    lesson: None,
                 });
             }
             return;
@@ -1912,6 +1963,7 @@ impl<G: Default> App<G> {
             ask: None,
             commit_after: false,
             pick_after: false,
+            lesson: None,
         };
         if destructive {
             self.confirm = Some(pending);
@@ -1946,23 +1998,134 @@ impl<G: Default> App<G> {
         id
     }
 
-    /// Run `git <args>` in the repository of the open view, in the output
-    /// panel like a card button. The view is read again when it ends.
-    fn run_git_in_view(&mut self, args: Vec<String>) -> Option<u64> {
-        let repo = self.repo_view.as_ref()?.repo.clone();
-        Some(self.run_git_in(repo, args))
+    /// Run `run` and note what follows when it ends: the commit dialog
+    /// then shows it running.
+    fn launch(&mut self, run: PendingRun, after: Option<AfterRun>) -> u64 {
+        let id = self.execute(run);
+        if let Some(after) = after {
+            if after == AfterRun::Commit
+                && let Some(dialog) = &mut self.commit_dialog
+            {
+                dialog.running = Some(id);
+                dialog.error = None;
+            }
+            self.view_runs.insert(id, after);
+        }
+        id
     }
 
-    /// Run `git <args>` in `repo`, in the output panel like a card button.
-    fn run_git_in(&mut self, repo: PathBuf, args: Vec<String>) -> u64 {
-        self.execute(PendingRun {
-            command: shell_words::join(&args),
-            job: Job::Git(args),
-            repos: vec![repo],
-            ask: None,
-            commit_after: false,
-            pick_after: false,
-        })
+    /// Whether teach mode shows the teach box of `lesson` first.
+    fn teaches(&self, lesson: Lesson) -> bool {
+        self.config.teach && !self.config.taught.contains(lesson.id())
+    }
+
+    /// Start a built-in action: it runs, or in teach mode its teach box
+    /// opens first when it was not seen yet. The id of the run when it
+    /// runs.
+    fn start(&mut self, run: PendingRun, after: Option<AfterRun>) -> Option<u64> {
+        self.start_all(vec![(run, after)])
+    }
+
+    /// Start the runs of one action, which may be in several
+    /// repositories: one teach box for them all, which shows the commands
+    /// of the first. The id of the first run when they run.
+    fn start_all(&mut self, runs: Vec<(PendingRun, Option<AfterRun>)>) -> Option<u64> {
+        let first = runs.first().map(|(run, _)| run);
+        if let Some((lesson, first)) =
+            first.and_then(|run| run.lesson.filter(|l| self.teaches(*l)).map(|l| (l, run)))
+        {
+            let commands = self
+                .taught_steps(first)
+                .iter()
+                .map(|args| (teach::line(args), teach::explain(args)))
+                .collect();
+            let repos = runs
+                .iter()
+                .flat_map(|(run, _)| run.repos.iter().cloned())
+                .collect();
+            self.teach = Some(TeachAsk {
+                lesson,
+                commands,
+                repos,
+                runs,
+            });
+            return None;
+        }
+        let mut ids = Vec::new();
+        for (run, after) in runs {
+            ids.push(self.launch(run, after));
+        }
+        ids.first().copied()
+    }
+
+    /// The git commands `run` is made of, as its teach box lists them.
+    fn taught_steps(&self, run: &PendingRun) -> Vec<Vec<String>> {
+        match &run.job {
+            Job::Git(args) => vec![args.clone()],
+            Job::Steps(steps) => steps.clone(),
+            Job::Shell(_) => Vec::new(),
+            Job::Apply { hash, .. } => teach::apply_steps(hash),
+            Job::Meld { hash, file } => teach::meld_steps(hash, file),
+            Job::BackToMain(back) => {
+                let main = run
+                    .repos
+                    .first()
+                    .and_then(|repo| self.cards.iter().find(|card| &card.path == repo))
+                    .and_then(Card::snapshot)
+                    .and_then(known_main);
+                teach::back_steps(main, back)
+            }
+        }
+    }
+
+    /// Run in the teach box: the action is seen, which is saved, and runs.
+    pub fn teach_run(&mut self) {
+        let Some(ask) = self.teach.take() else {
+            return;
+        };
+        self.config.taught.insert(ask.lesson.id().to_owned());
+        self.persist();
+        for (run, after) in ask.runs {
+            self.launch(run, after);
+        }
+    }
+
+    /// Cancel or Esc in the teach box: nothing runs, and the box comes
+    /// again next time.
+    pub fn cancel_teach(&mut self) {
+        self.teach = None;
+    }
+
+    /// "Show all again" in Settings: every teach box comes once more.
+    pub fn teach_again(&mut self) {
+        self.config.taught.clear();
+    }
+
+    /// A menu entry of a card that runs `command` (git arguments) in
+    /// `repo`: a switch to a branch or tag, a new branch, a remote to
+    /// track. Unlike a typed line it is a built-in action.
+    pub fn run_entry(&mut self, command: &str, repo: PathBuf) {
+        let args = match shell_words::split(command) {
+            Ok(args) => args,
+            Err(e) => {
+                self.toast(format!("Cannot parse command: {e}"));
+                return;
+            }
+        };
+        let lesson = Lesson::of_entry(&args);
+        self.start(git_run(repo, args, lesson), None);
+    }
+
+    /// Run `git <args>` in the repository of the open view, in the output
+    /// panel like a card button. The view is read again when it ends.
+    fn run_git_in_view(
+        &mut self,
+        args: Vec<String>,
+        lesson: Lesson,
+        after: Option<AfterRun>,
+    ) -> Option<u64> {
+        let repo = self.repo_view.as_ref()?.repo.clone();
+        self.start(git_run(repo, args, Some(lesson)), after)
     }
 
     /// The question which of `remotes` the branch of `repo` is published
@@ -1997,7 +2160,12 @@ impl<G: Default> App<G> {
         };
         match push_way(snapshot) {
             Push::Publish(remote) => {
-                self.run_git_in(repo.to_path_buf(), publish_args(&remote));
+                let run = git_run(
+                    repo.to_path_buf(),
+                    publish_args(&remote),
+                    Some(Lesson::Publish),
+                );
+                self.start(run, None);
             }
             Push::AskRemote(remotes) => {
                 let branch = match &snapshot.status.head {
@@ -2017,23 +2185,34 @@ impl<G: Default> App<G> {
     /// local changes stop the switch: with `Stop` the offer to stash them
     /// follows. Nothing happens where the way back is not offered.
     pub fn back_to_main(&mut self, repo: &Path, changes: LocalChanges) -> Option<u64> {
+        let (run, after) = self.back_run(repo, changes)?;
+        self.start(run, Some(after))
+    }
+
+    /// The way back to main of `repo`, and what follows when it ends.
+    fn back_run(&self, repo: &Path, changes: LocalChanges) -> Option<(PendingRun, AfterRun)> {
         let snapshot = self
             .cards
             .iter()
             .find(|card| card.path == repo)
             .and_then(Card::snapshot)?;
         let back = way_back(snapshot, changes)?;
-        let line = back_line(known_main(snapshot), &back);
-        let repo = repo.to_path_buf();
-        let id = self.log.start(&line, std::slice::from_ref(&repo));
-        self.run_command(id, &repo, Job::BackToMain(back.clone()));
-        self.view_runs.insert(id, AfterRun::Back(back));
-        Some(id)
+        let run = PendingRun {
+            command: back_line(known_main(snapshot), &back),
+            job: Job::BackToMain(back.clone()),
+            repos: vec![repo.to_path_buf()],
+            ask: None,
+            commit_after: false,
+            pick_after: false,
+            lesson: Some(Lesson::BackToMain),
+        };
+        Some((run, AfterRun::Back(back)))
     }
 
     /// Fetch in the repository view: all remotes, as the background fetch.
     pub fn fetch_in_view(&mut self) {
-        self.run_git_in_view(FETCH_ARGS.iter().map(|a| (*a).to_owned()).collect());
+        let args = FETCH_ARGS.iter().map(|a| (*a).to_owned()).collect();
+        self.run_git_in_view(args, Lesson::Fetch, None);
     }
 
     /// What Pull does in the repository of the open view.
@@ -2051,9 +2230,7 @@ impl<G: Default> App<G> {
     pub fn pull_in_view(&mut self) {
         match self.view_pull() {
             Pull::FastForward => {
-                if let Some(run) = self.run_git_in_view(pull_args()) {
-                    self.view_runs.insert(run, AfterRun::Pull);
-                }
+                self.run_git_in_view(pull_args(), Lesson::Pull, Some(AfterRun::Pull));
             }
             Pull::Ask => self.ask_how_to_pull(),
             Pull::No(why) => self.toast(why),
@@ -2089,7 +2266,7 @@ impl<G: Default> App<G> {
         let upstream = snapshot.status.tracking.clone();
         match push_way(snapshot) {
             Push::Plain => {
-                self.run_git_in_view(push_args());
+                self.run_git_in_view(push_args(), Lesson::Push, None);
             }
             Push::Force { behind } => {
                 let Some(repo) = self.repo_view.as_ref().map(|view| view.repo.clone()) else {
@@ -2104,10 +2281,11 @@ impl<G: Default> App<G> {
                     ask: Some(force_push_question(&branch, &upstream, behind)),
                     commit_after: false,
                     pick_after: false,
+                    lesson: Some(Lesson::ForcePush),
                 });
             }
             Push::Publish(remote) => {
-                self.run_git_in_view(publish_args(&remote));
+                self.run_git_in_view(publish_args(&remote), Lesson::Publish, None);
             }
             Push::AskRemote(remotes) => {
                 if let Some(repo) = self.repo_view.as_ref().map(|view| view.repo.clone()) {
@@ -2124,7 +2302,8 @@ impl<G: Default> App<G> {
             return;
         };
         if let Some((_, args)) = ask.choices.into_iter().nth(index) {
-            self.run_git_in(ask.repo, args);
+            let lesson = Lesson::of_entry(&args);
+            self.start(git_run(ask.repo, args, lesson), None);
         }
     }
 
@@ -2136,14 +2315,25 @@ impl<G: Default> App<G> {
     /// Run `steps` (git arguments, one command after the other) in the
     /// repository of the open view, in the output panel like any command.
     /// The view is read again when they end.
-    pub fn run_in_view(&mut self, steps: Vec<Vec<String>>) -> Option<u64> {
+    /// `lesson` is the built-in action they are; `after` what follows
+    /// when they end.
+    fn run_in_view(
+        &mut self,
+        steps: Vec<Vec<String>>,
+        lesson: Lesson,
+        after: AfterRun,
+    ) -> Option<u64> {
         let repo = self.repo_view.as_ref()?.repo.clone();
-        let id = self
-            .log
-            .start(&steps_line(&steps), std::slice::from_ref(&repo));
-        self.run_command(id, &repo, Job::Steps(steps));
-        self.view_runs.insert(id, AfterRun::Refresh);
-        Some(id)
+        let run = PendingRun {
+            command: steps_line(&steps),
+            job: Job::Steps(steps),
+            repos: vec![repo],
+            ask: None,
+            commit_after: false,
+            pick_after: false,
+            lesson: Some(lesson),
+        };
+        self.start(run, Some(after))
     }
 
     /// Commit in the Files tab: the commit dialog when something is
@@ -2179,6 +2369,7 @@ impl<G: Default> App<G> {
             )),
             commit_after: true,
             pick_after: false,
+            lesson: Some(Lesson::StageAll),
         });
     }
 
@@ -2290,15 +2481,13 @@ impl<G: Default> App<G> {
         if let Some((hash, parent)) = meld {
             // A try that left a rebase stopped is not sent again.
             let run = if self.meld_into(&hash).is_some_and(|p| p.hash == parent) {
-                self.run_meld(&hash, &message)
+                self.run_meld(&hash, &message, AfterRun::Commit)
             } else {
                 Err("These commits cannot be melded now.".to_owned())
             };
             match run {
-                Ok(run) => {
-                    self.view_runs.insert(run, AfterRun::Commit);
+                Ok(_) => {
                     if let Some(dialog) = &mut self.commit_dialog {
-                        dialog.running = Some(run);
                         dialog.error = None;
                     }
                 }
@@ -2329,16 +2518,17 @@ impl<G: Default> App<G> {
             }
         };
         let file = file.to_string_lossy();
-        let steps = match place {
-            Some((hash, (newest, root))) => reword_steps(hash, &file, newest, root),
-            None => vec![commit_args(&file, amend)],
+        let (steps, lesson) = match place {
+            Some((hash, (newest, root))) => {
+                (reword_steps(hash, &file, newest, root), Lesson::Reword)
+            }
+            None if amend => (vec![commit_args(&file, true)], Lesson::Amend),
+            None => (vec![commit_args(&file, false)], Lesson::Commit),
         };
-        let run = self.run_in_view(steps);
-        if let Some(run) = run {
-            self.view_runs.insert(run, AfterRun::Commit);
-        }
+        // The dialog shows the commit running once it runs, which in
+        // teach mode is after the teach box.
+        self.run_in_view(steps, lesson, AfterRun::Commit);
         if let Some(dialog) = &mut self.commit_dialog {
-            dialog.running = run;
             dialog.error = None;
         }
     }
@@ -2394,10 +2584,11 @@ impl<G: Default> App<G> {
                 ask: Some((act.label().to_owned(), question)),
                 commit_after: false,
                 pick_after: false,
+                lesson: Some(file_lesson(act)),
             });
             return;
         }
-        self.run_in_view(steps);
+        self.run_in_view(steps, file_lesson(act), AfterRun::Refresh);
     }
 
     /// The ways to check out the commit `hash` of the Graph tab: its
@@ -2421,9 +2612,8 @@ impl<G: Default> App<G> {
     /// Check out a branch or a commit from the Graph tab. When local
     /// changes stop it, the offer to stash them first follows.
     pub fn check_out(&mut self, way: Checkout) {
-        if let Some(run) = self.run_in_view(vec![way.args.clone()]) {
-            self.view_runs.insert(run, AfterRun::Checkout(way));
-        }
+        let steps = vec![way.args.clone()];
+        self.run_in_view(steps, Lesson::Checkout, AfterRun::Checkout(way));
     }
 
     /// "detached at 1a2b3c4" when the repository of the open view is on
@@ -2486,7 +2676,7 @@ impl<G: Default> App<G> {
             return;
         }
         let step = stash_push(&paths, message);
-        self.run_in_view(vec![step]);
+        self.run_in_view(vec![step], Lesson::Stash, AfterRun::Refresh);
     }
 
     /// Apply, pop or drop the stash git names `name`. Dropping asks first.
@@ -2510,10 +2700,16 @@ impl<G: Default> App<G> {
                 ask: Some(("Drop stash".to_owned(), question)),
                 commit_after: false,
                 pick_after: false,
+                lesson: Some(Lesson::StashDrop),
             });
             return;
         }
-        self.run_in_view(vec![step]);
+        let lesson = match act {
+            StashAct::Apply => Lesson::StashApply,
+            StashAct::Pop => Lesson::StashPop,
+            StashAct::Drop => Lesson::StashDrop,
+        };
+        self.run_in_view(vec![step], lesson, AfterRun::Refresh);
     }
 
     /// Whether the branch of the open view's repository can be reset to a
@@ -2553,10 +2749,16 @@ impl<G: Default> App<G> {
                 ask: Some(hard_reset_question(hash, files)),
                 commit_after: false,
                 pick_after: false,
+                lesson: Some(Lesson::ResetHard),
             });
             return;
         }
-        self.run_in_view(vec![step]);
+        let lesson = match mode {
+            ResetMode::Soft => Lesson::ResetSoft,
+            ResetMode::Mixed => Lesson::ResetMixed,
+            ResetMode::Hard => Lesson::ResetHard,
+        };
+        self.run_in_view(vec![step], lesson, AfterRun::Refresh);
     }
 
     /// Whether the commit `hash` of the Commits tab can be reverted: the
@@ -2579,7 +2781,7 @@ impl<G: Default> App<G> {
     /// on a conflict it stays stopped, to be continued or aborted.
     pub fn revert(&mut self, hash: &str) {
         if self.can_revert(hash) {
-            self.run_in_view(vec![revert_args(hash)]);
+            self.run_in_view(vec![revert_args(hash)], Lesson::Revert, AfterRun::Refresh);
         }
     }
 
@@ -2714,6 +2916,7 @@ impl<G: Default> App<G> {
                     ask: Some(drop_question(&hash, &subject, warning.as_deref())),
                     commit_after: false,
                     pick_after: false,
+                    lesson: Some(Lesson::Drop),
                 });
             }
             RewriteAct::AmendStaged => {
@@ -2730,10 +2933,11 @@ impl<G: Default> App<G> {
                             ask: Some(amend_staged_question(&hash, &warning)),
                             commit_after: false,
                             pick_after: false,
+                            lesson: Some(Lesson::AmendInto),
                         });
                     }
                     None => {
-                        self.run_in_view(steps);
+                        self.run_in_view(steps, Lesson::AmendInto, AfterRun::Refresh);
                     }
                 }
             }
@@ -2976,10 +3180,11 @@ impl<G: Default> App<G> {
                     ask: Some(take_out_question(hash, &take_out.what(), warning)),
                     commit_after: false,
                     pick_after: false,
+                    lesson: Some(Lesson::TakeOut),
                 });
             }
             None => {
-                self.run_in_view(steps);
+                self.run_in_view(steps, Lesson::TakeOut, AfterRun::Refresh);
             }
         }
     }
@@ -3019,6 +3224,7 @@ impl<G: Default> App<G> {
             )),
             commit_after: false,
             pick_after: true,
+            lesson: Some(Lesson::StageAll),
         });
     }
 
@@ -3171,7 +3377,7 @@ impl<G: Default> App<G> {
                 return;
             }
         };
-        if let Err(error) = self.run_meld(&ask.hash, message) {
+        if let Err(error) = self.run_meld(&ask.hash, message, AfterRun::Refresh) {
             self.toast(error);
         }
     }
@@ -3182,9 +3388,10 @@ impl<G: Default> App<G> {
     }
 
     /// Meld the commit `hash` of the open view's repository into its
-    /// parent with `message`, in the output panel like any command. The
-    /// view is read again when it ends.
-    fn run_meld(&mut self, hash: &str, message: &str) -> Result<u64, String> {
+    /// parent with `message`, in the output panel like any command;
+    /// `after` follows when it ends. In teach mode the teach box may come
+    /// first: then nothing runs yet.
+    fn run_meld(&mut self, hash: &str, message: &str, after: AfterRun) -> Result<(), String> {
         let Some(repo) = self.repo_view.as_ref().map(|v| v.repo.clone()) else {
             return Err("No repository is open.".to_owned());
         };
@@ -3192,16 +3399,20 @@ impl<G: Default> App<G> {
         let text = format!("{}\n", message.trim_end());
         let file = write_scratch_file(&self.scratch, "commit-message.txt", &text)
             .map_err(|e| format!("Cannot write the message: {e}"))?;
-        let id = self
-            .log
-            .start(&meld_line(hash), std::slice::from_ref(&repo));
-        let job = Job::Meld {
-            hash: hash.to_owned(),
-            file: file.to_string_lossy().into_owned(),
+        let run = PendingRun {
+            command: meld_line(hash),
+            job: Job::Meld {
+                hash: hash.to_owned(),
+                file: file.to_string_lossy().into_owned(),
+            },
+            repos: vec![repo],
+            ask: None,
+            commit_after: false,
+            pick_after: false,
+            lesson: Some(Lesson::Meld),
         };
-        self.run_command(id, &repo, job);
-        self.view_runs.insert(id, AfterRun::Refresh);
-        Ok(id)
+        self.start(run, Some(after));
+        Ok(())
     }
 
     /// What the repository of the open view is in the middle of: a rebase,
@@ -3229,10 +3440,16 @@ impl<G: Default> App<G> {
                 ask: abort_question(state),
                 commit_after: false,
                 pick_after: false,
+                lesson: Some(Lesson::Abort),
             });
             return;
         }
-        self.run_in_view(vec![step]);
+        let lesson = match act {
+            StopAct::Continue => Lesson::Continue,
+            StopAct::Skip => Lesson::Skip,
+            StopAct::Abort => Lesson::Abort,
+        };
+        self.run_in_view(vec![step], lesson, AfterRun::Refresh);
     }
 
     /// Whether the file at `path` in the Files tab is in conflict.
@@ -3261,7 +3478,11 @@ impl<G: Default> App<G> {
             .get(path)
             .copied()
             .unwrap_or(FileState::guessed(ChangeKind::Conflict));
-        self.run_in_view(take_steps(side, state, path));
+        let lesson = match side {
+            Side::Ours => Lesson::TakeOurs,
+            Side::Theirs => Lesson::TakeTheirs,
+        };
+        self.run_in_view(take_steps(side, state, path), lesson, AfterRun::Refresh);
     }
 
     /// The checkbox of a file or folder, or Space: stage what is not
@@ -3335,9 +3556,11 @@ impl<G: Default> App<G> {
         (self.output_seen != Some(last.id)).then(|| last.outcome())
     }
 
+    /// Run in the question before a run: it runs, after the teach box of
+    /// its action when that comes first.
     pub fn confirm_run(&mut self) {
         if let Some(run) = self.confirm.take() {
-            self.execute(run);
+            self.start(run, None);
         }
     }
 
@@ -3437,9 +3660,14 @@ impl<G: Default> App<G> {
             }
             return;
         }
-        for (repo, remote) in fitting {
-            self.run_git_in(repo, publish_args(&remote));
-        }
+        let runs = fitting
+            .into_iter()
+            .map(|(repo, remote)| {
+                let run = git_run(repo, publish_args(&remote), Some(Lesson::Publish));
+                (run, None)
+            })
+            .collect();
+        self.start_all(runs);
         self.log_skipped("Publish", &skipped);
     }
 
@@ -3463,9 +3691,12 @@ impl<G: Default> App<G> {
             }
             return;
         }
-        for repo in fitting {
-            self.back_to_main(&repo, LocalChanges::Skip);
-        }
+        let runs = fitting
+            .iter()
+            .filter_map(|repo| self.back_run(repo, LocalChanges::Skip))
+            .map(|(run, after)| (run, Some(after)))
+            .collect();
+        self.start_all(runs);
         self.log_skipped("Back to main", &skipped);
     }
 
@@ -8314,5 +8545,187 @@ pub(crate) mod tests {
             runs.iter()
                 .any(|run| run.1.join(" ") == "pull --no-rebase --no-edit --autostash")
         });
+    }
+
+    /// An open repository view on `main` whose lists are `details`, for
+    /// the teach mode tests.
+    fn teach_app(backend: &Arc<FakeBackend>, details: Details) -> App {
+        *backend.details.lock().unwrap() = Some(details);
+        let snap = snapshot(Counts::default(), Upstream::None, &["main"]);
+        *backend.snapshot.lock().unwrap() = Some(snap.clone());
+        let mut app = app_with(backend.clone(), None);
+        app.cards.push(Card::new(PathBuf::from("/x/a")));
+        app.cards[0].probe = Some(Ok(snap));
+        app.open_repo_view(Path::new("/x/a"));
+        settle(&mut app, |a| {
+            a.repo_view.as_ref().unwrap().details.is_some()
+        });
+        app
+    }
+
+    #[test]
+    fn teach_mode_shows_what_an_action_runs_once_before_it_runs() {
+        let backend = Arc::new(FakeBackend::default());
+        let mut app = teach_app(&backend, Details::default());
+        let ran = || backend.runs.lock().unwrap().len();
+        let wait = |app: &mut App, count: usize| {
+            settle(app, |_| backend.runs.lock().unwrap().len() >= count);
+        };
+
+        // Off: Fetch runs at once.
+        app.fetch_in_view();
+        assert!(app.teach.is_none());
+        wait(&mut app, 1);
+
+        // On: the teach box first, with each command and what it does.
+        app.config.teach = true;
+        app.fetch_in_view();
+        let ask = app.teach.clone().expect("the teach box");
+        assert_eq!(ask.lesson, Lesson::Fetch);
+        assert_eq!(ask.repos, [PathBuf::from("/x/a")]);
+        let args = ["fetch", "--all", "--prune"].map(str::to_owned);
+        assert_eq!(
+            ask.commands,
+            [(
+                "git fetch --all --prune".to_owned(),
+                teach::explained(&args).expect("explained")
+            )]
+        );
+        assert_eq!(app.log.len(), 1, "nothing ran yet");
+
+        // Cancel runs nothing, and the box comes again.
+        app.cancel_teach();
+        assert!(app.teach.is_none());
+        assert!(app.config.taught.is_empty());
+        app.fetch_in_view();
+        assert!(app.teach.is_some());
+
+        // Run runs it, and the action is seen.
+        app.teach_run();
+        assert!(app.teach.is_none());
+        assert!(app.config.taught.contains("fetch"));
+        wait(&mut app, 2);
+        settle(&mut app, |a| !a.is_busy(Path::new("/x/a")));
+
+        // Seen: it runs at once.
+        app.fetch_in_view();
+        assert!(app.teach.is_none());
+        wait(&mut app, 3);
+        settle(&mut app, |a| !a.is_busy(Path::new("/x/a")));
+
+        // Show all again: the box comes once more.
+        app.teach_again();
+        assert!(app.config.taught.is_empty());
+        app.fetch_in_view();
+        assert!(app.teach.is_some());
+        assert_eq!(ran(), 3);
+    }
+
+    #[test]
+    fn an_action_that_asks_asks_first_and_the_teach_box_follows() {
+        use crate::domain::rewrite::ResetMode;
+        let backend = Arc::new(FakeBackend::default());
+        let mut app = teach_app(&backend, Details::default());
+        app.config.teach = true;
+        app.reset_to(ResetMode::Hard, "aaaa1111bbbb");
+        assert!(app.confirm.is_some(), "the question first");
+        assert!(app.teach.is_none());
+        app.confirm_run();
+        assert!(app.confirm.is_none());
+        let ask = app.teach.clone().expect("then the teach box");
+        assert_eq!(ask.lesson, Lesson::ResetHard);
+        assert_eq!(ask.commands[0].0, "git reset --hard aaaa1111bbbb");
+        assert!(backend.runs.lock().unwrap().is_empty());
+        app.teach_run();
+        settle(&mut app, |_| !backend.runs.lock().unwrap().is_empty());
+        assert_eq!(
+            backend.runs.lock().unwrap()[0].1.join(" "),
+            "reset --hard aaaa1111bbbb"
+        );
+        assert!(app.config.taught.contains("reset-hard"));
+    }
+
+    #[test]
+    fn a_commit_waits_in_its_dialog_while_the_teach_box_is_open() {
+        use crate::domain::details::ChangeKind;
+        use crate::domain::staging::FileState;
+        let backend = Arc::new(FakeBackend::default());
+        let details = Details {
+            files: vec![FileChange {
+                path: "a.rs".into(),
+                kind: ChangeKind::Modified,
+            }],
+            states: [(
+                "a.rs".to_string(),
+                FileState {
+                    index: 'M',
+                    worktree: '.',
+                },
+            )]
+            .into_iter()
+            .collect(),
+            ..Details::default()
+        };
+        let mut app = teach_app(&backend, details);
+        app.config.teach = true;
+        app.start_commit();
+        app.commit_dialog.as_mut().expect("the dialog").text = "Fix it".into();
+        app.send_commit();
+        let ask = app.teach.clone().expect("the teach box");
+        assert_eq!(ask.lesson, Lesson::Commit);
+        assert!(ask.commands[0].0.starts_with("git commit --file "));
+        let dialog = app.commit_dialog.clone().expect("the dialog stays");
+        assert_eq!((dialog.text.as_str(), dialog.running), ("Fix it", None));
+        app.teach_run();
+        assert!(app.commit_dialog.as_ref().unwrap().running.is_some());
+        settle(&mut app, |a| a.commit_dialog.is_none());
+    }
+
+    #[test]
+    fn card_buttons_typed_lines_and_seen_actions_run_without_a_teach_box() {
+        let backend = Arc::new(FakeBackend::default());
+        let mut app = app_with(backend.clone(), None);
+        app.config.teach = true;
+        app.cards = vec![Card::new("/a".into())];
+        app.run_button(2, Path::new("/a"));
+        app.start_run("status", vec![PathBuf::from("/a")]);
+        assert!(app.teach.is_none());
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 2);
+
+        // A menu entry of the card is a built-in action.
+        app.run_entry("switch main", PathBuf::from("/a"));
+        assert_eq!(app.teach.as_ref().map(|t| t.lesson), Some(Lesson::Switch));
+        app.cancel_teach();
+        app.config.taught.insert("switch".into());
+        app.run_entry("switch main", PathBuf::from("/a"));
+        assert!(app.teach.is_none());
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 3);
+    }
+
+    #[test]
+    fn one_teach_box_stands_for_an_action_on_all_marked_cards() {
+        use crate::domain::remote::Remote;
+        let backend = Arc::new(FakeBackend::default());
+        let mut app = app_with(backend.clone(), None);
+        let mut snap = snapshot(Counts::default(), Upstream::None, &["main"]);
+        snap.remotes = vec![Remote {
+            name: "origin".into(),
+            url: String::new(),
+        }];
+        for name in ["/x/a", "/x/b"] {
+            let mut card = Card::new(name.into());
+            card.probe = Some(Ok(snap.clone()));
+            app.cards.push(card);
+            app.marked.insert(name.into());
+        }
+        app.config.teach = true;
+        app.publish_marked();
+        let ask = app.teach.clone().expect("one teach box");
+        assert_eq!(ask.lesson, Lesson::Publish);
+        assert_eq!(ask.repos, [PathBuf::from("/x/a"), PathBuf::from("/x/b")]);
+        assert_eq!(ask.commands.len(), 1);
+        assert!(ask.commands[0].0.ends_with(" -u origin HEAD"));
+        app.teach_run();
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 2);
     }
 }

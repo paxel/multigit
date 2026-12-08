@@ -47,6 +47,14 @@ pub fn on_key(app: &mut App, key: KeyEvent) {
             return;
         }
     }
+    if app.teach.is_some() {
+        match key.code {
+            KeyCode::Enter => app.teach_run(),
+            KeyCode::Esc => app.cancel_teach(),
+            _ => {}
+        }
+        return;
+    }
     if app.confirm.is_some() {
         match key.code {
             KeyCode::Enter => app.confirm_run(),
@@ -273,7 +281,7 @@ fn page(app: &App) -> isize {
 /// A mouse event.
 pub fn on_mouse(app: &mut App, mouse: MouseEvent) {
     // In the order of `on_key`: what has the keys takes the mouse.
-    if app.gui.help || app.confirm.is_some() || app.commit_dialog.is_some() {
+    if app.gui.help || app.teach.is_some() || app.confirm.is_some() || app.commit_dialog.is_some() {
         dialog_mouse(app, mouse);
         return;
     }

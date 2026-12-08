@@ -31,6 +31,10 @@ pub enum Row {
     ScanDepth,
     Theme,
     SingleMatch,
+    /// Teach mode on or off.
+    Teach,
+    /// "Show all again": every teach box comes once more.
+    TeachAgain,
     Editor,
     ChipsInterval,
     ChipsGitHub,
@@ -69,6 +73,8 @@ pub fn rows(app: &App) -> Vec<Row> {
                 Row::ScanDepth,
                 Row::Theme,
                 Row::SingleMatch,
+                Row::Teach,
+                Row::TeachAgain,
                 Row::Editor,
                 Row::ChipsInterval,
                 Row::ChipsGitHub,
@@ -179,6 +185,16 @@ pub fn line(app: &App, row: &Row) -> Line<'static> {
             };
             Line::raw(format!("{mark} Tab inserts a single completion directly"))
         }
+        Row::Teach => {
+            let mark = if config.teach { "[x]" } else { "[ ]" };
+            Line::raw(format!(
+                "{mark} Teach mode: show the git commands of an action once"
+            ))
+        }
+        Row::TeachAgain => match config.taught.len() {
+            0 => Line::styled("  Show all again", dim()),
+            seen => Line::raw(format!("  Show all again ({seen} seen)")),
+        },
         Row::Editor => Line::from(vec![
             Span::raw(format!("{:<NAME_WIDTH$}", "Editor command")),
             Span::styled(
@@ -356,6 +372,7 @@ fn step(app: &mut App, row: &Row, up: bool) {
         Row::SingleMatch => {
             config.auto_insert_single_match = !config.auto_insert_single_match;
         }
+        Row::Teach => config.teach = !config.teach,
         Row::Button(i) => {
             // \u{2190} moves the button up the list, \u{2192} down.
             let earlier = !up;
@@ -381,9 +398,13 @@ fn step(app: &mut App, row: &Row, up: bool) {
 /// Enter on a row.
 fn enter(app: &mut App, row: &Row) {
     match row {
-        Row::SingleMatch | Row::Theme | Row::ChipsGitHub | Row::ChipsGitLab | Row::Autofetch => {
-            step(app, row, true)
-        }
+        Row::SingleMatch
+        | Row::Teach
+        | Row::Theme
+        | Row::ChipsGitHub
+        | Row::ChipsGitLab
+        | Row::Autofetch => step(app, row, true),
+        Row::TeachAgain => app.teach_again(),
         Row::Editor => {
             app.gui.mode = Mode::Prompt(Prompt {
                 title: "editor command ({file} stands for the file; empty: $EDITOR)".to_owned(),

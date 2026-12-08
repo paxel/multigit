@@ -5261,3 +5261,48 @@ fn n_and_u_mark_and_filter_new_and_gone_rows_and_m_runs_publish_and_back_to_main
     assert_eq!(app.log.len(), runs);
     assert_eq!(count(), 2);
 }
+
+#[test]
+fn the_teach_box_shows_what_runs_and_settings_switch_it_on_and_show_all_again() {
+    use super::settings::Row;
+    let backend = Arc::new(FakeBackend::default());
+    let mut app = app_on_front::<Tui>(backend.clone(), Arc::new(FakeDesktop::default()), None);
+    app.cards
+        .push(card("alpha", Counts::default(), Upstream::None));
+
+    // Settings switch teach mode on.
+    press(&mut app, KeyCode::Char('S'));
+    let lines = screen(&mut app, 100, 40);
+    assert!(shown(&lines, "[ ] Teach mode"));
+    settings_to(&mut app, Row::Teach);
+    press(&mut app, KeyCode::Enter);
+    assert!(app.config.teach);
+    press(&mut app, KeyCode::Esc);
+
+    // A switch from the card's menu shows its teach box; Esc cancels.
+    let repo = PathBuf::from("/repos/alpha");
+    app.run_entry("switch main", repo.clone());
+    let lines = screen(&mut app, 100, 30);
+    assert!(shown(&lines, " Switch to a branch "));
+    assert!(shown(&lines, "git switch main"));
+    assert!(shown(&lines, "Switches to the branch"));
+    nothing_reaches_the_board(&mut app);
+    press(&mut app, KeyCode::Esc);
+    assert!(app.teach.is_none());
+    assert!(backend.runs.lock().unwrap().is_empty());
+
+    // Enter runs, and the action is seen.
+    app.run_entry("switch main", repo.clone());
+    click_label(&mut app, "Enter runs");
+    assert!(app.teach.is_none());
+    crate::app::tests::settle(&mut app, |_| backend.runs.lock().unwrap().len() == 1);
+    assert!(app.config.taught.contains("switch"));
+
+    // Show all again in Settings.
+    press(&mut app, KeyCode::Char('S'));
+    let lines = screen(&mut app, 100, 40);
+    assert!(shown(&lines, "Show all again (1 seen)"));
+    settings_to(&mut app, Row::TeachAgain);
+    press(&mut app, KeyCode::Enter);
+    assert!(app.config.taught.is_empty());
+}

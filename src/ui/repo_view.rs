@@ -246,6 +246,7 @@ impl App {
             }
             // Esc in a question or dialog over the view is theirs.
             let over = self.confirm.is_some()
+                || self.teach.is_some()
                 || self.meld.is_some()
                 || self.run_ask.is_some()
                 || self.commit_dialog.is_some()

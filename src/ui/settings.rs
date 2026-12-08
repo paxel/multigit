@@ -198,10 +198,25 @@ fn settings_page(app: &mut App, ui: &mut Ui) {
             });
             ui.end_row();
         });
-    ui.checkbox(
-        &mut config.auto_insert_single_match,
-        "Tab inserts a single completion directly",
-    );
+    // Teach mode shares the line, which keeps the window as tall as it was.
+    let mut teach_again = false;
+    ui.horizontal(|ui| {
+        ui.checkbox(
+            &mut config.auto_insert_single_match,
+            "Tab inserts a single completion directly",
+        );
+        ui.add_space(12.0);
+        ui.checkbox(&mut config.teach, "Teach mode").on_hover_text(
+            "Before a built-in action runs the first time, a box shows the git commands it runs and what each does",
+        );
+        teach_again = ui
+            .add_enabled(
+                !config.taught.is_empty(),
+                egui::Button::new("Show all again"),
+            )
+            .on_hover_text("Every action shows its git commands once more")
+            .clicked();
+    });
 
     ui.separator();
     ui.horizontal(|ui| {
@@ -366,5 +381,8 @@ fn settings_page(app: &mut App, ui: &mut Ui) {
         Some(Some(path)) => app.unhide(&path),
         Some(None) => app.unhide_all(),
         None => {}
+    }
+    if teach_again {
+        app.teach_again();
     }
 }

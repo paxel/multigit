@@ -734,6 +734,17 @@ Light, Dark or Kawaii), Tab's
 single-match behaviour, and the card buttons (add, remove, reorder, or pick a
 preset).
 
+With **Teach mode** switched on (off at first; in the terminal it is a row
+of Settings), a built-in action, a button or menu entry such as Fetch, Pull,
+Push, Stage, Commit, Reword, Drop, Amend into…, Remove from commit or Reset,
+first opens a box that lists the git commands it runs, each with a sentence
+on what it does, with **Run** and **Cancel**. An action that asks something
+first (a hard reset, the force push of a pushed commit, "Stage all?") asks
+it, and the teach box follows. Each action shows its box once, after Run;
+Cancel shows it again next time. What was seen is saved in the config, and
+**Show all again** shows every box once more. Card buttons and typed command
+lines run without a box.
+
 With **Sounds** switched on (it is off at first, in every theme), multigit
 beeps when a remote commit appears on a card (its unpulled count goes up) and
 boops when a local one does (its unpushed count goes up). However many cards

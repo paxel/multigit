@@ -121,7 +121,7 @@ pub fn answer(app: &mut App, purpose: PromptFor, text: &str) {
     match purpose {
         PromptFor::NewBranch(path) => {
             if let Some(command) = new_branch_command(text) {
-                app.start_run(&command, vec![path]);
+                app.run_entry(&command, path);
             }
         }
         PromptFor::ButtonLabel(index) => {
@@ -174,7 +174,7 @@ pub fn perform(app: &mut App, action: Action) {
                 copy(app, text);
             }
         }
-        Action::Run(path, command) => app.start_run(&command, vec![path]),
+        Action::Run(path, command) => app.run_entry(&command, path),
         Action::Branches(path) => {
             let menu = switch_menu(app, &path, true);
             app.gui.mode = Mode::Menu(menu);

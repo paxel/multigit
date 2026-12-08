@@ -3,6 +3,7 @@
 use crate::domain::audio::Sound;
 use crate::domain::favorites::Favorite;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 /// A card button: label shown on the button, git arguments it runs.
@@ -188,6 +189,13 @@ pub struct Config {
     /// The chips of repositories on GitLab (through `glab`).
     #[serde(default = "default_true")]
     pub chips_gitlab: bool,
+    /// Teach mode: a built-in action first shows the git commands it runs
+    /// and what each does ([mgit-1065](https://github.com/paxel/multigit/issues/148)).
+    #[serde(default)]
+    pub teach: bool,
+    /// The actions whose teach box was seen, by their ids.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub taught: BTreeSet<String>,
 }
 
 impl Default for Config {
@@ -220,6 +228,8 @@ impl Default for Config {
             chips_interval_secs: default_chips_interval(),
             chips_github: true,
             chips_gitlab: true,
+            teach: false,
+            taught: BTreeSet::new(),
         }
     }
 }

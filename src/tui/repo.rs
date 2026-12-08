@@ -1008,6 +1008,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     // Under a menu or a box the view takes no click.
     let live = app.gui.mode == Mode::Board
         && app.confirm.is_none()
+        && app.teach.is_none()
         && app.meld.is_none()
         && app.run_ask.is_none()
         && app.commit_dialog.is_none()

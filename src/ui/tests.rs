@@ -4275,3 +4275,48 @@ fn the_toolbar_marks_filters_publishes_and_goes_back_for_new_and_gone_branches()
         ]
     );
 }
+
+#[test]
+fn the_teach_box_shows_what_runs_and_settings_switch_it_on_and_show_all_again() {
+    let backend = Arc::new(FakeBackend::default());
+    let mut h = harness(marked_app(backend.clone(), &[]));
+    h.run();
+
+    // Settings switch teach mode on; nothing is seen yet.
+    h.state_mut().settings_open = true;
+    h.run();
+    h.get_by_label("Teach mode").click_accesskit();
+    h.run();
+    assert!(h.state().config.teach);
+    h.state_mut().settings_open = false;
+    h.run();
+
+    // The teach box of a switch; Cancel runs nothing.
+    h.state_mut()
+        .run_entry("switch feature-a", PathBuf::from("/repo"));
+    h.run();
+    h.get_by_label("Switch to a branch");
+    h.get_by_label("git switch feature-a");
+    h.get_by_label("Switches to the branch and updates the working tree to it.");
+    h.get_by_label("Cancel").click();
+    h.run();
+    assert!(h.state().teach.is_none());
+    assert!(backend.runs.lock().unwrap().is_empty());
+
+    // Run runs it, and the action is seen.
+    h.state_mut()
+        .run_entry("switch feature-a", PathBuf::from("/repo"));
+    h.run();
+    h.get_by_label("Run").click();
+    h.run();
+    assert!(h.state().teach.is_none());
+    settle(&mut h, |_| !backend.runs.lock().unwrap().is_empty());
+    assert!(h.state().config.taught.contains("switch"));
+
+    // Show all again in Settings.
+    h.state_mut().settings_open = true;
+    h.run();
+    h.get_by_label("Show all again").click_accesskit();
+    h.run();
+    assert!(h.state().config.taught.is_empty());
+}

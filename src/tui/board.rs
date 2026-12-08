@@ -154,6 +154,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if app.confirm.is_some() {
         draw_confirm(frame, app);
     }
+    if app.teach.is_some() {
+        draw_teach(frame, app);
+    }
     if app.gui.help {
         draw_help(frame, &mut app.gui.help_scroll, &mut app.gui.targets);
     }
@@ -1216,6 +1219,68 @@ fn draw_confirm(frame: &mut Frame, app: &mut App) {
     let [text, keys] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(inner);
     frame.render_widget(
         Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: true }),
+        text,
+    );
+    app.gui.targets.clear();
+    let targets = &mut app.gui.targets;
+    let keys = button(
+        frame,
+        targets,
+        keys,
+        "Enter runs",
+        vec![plain(KeyCode::Enter)],
+    );
+    button(
+        frame,
+        targets,
+        keys,
+        "Esc cancels",
+        vec![plain(KeyCode::Esc)],
+    );
+}
+
+/// The teach box: the git commands a built-in action runs, each with what
+/// it does, before it runs.
+fn draw_teach(frame: &mut Frame, app: &mut App) {
+    let Some(ask) = &app.teach else {
+        return;
+    };
+    let names: Vec<String> = ask.repos.iter().map(|p| title(p)).collect();
+    let mut lines = vec![Line::styled(
+        "Teach mode: the git commands this runs, once for each action.",
+        dim(),
+    )];
+    for (command, what) in &ask.commands {
+        lines.push(Line::styled(
+            command.clone(),
+            Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+        ));
+        lines.push(Line::raw(what.clone()));
+    }
+    lines.push(Line::styled(names.join(", "), dim()));
+    let screen = frame.area();
+    let width = 90.min(screen.width);
+    let inner_width = usize::from(width.saturating_sub(2)).max(1);
+    // Each line takes as many rows as it wraps into.
+    let rows: usize = lines
+        .iter()
+        .map(|line| line.width().div_ceil(inner_width).max(1))
+        .sum();
+    let wanted = u16::try_from(rows + 3).unwrap_or(u16::MAX);
+    let height = wanted.min(screen.height);
+    let area = Rect {
+        x: screen.width.saturating_sub(width) / 2,
+        y: screen.height.saturating_sub(height) / 2,
+        width,
+        height,
+    };
+    let block = Block::bordered().title(format!(" {} ", ask.lesson.title()));
+    let inner = block.inner(area);
+    frame.render_widget(Clear, area);
+    frame.render_widget(block, area);
+    let [text, keys] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(inner);
+    frame.render_widget(
+        Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }),
         text,
     );
     app.gui.targets.clear();

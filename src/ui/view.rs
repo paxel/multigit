@@ -270,7 +270,11 @@ impl App {
         self.handle_events();
         crate::ui::style::apply_theme(ui.ctx(), self.config.theme);
         // Taken before the command line sees the key, which keeps focus under the dialog.
-        let enter_confirms = self.confirm.is_some() && take_fresh_enter(ui);
+        let enter_confirms =
+            (self.confirm.is_some() || self.teach.is_some()) && take_fresh_enter(ui);
+        // The Enter that confirms a question does not run the teach box
+        // that follows it.
+        let enter_teaches = enter_confirms && self.teach.is_some();
         if let Some(folder) = self.take_picked_folder() {
             self.add_folder(&folder);
         }
@@ -319,6 +323,8 @@ impl App {
         self.run_ask_window(ui);
         // Over the repository view: a discard there asks here.
         self.confirm_dialog(ui, enter_confirms);
+        // After the question: an action that asks shows it second.
+        self.teach_dialog(ui, enter_teaches);
         self.text_menu_overlay(ui);
         settings::show(self, ui.ctx());
     }
@@ -770,7 +776,7 @@ impl App {
                 }
                 BoardAction::Button(i, p) => self.run_button(i, &p),
                 BoardAction::Terminal(p) => self.open_terminal(&p),
-                BoardAction::Run(p, command) => self.start_run(&command, vec![p]),
+                BoardAction::Run(p, command) => self.run_entry(&command, p),
                 BoardAction::AddToFavorite(i, p) => {
                     let targets = self.menu_targets(&p);
                     self.add_to_favorite(i, &targets);
@@ -975,6 +981,41 @@ impl App {
             self.apply_to_marked();
         } else if cancel {
             self.cancel_apply();
+        }
+    }
+
+    /// The teach box: the git commands the action runs, each with what it
+    /// does, and Run and Cancel. `enter` runs, like a click on Run.
+    fn teach_dialog(&mut self, ui: &Ui, enter: bool) {
+        let Some(ask) = &self.teach else {
+            return;
+        };
+        let names: Vec<String> = ask.repos.iter().map(|p| title(p)).collect();
+        let mut decision = None;
+        egui::Modal::new(egui::Id::unique("teach-box")).show(ui.ctx(), |ui| {
+            ui.set_max_width(640.0);
+            ui.heading(ask.lesson.title());
+            ui.weak("Teach mode: the git commands this runs, once for each action.");
+            ui.add_space(6.0);
+            for (line, what) in &ask.commands {
+                ui.label(RichText::new(line).monospace().strong());
+                ui.label(what);
+                ui.add_space(4.0);
+            }
+            ui.weak(names.join(", "));
+            ui.horizontal(|ui| {
+                if ui.button("Run").clicked() || enter {
+                    decision = Some(true);
+                }
+                if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    decision = Some(false);
+                }
+            });
+        });
+        match decision {
+            Some(true) => self.teach_run(),
+            Some(false) => self.cancel_teach(),
+            None => {}
         }
     }
 

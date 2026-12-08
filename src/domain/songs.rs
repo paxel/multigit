@@ -1,5 +1,5 @@
 //! What the Kawaii theme's music plays. The music is organised in styles
-//! (the user calls them themes): each has its own instruments, five songs
+//! (the user calls them themes): each has its own instruments, ten songs
 //! of about a minute and six breaks. A song is written as parts that move
 //! its four-note motif through keys, instruments and drum grooves, with
 //! parts on a second theme between them; a few
@@ -1279,6 +1279,9 @@ impl Change {
     }
 }
 
+/// How many songs a style has.
+pub const SONGS: usize = 10;
+
 /// A style: what the user calls a theme of the music.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Style {
@@ -1286,7 +1289,7 @@ pub struct Style {
     /// Its name beside its checkbox in the settings, and in the config.
     pub label: &'static str,
     pub kit: Kit,
-    pub songs: [Song; 5],
+    pub songs: [Song; SONGS],
     /// Four short breaks, then two long ones.
     pub breaks: [Link; 6],
 }
@@ -1442,6 +1445,69 @@ pub const JAPAN: Style = Style {
                 part(2, 0, First, Under::None, Half),
             ],
         },
+        Song {
+            bpm: 70,
+            motif: [53, 57, 60, 64],
+            second: [62, 65, 69, 64],
+            parts: &[
+                part(4, 0, Second, Under::None, Half),
+                part(4, 0, First, FORWARDS, Full),
+                part_b(2, -5, Tacet, Under::Pad, Half),
+                part_b(4, 2, Both, BACKWARDS, Busy),
+                part(4, 0, First, Under::Pad, Full),
+            ],
+        },
+        Song {
+            bpm: 74,
+            motif: [58, 62, 65, 69],
+            second: [55, 58, 62, 57],
+            parts: &[
+                part(2, 0, First, Under::Pad, Groove::None),
+                part(4, 0, Both, Under::None, Half),
+                part_b(4, 3, First, FORWARDS, Full),
+                part(4, -2, Second, Under::Pad, Busy),
+                part_b(2, 0, Tacet, BACKWARDS, Half),
+                part(2, 0, First, FORWARDS, Full),
+            ],
+        },
+        Song {
+            bpm: 78,
+            motif: [64, 67, 71, 74],
+            second: [60, 64, 67, 62],
+            parts: &[
+                part(4, 0, First, Under::None, Half),
+                part(2, 0, Tacet, FORWARDS, Groove::None),
+                part_b(4, -5, Second, Under::Pad, Full),
+                part(4, -3, Both, BACKWARDS, Busy),
+                part_b(4, 0, First, FORWARDS, Full),
+                part(2, 0, Second, Under::Pad, Half),
+            ],
+        },
+        Song {
+            bpm: 67,
+            motif: [59, 62, 66, 69],
+            second: [55, 59, 62, 57],
+            parts: &[
+                part(2, 0, Second, Under::None, Groove::None),
+                part(4, 0, First, Under::Pad, Half),
+                part_b(4, 5, Both, FORWARDS, Full),
+                part_b(2, -2, Tacet, Under::Pad, Half),
+                part(4, 0, First, BACKWARDS, Full),
+            ],
+        },
+        Song {
+            bpm: 79,
+            motif: [56, 60, 63, 67],
+            second: [53, 56, 60, 55],
+            parts: &[
+                part(2, 0, Tacet, BACKWARDS, Groove::None),
+                part(4, 0, Second, Under::Pad, Half),
+                part(4, 7, First, Under::None, Full),
+                part_b(4, 0, Both, FORWARDS, Busy),
+                part_b(4, -5, First, Under::Pad, Full),
+                part(2, 0, Both, Under::None, Half),
+            ],
+        },
     ],
     breaks: [
         Link::Notes(false),
@@ -1533,6 +1599,73 @@ pub const RETRO: Style = Style {
                 part(4, 0, Second, BACKWARDS, Full),
                 part_b(4, 2, Both, Under::Pad, Busy),
                 part(4, 0, First, FORWARDS, Half),
+            ],
+        },
+        Song {
+            bpm: 82,
+            motif: [64, 67, 71, 76],
+            second: [60, 64, 67, 62],
+            parts: &[
+                part(4, 0, First, Under::Pad, Half),
+                part(4, 0, Second, FORWARDS, Full),
+                part_b(4, -4, Both, Under::None, Busy),
+                part(2, 3, Tacet, Under::Pad, Full),
+                part_b(4, 0, First, BACKWARDS, Full),
+                part(2, 0, Both, Under::Pad, Busy),
+            ],
+        },
+        Song {
+            bpm: 78,
+            motif: [58, 62, 65, 70],
+            second: [55, 58, 62, 57],
+            parts: &[
+                part(2, 0, Second, Under::None, Groove::None),
+                part(4, 0, First, BACKWARDS, Half),
+                part_b(4, 2, Second, Under::Pad, Full),
+                part(4, -5, Both, FORWARDS, Busy),
+                part_b(2, 0, Tacet, Under::Pad, Half),
+                part(4, 0, First, Under::None, Full),
+            ],
+        },
+        Song {
+            bpm: 85,
+            motif: [62, 65, 69, 74],
+            second: [58, 62, 65, 60],
+            parts: &[
+                part(2, 0, Both, Under::Pad, Half),
+                part(4, 0, First, Under::None, Full),
+                part_b(4, 5, Second, FORWARDS, Busy),
+                part(2, -2, Tacet, Under::Pad, Half),
+                part(4, 7, Both, BACKWARDS, Busy),
+                part_b(4, 0, First, Under::Pad, Full),
+                part(2, 0, Second, FORWARDS, Half),
+            ],
+        },
+        Song {
+            bpm: 80,
+            motif: [63, 67, 70, 75],
+            second: [60, 63, 67, 62],
+            parts: &[
+                part(4, 0, Second, Under::Pad, Groove::None),
+                part(4, 0, First, FORWARDS, Busy),
+                part_b(4, -3, Both, Under::None, Full),
+                part_b(4, 4, First, BACKWARDS, Full),
+                part(2, 0, Tacet, Under::Pad, Half),
+                part(2, 0, Both, Under::None, Busy),
+            ],
+        },
+        Song {
+            bpm: 87,
+            motif: [59, 62, 66, 71],
+            second: [55, 59, 62, 57],
+            parts: &[
+                part(2, 0, First, BACKWARDS, Half),
+                part(4, 0, Second, Under::Pad, Full),
+                part_b(4, 5, First, Under::None, Busy),
+                part(4, -2, Both, FORWARDS, Full),
+                part_b(2, 0, Tacet, Under::Pad, Half),
+                part(4, 3, First, Under::None, Busy),
+                part(2, 0, Both, Under::Pad, Full),
             ],
         },
     ],
@@ -1627,6 +1760,72 @@ pub const METAL: Style = Style {
                 part(2, -2, Tacet, Under::Pad, Half),
                 part_b(4, 0, First, BACKWARDS, Double),
                 part(2, 0, Second, Under::Pad, Half),
+            ],
+        },
+        Song {
+            bpm: 82,
+            motif: [57, 60, 64, 69],
+            second: [62, 65, 69, 64],
+            parts: &[
+                part(2, 0, Second, Under::None, Half),
+                part(4, 0, First, Under::Pad, Double),
+                part_b(4, -2, Both, FORWARDS, Double),
+                part(2, 3, Tacet, Under::Pad, Full),
+                part_b(4, 0, Second, BACKWARDS, Double),
+                part(4, 0, First, Under::Pad, Full),
+            ],
+        },
+        Song {
+            bpm: 80,
+            motif: [56, 59, 63, 68],
+            second: [52, 56, 59, 54],
+            parts: &[
+                part(4, 0, First, Under::None, Double),
+                part(4, 5, Second, Under::Pad, Full),
+                part_b(2, 0, Tacet, FORWARDS, Half),
+                part(4, 0, Both, BACKWARDS, Double),
+                part_b(4, 3, First, Under::Pad, Double),
+                part(2, 0, Second, Under::None, Half),
+            ],
+        },
+        Song {
+            bpm: 87,
+            motif: [53, 56, 60, 65],
+            second: [49, 53, 56, 51],
+            parts: &[
+                part(2, 0, Tacet, Under::Pad, Groove::None),
+                part(4, 0, Second, Under::None, Half),
+                part(4, 0, First, FORWARDS, Double),
+                part_b(4, 5, Both, Under::Pad, Full),
+                part(2, -2, Tacet, BACKWARDS, Double),
+                part_b(4, 0, First, Under::Pad, Double),
+                part(2, 0, Both, Under::None, Full),
+            ],
+        },
+        Song {
+            bpm: 79,
+            motif: [58, 61, 65, 70],
+            second: [54, 58, 61, 56],
+            parts: &[
+                part(4, 0, Both, Under::Pad, Full),
+                part(4, 7, First, BACKWARDS, Double),
+                part_b(4, 0, Second, Under::None, Double),
+                part(2, 5, Tacet, FORWARDS, Half),
+                part_b(4, 0, First, Under::Pad, Busy),
+                part(2, 0, Second, FORWARDS, Double),
+            ],
+        },
+        Song {
+            bpm: 84,
+            motif: [51, 54, 58, 63],
+            second: [56, 59, 63, 58],
+            parts: &[
+                part(2, 0, First, Under::None, Half),
+                part(4, 0, Second, FORWARDS, Double),
+                part_b(4, -2, First, Under::Pad, Full),
+                part(4, 4, Both, BACKWARDS, Double),
+                part_b(4, 0, Second, Under::Pad, Double),
+                part(2, 0, First, Under::None, Half),
             ],
         },
     ],
@@ -1731,6 +1930,77 @@ pub const CAJUN: Style = Style {
                 part(2, 0, Second, Under::None, Half),
             ],
         },
+        Song {
+            bpm: 98,
+            motif: [53, 57, 60, 62],
+            second: [58, 62, 65, 60],
+            parts: &[
+                part(2, 0, Second, Under::None, Half),
+                part(4, 0, First, Under::Pad, Full),
+                part_b(4, 5, Both, FORWARDS, Busy),
+                part(2, 0, Tacet, Under::Pad, Half),
+                part(4, -5, First, BACKWARDS, Full),
+                part_b(4, 0, Second, Under::Pad, Busy),
+                part(4, 0, Both, FORWARDS, Full),
+            ],
+        },
+        Song {
+            bpm: 110,
+            motif: [58, 62, 65, 67],
+            second: [55, 58, 62, 57],
+            parts: &[
+                part(4, 0, Both, Under::None, Busy),
+                part(4, 0, First, Under::Pad, Full),
+                part_b(4, -5, Second, FORWARDS, Busy),
+                part(4, 2, First, BACKWARDS, Full),
+                part_b(2, 0, Tacet, Under::Pad, Half),
+                part(4, -7, Both, Under::Pad, Busy),
+                part_b(4, 0, First, FORWARDS, Full),
+                part(2, 0, Second, Under::None, Half),
+            ],
+        },
+        Song {
+            bpm: 102,
+            motif: [51, 55, 58, 60],
+            second: [56, 60, 63, 58],
+            parts: &[
+                part(2, 0, Tacet, FORWARDS, Groove::None),
+                part(4, 0, First, Under::None, Full),
+                part(4, 7, Both, Under::Pad, Busy),
+                part_b(4, 5, Second, BACKWARDS, Full),
+                part(4, 0, First, FORWARDS, Half),
+                part_b(4, 0, Both, Under::Pad, Busy),
+                part(4, 0, First, Under::None, Full),
+            ],
+        },
+        Song {
+            bpm: 106,
+            motif: [56, 60, 63, 65],
+            second: [61, 65, 68, 63],
+            parts: &[
+                part(4, 0, Second, Under::Pad, Half),
+                part(4, 0, First, FORWARDS, Full),
+                part_b(4, -5, Both, Under::None, Busy),
+                part(2, 2, Tacet, Under::Pad, Full),
+                part(4, 2, First, BACKWARDS, Busy),
+                part_b(4, 0, Second, Under::Pad, Full),
+                part(4, 0, Both, FORWARDS, Busy),
+            ],
+        },
+        Song {
+            bpm: 99,
+            motif: [59, 63, 66, 68],
+            second: [64, 68, 71, 66],
+            parts: &[
+                part(2, 0, First, Under::None, Groove::None),
+                part(4, 0, Both, Under::Pad, Full),
+                part_b(4, 5, First, BACKWARDS, Busy),
+                part(4, -2, Second, FORWARDS, Full),
+                part_b(2, 0, Tacet, Under::Pad, Half),
+                part(4, -5, First, Under::None, Busy),
+                part(4, 0, Both, FORWARDS, Full),
+            ],
+        },
     ],
     breaks: [
         Link::Rolls,
@@ -1822,6 +2092,72 @@ pub const TRIPHOP: Style = Style {
                 part(4, -2, First, BACKWARDS, Full),
                 part_b(4, 0, Both, Under::Pad, Busy),
                 part(2, 0, First, Under::None, Half),
+            ],
+        },
+        Song {
+            bpm: 74,
+            motif: [55, 58, 62, 65],
+            second: [60, 63, 67, 62],
+            parts: &[
+                part(2, 0, First, Under::Pad, Groove::None),
+                part(4, 0, Second, Under::None, Half),
+                part_b(4, 0, First, BACKWARDS, Full),
+                part(2, 5, Tacet, Under::Pad, Half),
+                part_b(4, -2, Both, FORWARDS, Busy),
+                part(2, 0, First, Under::None, Full),
+            ],
+        },
+        Song {
+            bpm: 77,
+            motif: [56, 59, 63, 66],
+            second: [52, 56, 59, 54],
+            parts: &[
+                part(4, 0, Second, Under::Pad, Half),
+                part(4, 0, First, FORWARDS, Full),
+                part(2, 0, Tacet, Under::None, Groove::None),
+                part_b(4, 5, Both, Under::Pad, Full),
+                part_b(4, -3, First, BACKWARDS, Busy),
+                part(2, 0, Second, Under::Pad, Half),
+            ],
+        },
+        Song {
+            bpm: 79,
+            motif: [57, 60, 64, 67],
+            second: [53, 57, 60, 55],
+            parts: &[
+                part(2, 0, Tacet, BACKWARDS, Groove::None),
+                part(4, 0, First, Under::Pad, Half),
+                part_b(4, -5, Second, FORWARDS, Full),
+                part(4, 3, Both, Under::None, Busy),
+                part_b(2, 0, Tacet, Under::Pad, Half),
+                part(4, 0, First, FORWARDS, Full),
+            ],
+        },
+        Song {
+            bpm: 81,
+            motif: [51, 54, 58, 61],
+            second: [56, 59, 63, 58],
+            parts: &[
+                part(4, 0, First, Under::None, Groove::None),
+                part(4, 0, Both, Under::Pad, Half),
+                part_b(4, 7, First, BACKWARDS, Full),
+                part(2, -2, Tacet, FORWARDS, Half),
+                part_b(4, 0, Second, Under::Pad, Busy),
+                part(2, 0, First, Under::None, Full),
+            ],
+        },
+        Song {
+            bpm: 85,
+            motif: [60, 63, 67, 70],
+            second: [56, 60, 63, 58],
+            parts: &[
+                part(2, 0, Second, Under::Pad, Groove::None),
+                part(4, 0, First, Under::None, Half),
+                part(4, 5, Both, FORWARDS, Full),
+                part_b(4, 0, First, Under::Pad, Busy),
+                part(2, 3, Tacet, BACKWARDS, Half),
+                part_b(4, -2, Second, Under::Pad, Full),
+                part(2, 0, First, FORWARDS, Half),
             ],
         },
     ],
@@ -2037,7 +2373,7 @@ impl Program {
         }
         let Some((style, last)) = self.at else {
             let style = self.draw_style(None).unwrap_or(0);
-            let song = self.take(true, 5, None);
+            let song = self.take(true, SONGS, None);
             return self.song(style, song);
         };
         let others = self.on.iter().any(|i| *i != style);
@@ -2047,7 +2383,7 @@ impl Program {
         {
             self.songs.clear();
             self.links.clear();
-            let song = self.take(true, 5, None);
+            let song = self.take(true, SONGS, None);
             let change = self.draw(CHANGES.len());
             self.queued = Some(self.song(next, song));
             return Passage::Change {
@@ -2056,7 +2392,7 @@ impl Program {
                 into: (next, song),
             };
         }
-        let song = self.take(true, 5, Some(last));
+        let song = self.take(true, SONGS, Some(last));
         let link = self.take(false, 6, None);
         self.queued = Some(self.song(style, song));
         Passage::Break {
@@ -2094,12 +2430,19 @@ mod tests {
     }
 
     #[test]
-    fn every_style_has_five_songs_of_about_a_minute_that_change_inside() {
+    fn every_style_has_ten_songs_of_about_a_minute_that_change_inside() {
+        assert_eq!(SONGS, 10);
         for style in &STYLES {
+            assert_eq!(style.songs.len(), SONGS, "{}", style.name);
             let mut motifs: Vec<_> = style.songs.iter().map(|s| s.motif).collect();
             motifs.sort_unstable();
             motifs.dedup();
-            assert_eq!(motifs.len(), 5, "{}: each song its own motif", style.name);
+            assert_eq!(
+                motifs.len(),
+                SONGS,
+                "{}: each song its own motif",
+                style.name
+            );
             for (i, song) in style.songs.iter().enumerate() {
                 let name = format!("{} {i}", style.name);
                 let seconds = song.seconds();
@@ -2590,6 +2933,9 @@ mod tests {
         for style in &STYLES {
             for (i, song) in style.songs.iter().enumerate() {
                 let sound = song.render(&style.kit, 5);
+                // Every song, the new ones too, plays to its length in range.
+                check(&format!("{} song {i}", style.name), &sound);
+                assert_eq!(sound.len(), samples(song.seconds()));
                 // Before the few milliseconds that keep the join from
                 // clicking.
                 let end = sound.len() - samples(0.006);
@@ -2974,8 +3320,8 @@ mod tests {
                         } else {
                             assert_ne!(last_song, Some(song), "seed {seed}: twice in a row");
                         }
-                        // The first five of a stay are the style's five.
-                        if bag.len() < 5 {
+                        // The first ten of a stay are the style's ten.
+                        if bag.len() < SONGS {
                             assert!(!bag.contains(&song), "seed {seed}: {bag:?} then {song}");
                             bag.push(song);
                         }
@@ -2985,7 +3331,7 @@ mod tests {
                     }
                     (1, Passage::Break { style, link, into }) => {
                         assert_eq!(Some(style), style_now);
-                        assert!(into < 5 && link < 6);
+                        assert!(into < SONGS && link < 6);
                     }
                     (1, Passage::Change { change, from, into }) => {
                         assert_eq!(Some(from.0), style_now);
@@ -3090,6 +3436,26 @@ mod tests {
     }
 
     #[test]
+    fn a_style_alone_plays_all_its_ten_songs_before_one_comes_again() {
+        for style in 0..STYLES.len() {
+            for seed in [3, 77, 4242] {
+                let mut program = Program::new(seed);
+                program.allow(&[style]);
+                let songs: Vec<usize> = (0..2 * SONGS)
+                    .map(|_| program.next_passage())
+                    .filter_map(|p| match p {
+                        Passage::Song { song, .. } => Some(song),
+                        _ => None,
+                    })
+                    .collect();
+                let mut first = songs[..SONGS].to_vec();
+                first.sort_unstable();
+                assert_eq!(first, (0..SONGS).collect::<Vec<_>>(), "style {style}");
+            }
+        }
+    }
+
+    #[test]
     fn passages_render_what_they_name_and_nothing_for_a_wrong_number() {
         let a_break = Passage::Break {
             style: 0,
@@ -3121,7 +3487,7 @@ mod tests {
             },
             Passage::Song {
                 style: 0,
-                song: 9,
+                song: SONGS,
                 seed: 1,
             },
             Passage::Break {
@@ -3132,7 +3498,7 @@ mod tests {
             Passage::Break {
                 style: 0,
                 link: 0,
-                into: 9,
+                into: SONGS,
             },
             Passage::Change {
                 change: 9,

@@ -780,7 +780,7 @@ banjo, a fiddle, a washtub bass, a stomping foot and a washboard, and a jaw
 harp in the breaks) and trip-hop lofi (a theremin that slides from note to
 note over a slow heavy beat, a sub bass and dark keys with an echo, on a
 crackling record; by chance up to three bombs fall far away during a song,
-very quiet and all echo, and now and then something calls out there). Each theme has five
+very quiet and all echo, and now and then something calls out there). Each theme has ten
 songs of about a minute, which vary a little every time they play. A song
 has two themes of four notes: most of its parts are made from the first, two
 or three from the second, with melody, chords and bass. Each of the five

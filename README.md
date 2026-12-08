@@ -788,7 +788,9 @@ themes also has a motto, one phrase of two bars that is always the same notes
 in the key of the song: it comes in about every second song, where the melody
 rests or at the song's end, played by the lead, the long instrument or the
 bass, and always in one of the theme's long breaks. Between songs come short
-and long breaks between them. After each song chance decides: three times in
+and long breaks between them; a song does not fade out, and through a break
+between two songs of one theme the drums and bass keep the beat at the next
+song's tempo, so the music never pauses. After each song chance decides: three times in
 four the music stays in the theme, one time in four a longer break leads
 into another theme: a radio being tuned, a tape that stops, a modem
 dialling in, or a record that is scratched before the needle drops on the

@@ -7,8 +7,8 @@
 //! After a song, one time in four, a change break leads into another style.
 
 use crate::domain::lofi::{
-    Drums, Noise, RATE, Voice, Vowel, add, bomb, crackle, distant, far_call, finish, jaw_harp,
-    pitch, reverb, samples, shuffle, voice,
+    Drums, Noise, RATE, Voice, Vowel, add, bomb, crackle, distant, far_call, finish, finish_joined,
+    jaw_harp, pitch, reverb, samples, shuffle, voice,
 };
 use std::f32::consts::TAU;
 
@@ -599,8 +599,7 @@ impl Song {
         mix
     }
 
-    /// The drums. One bar is left out, a part may end on a fill, and the
-    /// last half bar has no hi-hat, so whatever follows starts from quiet.
+    /// The drums. One bar is left out, and a part may end on a fill.
     fn drums(&self, kit: &Kit, variation: &Variation) -> Vec<f32> {
         let beat = self.beat();
         let eighth = beat / 2.0;
@@ -611,36 +610,12 @@ impl Song {
             if bar.number == variation.skip {
                 continue;
             }
+            if bar.part.groove == Groove::None {
+                continue;
+            }
             let start = bar.number as f32 * 4.0 * beat;
-            let (kicks, snares, hats): (&[f32], &[f32], u8) = match bar.part.groove {
-                Groove::None => continue,
-                Groove::Half => (&[0.0], &[4.0], 2),
-                Groove::Full => (&[0.0, 5.0], &[2.0, 6.0], 1),
-                Groove::Busy => (&[0.0, 3.0, 5.0], &[2.0, 6.0], 1),
-                Groove::Double => (
-                    &[0.0, 1.0, 4.0, 4.5, 5.0, 5.5, 6.5, 7.0, 7.5],
-                    &[2.0, 6.0],
-                    1,
-                ),
-            };
-            for place in kicks {
-                add(&mut mix, start + place * eighth, &kick, 0.9);
-            }
-            for place in snares {
-                add(&mut mix, start + place * eighth, &snare, 0.65);
-            }
-            for step in (0..8u8).step_by(usize::from(hats)) {
-                if bar.number == last && step >= 4 {
-                    break;
-                }
-                let swing = if step % 2 == 1 { eighth * 0.3 } else { 0.0 };
-                add(
-                    &mut mix,
-                    start + f32::from(step) * eighth + swing,
-                    &hat,
-                    0.7,
-                );
-            }
+            let sounds = (kick.as_slice(), snare.as_slice(), hat.as_slice());
+            drum_bar(&mut mix, start, eighth, bar.part.groove, sounds, 1.0);
             if bar.part.groove == Groove::Busy {
                 add(&mut mix, start + 7.0 * eighth, &snare, 0.2);
             }
@@ -658,7 +633,8 @@ impl Song {
         mix
     }
 
-    /// The song as samples, played the way `seed` makes it; the end fades.
+    /// The song as samples, played the way `seed` makes it. Its end does
+    /// not fade: what follows picks up the beat.
     pub fn render(&self, kit: &Kit, seed: u64) -> Vec<f32> {
         let variation = Variation::of(seed, self.bars());
         let mut mix = self.instruments(kit, &variation);
@@ -670,7 +646,7 @@ impl Song {
                 *slot += far;
             }
         }
-        finish(&mut mix);
+        finish_joined(&mut mix);
         mix
     }
 }
@@ -680,6 +656,48 @@ impl Song {
 const CRACKLE: f32 = 0.05;
 const FAR_BOMB: f32 = 0.1;
 const FAR_CALL: f32 = 0.1;
+
+/// One bar of `groove` from `start` seconds, with eighths of `eighth`
+/// seconds: bass drums, snares and the hi-hat, all at `gain` times their
+/// usual loudness.
+fn drum_bar(
+    mix: &mut [f32],
+    start: f32,
+    eighth: f32,
+    groove: Groove,
+    (kick, snare, hat): (&[f32], &[f32], &[f32]),
+    gain: f32,
+) {
+    let (kicks, snares, hats): (&[f32], &[f32], u8) = match groove {
+        Groove::None => return,
+        Groove::Half => (&[0.0], &[4.0], 2),
+        Groove::Full => (&[0.0, 5.0], &[2.0, 6.0], 1),
+        Groove::Busy => (&[0.0, 3.0, 5.0], &[2.0, 6.0], 1),
+        Groove::Double => (
+            &[0.0, 1.0, 4.0, 4.5, 5.0, 5.5, 6.5, 7.0, 7.5],
+            &[2.0, 6.0],
+            1,
+        ),
+    };
+    for place in kicks {
+        add(mix, start + place * eighth, kick, 0.9 * gain);
+    }
+    for place in snares {
+        add(mix, start + place * eighth, snare, 0.65 * gain);
+    }
+    for step in (0..8u8).step_by(usize::from(hats)) {
+        let swing = if step % 2 == 1 { eighth * 0.3 } else { 0.0 };
+        add(
+            mix,
+            start + f32::from(step) * eighth + swing,
+            hat,
+            0.7 * gain,
+        );
+    }
+}
+
+/// How loud the groove under a break is against a song's.
+const UNDER_BREAK: f32 = 0.8;
 
 /// A snare roll over one beat that grows into its last hit.
 fn roll(mix: &mut [f32], at: f32, beat: f32, snare: &[f32]) {
@@ -693,10 +711,10 @@ fn roll(mix: &mut [f32], at: f32, beat: f32, snare: &[f32]) {
 /// short (one bar), the last two long.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Link {
-    /// Silence, then three of the next song's four notes; `true` on the
-    /// second melody instrument.
+    /// A beat of the groove alone, then three of the next song's four
+    /// notes; `true` on the second melody instrument.
     Notes(bool),
-    /// Drums alone, ending in a roll.
+    /// More drums over the groove, ending in a roll.
     Roll,
     /// The synthetic voice hums the next song's first note.
     Hum(Vowel),
@@ -751,13 +769,28 @@ impl Link {
     }
 
     /// The break as samples, with the instruments of `kit` and the tempo
-    /// and notes of `next`, the song it leads into. It starts and ends
-    /// with a rest.
+    /// and notes of `next`, the song it leads into. Drums and bass keep
+    /// the beat all through it, at the next song's tempo and on its first
+    /// note, and the break's own sound plays over them.
     pub fn render(self, kit: &Kit, next: &Song) -> Vec<f32> {
         let beat = next.beat();
         let [a, b, c, d] = next.motif;
         let mut mix = vec![0.0; samples(self.seconds(next))];
         let (kick, snare, hat) = (kit.drums.kick(), kit.drums.snare(), kit.drums.hat());
+        for bar in 0..self.bars() as u8 {
+            let start = f32::from(bar) * 4.0 * beat;
+            let sounds = (kick.as_slice(), snare.as_slice(), hat.as_slice());
+            drum_bar(
+                &mut mix,
+                start,
+                beat / 2.0,
+                Groove::Full,
+                sounds,
+                UNDER_BREAK,
+            );
+            let low = kit.bass.play(a.saturating_sub(24), 2.5 * beat);
+            add(&mut mix, start, &low, 0.3);
+        }
         // The motto, from `from` beats on, when this is the style's break
         // for it.
         let has_motto = self == kit.motto_in;
@@ -1009,7 +1042,7 @@ impl Link {
                 add(&mut mix, beat * 1.37, &distant(&bomb(seed)), 0.14);
             }
         }
-        finish(&mut mix);
+        finish_joined(&mut mix);
         mix
     }
 }
@@ -2545,6 +2578,73 @@ mod tests {
         }
     }
 
+    fn rms(samples: &[f32]) -> f32 {
+        (samples.iter().map(|s| s * s).sum::<f32>() / samples.len().max(1) as f32).sqrt()
+    }
+
+    #[test]
+    fn a_song_does_not_fade_at_its_end() {
+        for style in &STYLES {
+            for (i, song) in style.songs.iter().enumerate() {
+                let sound = song.render(&style.kit, 5);
+                // Before the few milliseconds that keep the join from
+                // clicking.
+                let end = sound.len() - samples(0.006);
+                let body = rms(&sound);
+                // Its last beat still sounds.
+                let last_beat = rms(&sound[end - samples(song.beat())..end]);
+                assert!(
+                    last_beat > 0.02 * body,
+                    "{} song {i}: {last_beat} at the end, {body} in all",
+                    style.name
+                );
+                assert!(sound[0].abs() < 0.01 && sound.last().unwrap().abs() < 0.01);
+            }
+        }
+        // Trip-hop's songs play on to their very end: nothing fades there.
+        for song in &TRIPHOP.songs {
+            let sound = song.render(&TRIPHOP.kit, 5);
+            let end = sound.len() - samples(0.006);
+            let body = rms(&sound);
+            let close = rms(&sound[end - samples(0.05)..end]);
+            let quarter = rms(&sound[end - samples(0.25)..end]);
+            assert!(
+                close > 0.5 * body && quarter > 0.5 * body,
+                "{close} {quarter} {body}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_beat_runs_through_every_break_between_songs_of_a_style() {
+        for style in &STYLES {
+            for next in [&style.songs[0], &style.songs[3]] {
+                let beat = samples(next.beat());
+                for link in style.breaks {
+                    let sound = link.render(&style.kit, next);
+                    let whole = rms(&sound);
+                    // No beat of it is silent, the last one included.
+                    let quietest = sound
+                        .chunks(beat)
+                        .filter(|c| c.len() == beat)
+                        .map(rms)
+                        .fold(f32::INFINITY, f32::min);
+                    assert!(
+                        quietest > 0.05 * whole && quietest > 0.002,
+                        "{} {link:?}: a beat at {quietest}, {whole} in all",
+                        style.name
+                    );
+                    let end = sound.len() - samples(0.006);
+                    assert!(
+                        rms(&sound[end - beat..end]) > 0.1 * whole,
+                        "{} {link:?} fades",
+                        style.name
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn change_breaks_take_ten_to_twenty_seconds_and_differ() {
         let (last, next) = (&JAPAN.songs[0], &JAPAN.songs[3]);
@@ -2668,9 +2768,15 @@ mod tests {
         assert_eq!(CAJUN.kit.bass, Voice::Washtub);
         assert_eq!(CAJUN.kit.drums, Drums::Porch);
         let next = &CAJUN.songs[0];
-        // The twang is the jaw harp alone: no other style's kit changes it.
+        // The twang is the jaw harp alone over the groove: no other style's
+        // instruments change it.
         let twang = Link::Twang.render(&CAJUN.kit, next);
-        assert_eq!(twang, Link::Twang.render(&JAPAN.kit, next));
+        let others = Kit {
+            drums: CAJUN.kit.drums,
+            bass: CAJUN.kit.bass,
+            ..JAPAN.kit
+        };
+        assert_eq!(twang, Link::Twang.render(&others, next));
         check("twang", &twang);
         // The roll is picked on the banjo: sixteenths, so ten notes start
         // within two and a half beats.

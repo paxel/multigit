@@ -1021,6 +1021,10 @@ impl App {
 
     /// `enter` confirms, like a click on Run.
     fn confirm_dialog(&mut self, ui: &Ui, enter: bool) {
+        // A teach box that is open is answered first.
+        if self.teach.is_some() {
+            return;
+        }
         let Some(pending) = &self.confirm else {
             return;
         };

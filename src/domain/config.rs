@@ -316,6 +316,28 @@ mod tests {
     }
 
     #[test]
+    fn teach_mode_and_the_seen_actions_survive_the_config_file() {
+        let fresh = Config::from_toml("").unwrap();
+        assert!(!fresh.teach);
+        assert!(fresh.taught.is_empty());
+        let mut config = Config {
+            teach: true,
+            ..Config::default()
+        };
+        config
+            .taught
+            .extend(["fetch".to_owned(), "reset-hard".to_owned()]);
+        config.favorites.push(Favorite {
+            name: "ETL".into(),
+            color: "teal".into(),
+            emoji: None,
+            repos: vec!["/x/etl-load".into()],
+        });
+        let text = config.to_toml().unwrap();
+        assert_eq!(Config::from_toml(&text).unwrap(), config);
+    }
+
+    #[test]
     fn the_file_lists_are_a_tree_unless_the_file_says_flat() {
         assert!(Config::from_toml("").unwrap().file_tree);
         let config = Config {

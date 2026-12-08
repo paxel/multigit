@@ -4320,3 +4320,85 @@ fn the_teach_box_shows_what_runs_and_settings_switch_it_on_and_show_all_again() 
     h.run();
     assert!(h.state().config.taught.is_empty());
 }
+
+#[test]
+fn the_teach_box_over_the_commit_dialog_has_the_keys() {
+    use crate::domain::details::{ChangeKind, Details, FileChange};
+    use crate::domain::staging::FileState;
+    let backend = Arc::new(FakeBackend::default());
+    *backend.details.lock().unwrap() = Some(Details {
+        files: vec![FileChange {
+            path: "a.rs".into(),
+            kind: ChangeKind::Modified,
+        }],
+        states: [(
+            "a.rs".to_string(),
+            FileState {
+                index: 'M',
+                worktree: '.',
+            },
+        )]
+        .into_iter()
+        .collect(),
+        ..Details::default()
+    });
+    let mut app = marked_app(backend.clone(), &[]);
+    app.config.teach = true;
+    let mut h = harness(app);
+    h.run();
+    h.state_mut().open_repo_view(std::path::Path::new("/repo"));
+    settle(&mut h, |a| {
+        a.repo_view.as_ref().is_some_and(|v| v.details.is_some())
+    });
+    h.state_mut().start_commit();
+    h.run();
+    h.state_mut().commit_dialog.as_mut().unwrap().text = "Fix it".into();
+    h.state_mut().send_commit();
+    h.run();
+    assert!(h.state().teach.is_some());
+
+    // Typing and Esc go to the teach box, not to the message.
+    type_text(&mut h, "x");
+    key(&mut h, Key::Escape);
+    assert!(h.state().teach.is_none());
+    let dialog = h.state().commit_dialog.clone().expect("the dialog stays");
+    assert_eq!((dialog.text.as_str(), dialog.running), ("Fix it", None));
+    assert!(backend.runs.lock().unwrap().is_empty());
+
+    // Enter runs the commit.
+    h.state_mut().send_commit();
+    h.run();
+    key(&mut h, Key::Enter);
+    assert!(h.state().teach.is_none());
+    settle(&mut h, |a| a.commit_dialog.is_none());
+    assert_eq!(backend.runs.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn one_enter_answers_the_question_and_the_teach_box_waits_for_its_own() {
+    let backend = Arc::new(FakeBackend::default());
+    let mut app = marked_app(backend.clone(), &[]);
+    app.config.teach = true;
+    let step: Vec<String> = ["stash", "drop", "stash@{0}"].map(str::to_owned).to_vec();
+    // The question of a built-in action: a stash drop asks first.
+    app.confirm = Some(crate::app::PendingRun {
+        command: step.join(" "),
+        job: crate::domain::command::Job::Steps(vec![step]),
+        repos: vec![PathBuf::from("/repo")],
+        ask: Some(("Drop stash".into(), "Drop stash@{0}?".into())),
+        commit_after: false,
+        pick_after: false,
+        lesson: Some(crate::domain::teach::Lesson::StashDrop),
+    });
+    let mut h = harness(app);
+    h.run();
+    h.get_by_label("Drop stash@{0}?");
+    h.run();
+    key(&mut h, Key::Enter);
+    assert!(h.state().confirm.is_none());
+    assert!(h.state().teach.is_some(), "the teach box waits");
+    assert!(backend.runs.lock().unwrap().is_empty());
+    key(&mut h, Key::Enter);
+    assert!(h.state().teach.is_none());
+    settle(&mut h, |_| !backend.runs.lock().unwrap().is_empty());
+}

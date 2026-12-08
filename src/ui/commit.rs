@@ -66,7 +66,7 @@ impl App {
                 .desired_width(f32::INFINITY)
                 .layouter(&mut layouter)
                 .show(ui);
-            if dialog.running.is_none() && !output.response.has_focus() && !send {
+            if dialog.running.is_none() && !teaching && !output.response.has_focus() && !send {
                 output.response.request_focus();
                 // The cursor after what was written in, the ticket key.
                 let id = egui::Id::unique("commit-text");

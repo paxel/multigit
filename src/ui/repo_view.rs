@@ -49,6 +49,13 @@ enum Act {
     StartStash(String),
     /// Edit the file at this path in the working tree.
     Edit(String),
+    /// Take the file or folder at this path out of this commit.
+    TakeOut(String, String),
+    /// Pick the line at this place of the diff of the file at this path;
+    /// with `true` the lines from where the picking started.
+    PickLine(String, usize, bool),
+    /// Take the picked lines out of the picked commit.
+    TakeOutLines,
     /// Check out a branch or a commit of the graph.
     Checkout(Checkout),
     /// Take this commit to the board, to apply it to other repositories.
@@ -227,7 +234,14 @@ impl App {
                                 }
                             }
                         });
-                    egui::CentralPanel::default().show(ui, |ui| diff_pane(ui, view, &mut act));
+                    // Files and lines are taken out of a commit of the
+                    // Commits tab while the branch can be rewritten.
+                    let take_out = match &view.selected {
+                        Some(DiffTarget::Commit(hash)) => self.can_take_out(hash),
+                        _ => false,
+                    };
+                    egui::CentralPanel::default()
+                        .show(ui, |ui| diff_pane(ui, view, take_out, &mut act));
                 }
             }
             // Esc in a question or dialog over the view is theirs.
@@ -261,6 +275,9 @@ impl App {
             Some(Act::CancelPick) => self.cancel_amend_pick(),
             Some(Act::StartStash(path)) => self.start_stash(&path),
             Some(Act::Edit(path)) => self.edit_file(&path),
+            Some(Act::TakeOut(hash, path)) => self.take_out_path(&hash, &path),
+            Some(Act::PickLine(path, at, extend)) => self.pick_line(&path, at, extend),
+            Some(Act::TakeOutLines) => self.take_out_lines(),
             Some(Act::Checkout(way)) => self.check_out(way),
             Some(Act::Apply(hash)) => self.start_apply(&hash),
             Some(Act::Reset(mode, hash)) => self.reset_to(mode, &hash),
@@ -1079,7 +1096,7 @@ fn graph_row_text(
 
 /// What is picked, on the right: a commit, or a file with the content of
 /// an added one, what is gone of a deleted one, and the diff of any other.
-fn diff_pane(ui: &mut Ui, view: &RepoView, act: &mut Option<Act>) {
+fn diff_pane(ui: &mut Ui, view: &RepoView, take_out: bool, act: &mut Option<Act>) {
     let (target, diff) = match (&view.selected, &view.diff) {
         (None, _) => {
             ui.weak(match view.tab {
@@ -1102,7 +1119,7 @@ fn diff_pane(ui: &mut Ui, view: &RepoView, act: &mut Option<Act>) {
     };
     let file = match target {
         DiffTarget::File(file) => file,
-        DiffTarget::Commit(_) => return commit_pane(ui, view, diff, act),
+        DiffTarget::Commit(_) => return commit_pane(ui, view, diff, take_out, act),
         // Shown inside its commit, never picked.
         DiffTarget::CommitFile { .. } => return,
     };
@@ -1149,8 +1166,9 @@ fn line_counts(ui: &mut Ui, (added, removed): (u32, u32)) {
 pub(super) const MINUS: char = '\u{2212}';
 
 /// The picked commit: its header, which stays in place, and under it the
-/// files it changed. A click on a file unfolds its diff in place.
-fn commit_pane(ui: &mut Ui, view: &RepoView, raw: &str, act: &mut Option<Act>) {
+/// files it changed. A click on a file unfolds its diff in place. With
+/// `take_out` files, folders and picked lines can be taken out of it.
+fn commit_pane(ui: &mut Ui, view: &RepoView, raw: &str, take_out: bool, act: &mut Option<Act>) {
     let Some(commit) = parse_commit(raw) else {
         ui.weak("this commit cannot be read");
         return;
@@ -1245,6 +1263,9 @@ fn commit_pane(ui: &mut Ui, view: &RepoView, raw: &str, act: &mut Option<Act>) {
                             if ui.add(name).on_hover_text(hover).clicked() || icon.clicked() {
                                 *act = Some(Act::FoldCommit(folder.path.clone()));
                             }
+                            if take_out && remove_button(ui, "Take all files of this folder out of this commit; they stay in the working tree") {
+                                *act = Some(Act::TakeOut(commit.hash.clone(), folder.path.clone()));
+                            }
                         }
                         CommitRow::File(row, open, lines) => {
                             let file = row.file;
@@ -1272,22 +1293,62 @@ fn commit_pane(ui: &mut Ui, view: &RepoView, raw: &str, act: &mut Option<Act>) {
                             if edit.clicked() {
                                 *act = Some(Act::Edit(file.path.clone()));
                             }
+                            if take_out && remove_button(ui, "Take the file out of this commit; it stays in the working tree") {
+                                *act = Some(Act::TakeOut(commit.hash.clone(), file.path.clone()));
+                            }
                             match lines {
                                 Some(lines) => line_counts(ui, *lines),
                                 None => {
                                     ui.weak("binary");
                                 }
                             }
+                            let picked = view
+                                .picked_lines
+                                .as_ref()
+                                .is_some_and(|p| p.path == file.path && !p.lines.is_empty());
+                            if take_out && picked {
+                                let remove = ui.button("Remove from commit").on_hover_text(
+                                    "Take the picked lines out of this commit; \
+                                     they stay in the working tree",
+                                );
+                                if remove.clicked() {
+                                    *act = Some(Act::TakeOutLines);
+                                }
+                            }
                         }
-                        CommitRow::Line(kind, line) => {
+                        CommitRow::Line(kind, line, place) => {
                             ui.add_space(INDENT);
-                            let text = RichText::new(*line).monospace();
-                            ui.label(match kind {
+                            let mut text = RichText::new(*line).monospace();
+                            text = match kind {
                                 LineKind::Added => text.color(added),
                                 LineKind::Removed => text.color(removed),
                                 LineKind::Header => text.strong(),
                                 LineKind::Plain => text,
-                            });
+                            };
+                            match place.filter(|_| take_out) {
+                                None => {
+                                    ui.label(text);
+                                }
+                                Some((path, at)) => {
+                                    let picked = view
+                                        .picked_lines
+                                        .as_ref()
+                                        .is_some_and(|p| p.path == path && p.lines.contains(&at));
+                                    if picked {
+                                        text = text.background_color(ui.visuals().selection.bg_fill);
+                                    }
+                                    let line = ui
+                                        .add(egui::Label::new(text).sense(egui::Sense::click()))
+                                        .on_hover_text(
+                                            "A click picks the line to remove from the commit, \
+                                             Shift+click the lines up to it",
+                                        );
+                                    if line.clicked() {
+                                        let extend = ui.input(|i| i.modifiers.shift);
+                                        *act = Some(Act::PickLine(path.to_owned(), at, extend));
+                                    }
+                                }
+                            }
                         }
                         CommitRow::Note(note) => {
                             ui.add_space(INDENT);
@@ -1298,6 +1359,13 @@ fn commit_pane(ui: &mut Ui, view: &RepoView, raw: &str, act: &mut Option<Act>) {
             }
         });
     text_menu::area(ui, files.inner_rect, TextOf::Pane);
+}
+
+/// The small "remove" button of a file or folder row of a commit, with
+/// what it does as `hover`; whether it was clicked.
+fn remove_button(ui: &mut Ui, hover: &str) -> bool {
+    let remove = egui::Button::new(RichText::new("remove").small()).frame(false);
+    ui.add(remove).on_hover_text(hover).clicked()
 }
 
 /// Lines of a diff or of a file, colored by kind, scrolling both ways.

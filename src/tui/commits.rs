@@ -97,6 +97,9 @@ pub struct PaneRow {
     pub file: Option<String>,
     /// The folder of the commit's file tree on this row, which Enter folds.
     pub folder: Option<String>,
+    /// A line the commit added or took away: the file's path and the
+    /// line's place in its diff, by which it is picked.
+    pub line_at: Option<(String, usize)>,
     /// The parts of the row that take a click: the column each starts at,
     /// its width, and what the click does.
     pub clicks: Vec<(usize, usize, Action)>,
@@ -108,6 +111,7 @@ impl PaneRow {
             line,
             file: None,
             folder: None,
+            line_at: None,
             clicks: Vec::new(),
         }
     }
@@ -260,6 +264,7 @@ pub fn pane(view: &RepoView, raw: &str) -> Vec<PaneRow> {
                     line: Line::raw(format!("{indent}{arrow} {}/", folder.name)),
                     file: None,
                     folder: Some(folder.path),
+                    line_at: None,
                     clicks: Vec::new(),
                 }
             }
@@ -279,11 +284,24 @@ pub fn pane(view: &RepoView, raw: &str) -> Vec<PaneRow> {
                     line: Line::from(spans),
                     file: Some(file.path.clone()),
                     folder: None,
+                    line_at: None,
                     clicks: Vec::new(),
                 }
             }
-            CommitRow::Line(kind, line) => {
-                PaneRow::text(Line::styled(format!("  {line}"), line_style(kind)))
+            CommitRow::Line(kind, line, place) => {
+                let picked = place.is_some_and(|(path, at)| {
+                    view.picked_lines
+                        .as_ref()
+                        .is_some_and(|p| p.path == path && p.lines.contains(&at))
+                });
+                let mut style = line_style(kind);
+                if picked {
+                    style = style.bg(Color::DarkGray);
+                }
+                PaneRow {
+                    line_at: place.map(|(path, at)| (path.to_owned(), at)),
+                    ..PaneRow::text(Line::styled(format!("  {line}"), style))
+                }
             }
             CommitRow::Note(note) => PaneRow::text(Line::styled(format!("  {note}"), dim())),
         });

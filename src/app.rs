@@ -21,7 +21,7 @@ use crate::domain::critters::{News, Troupe};
 use crate::domain::destructive::is_destructive;
 use crate::domain::details::{
     ChangeKind, CommitDetail, Details, DiffTarget, FileChange, LineKind, LogEntry, Place, RepoTab,
-    Trail, TreeRow, file_lines, file_rows, parse_commit,
+    Trail, TreeRow, file_lines, file_lines_at, file_rows, parse_commit, was_cut,
 };
 use crate::domain::favorites::{FavoriteDraft, active_after_delete, forget};
 use crate::domain::graph::GraphData;
@@ -29,13 +29,15 @@ use crate::domain::history::History;
 use crate::domain::kawaii;
 use crate::domain::naming::{board_order, title};
 use crate::domain::output::{OutputLog, ProcessOutput, SectionState, skipped_line, skipped_title};
+use crate::domain::patch::{changed_lines, lines_patch};
 use crate::domain::remote::host_and_path;
 use crate::domain::repo::{FetchError, ProbeError, Snapshot};
 use crate::domain::rewrite::{
-    MELDING, MeldFacts, MeldKeep, ResetMode, RewriteAct, amend_staged_question, amend_staged_steps,
-    can_rewrite, commit_args, drop_args, drop_question, hard_reset_question, meld_both, meld_line,
-    meld_parent, meld_title, on_upstream, revert_args, reword_note, reword_steps, reword_title,
-    upstream_warning,
+    MELDING, MeldFacts, MeldKeep, ResetMode, RewriteAct, TakeOut, amend_staged_question,
+    amend_staged_steps, can_rewrite, commit_args, drop_args, drop_question, hard_reset_question,
+    meld_both, meld_line, meld_parent, meld_title, on_upstream, revert_args, reword_note,
+    reword_steps, reword_title, take_out_diff_args, take_out_question, take_out_steps,
+    uncommitted_note, upstream_warning,
 };
 use crate::domain::services::{ChipQuery, ServiceChip};
 use crate::domain::songs::{STYLES, styles_on};
@@ -251,6 +253,20 @@ pub struct RewriteWanted {
     pub hash: String,
     /// Whether it is on the upstream branch; `None` while that is read.
     pub pushed: Option<bool>,
+    /// What is taken out of the commit, for [`RewriteAct::TakeOut`].
+    pub take_out: Option<TakeOut>,
+}
+
+/// The lines picked in the diff of a file of the picked commit, to be
+/// taken out of it ([mgit-1064](https://github.com/paxel/multigit/issues/147)).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PickedLines {
+    /// The file's path.
+    pub path: String,
+    /// The places of the lines in the file's diff.
+    pub lines: BTreeSet<usize>,
+    /// Where a range picked with Shift starts.
+    pub anchor: usize,
 }
 
 /// A commit on its way to other repositories: the board shows it in a bar
@@ -314,6 +330,8 @@ pub struct RepoView {
     /// The files of the picked commit that are unfolded, by path, each
     /// with its diff; `None` while it is read.
     pub unfolded: HashMap<String, Option<Result<String, String>>>,
+    /// The lines picked in an unfolded diff, to be taken out of the commit.
+    pub picked_lines: Option<PickedLines>,
     /// The graph of all branches; `None` until the Graph tab asked for it.
     pub graph: Option<Result<GraphData, String>>,
     /// The folded runs of the graph that were unfolded, each by the hash
@@ -361,6 +379,7 @@ impl RepoView {
             self.rewrite_wanted = None;
             self.diff = None;
             self.unfolded.clear();
+            self.picked_lines = None;
             self.commit_closed.clear();
         }
         let mut kept = std::mem::take(&mut self.kept);
@@ -499,15 +518,15 @@ pub fn commit_rows<'a>(commit: &'a CommitDetail, view: &'a RepoView) -> Vec<Comm
             Some(None) => rows.push(CommitRow::Note("loading")),
             Some(Some(Err(error))) => rows.push(CommitRow::Note(error)),
             Some(Some(Ok(diff))) => {
-                let lines = file_lines(file.kind, diff);
+                let lines = file_lines_at(file.kind, diff);
                 if lines.is_empty() {
                     rows.push(CommitRow::Note("nothing to show"));
                 }
-                rows.extend(
-                    lines
-                        .into_iter()
-                        .map(|(kind, line)| CommitRow::Line(kind, line)),
-                );
+                let changed: HashSet<usize> = changed_lines(diff).into_iter().collect();
+                rows.extend(lines.into_iter().map(|(at, kind, line)| {
+                    let place = changed.contains(&at).then_some((file.path.as_str(), at));
+                    CommitRow::Line(kind, line, place)
+                }));
             }
         }
     }
@@ -543,7 +562,7 @@ impl RepoView {
                             row.file.kind.letter(),
                             row.name
                         ),
-                        CommitRow::Line(_, line) => line.to_owned(),
+                        CommitRow::Line(_, line, _) => line.to_owned(),
                         CommitRow::Note(note) => note.to_owned(),
                     })
                     .collect();
@@ -570,7 +589,9 @@ pub enum CommitRow<'a> {
     /// A file, whether its diff is unfolded, and its lines added and taken
     /// away (a binary file has none).
     File(CommitFile<'a>, bool, Option<(u32, u32)>),
-    Line(LineKind, &'a str),
+    /// A line of a file's diff; one the commit added or took away has
+    /// the file's path and its place in the diff, by which it is picked.
+    Line(LineKind, &'a str, Option<(&'a str, usize)>),
     Note(&'a str),
 }
 
@@ -1063,6 +1084,7 @@ impl<G: Default> App<G> {
             tree: self.config.file_tree,
             commit_closed: HashSet::new(),
             unfolded: HashMap::new(),
+            picked_lines: None,
             graph: None,
             graph_open: HashSet::new(),
             with_old: false,
@@ -1196,6 +1218,7 @@ impl<G: Default> App<G> {
         view.amend_picking &= tab == RepoTab::Commits;
         view.diff = None;
         view.unfolded.clear();
+        view.picked_lines = None;
         view.commit_closed.clear();
         if let Some(target) = held {
             self.engine.load_diff(view.repo.clone(), target);
@@ -1212,6 +1235,7 @@ impl<G: Default> App<G> {
             view.rewrite_wanted = None;
             view.diff = None;
             view.unfolded.clear();
+            view.picked_lines = None;
             view.commit_closed.clear();
             self.engine.load_diff(view.repo.clone(), target);
         }
@@ -1225,6 +1249,9 @@ impl<G: Default> App<G> {
         let Some(DiffTarget::Commit(hash)) = &view.selected else {
             return;
         };
+        if view.picked_lines.as_ref().is_some_and(|p| p.path == path) {
+            view.picked_lines = None;
+        }
         if view.unfolded.remove(path).is_some() {
             return;
         }
@@ -2571,6 +2598,7 @@ impl<G: Default> App<G> {
             RewriteAct::Reword => true,
             RewriteAct::Drop => details.commits.iter().any(|c| c.hash == hash && !c.root),
             RewriteAct::AmendStaged => details.states.values().any(|s| s.staged()),
+            RewriteAct::TakeOut => true,
         };
         fits && view.tab == RepoTab::Commits
             && self.can_reset()
@@ -2613,6 +2641,7 @@ impl<G: Default> App<G> {
             act,
             hash: hash.to_owned(),
             pushed: None,
+            take_out: None,
         });
         self.engine
             .load_on_upstream(view.repo.clone(), hash.to_owned());
@@ -2633,6 +2662,7 @@ impl<G: Default> App<G> {
             return;
         };
         let (act, hash) = (wanted.act, wanted.hash.clone());
+        let take_out = wanted.take_out.clone();
         let message = if act == RewriteAct::Reword {
             match &view.diff {
                 None => return,
@@ -2706,6 +2736,250 @@ impl<G: Default> App<G> {
                         self.run_in_view(steps);
                     }
                 }
+            }
+            RewriteAct::TakeOut => {
+                if let Some(take_out) = take_out {
+                    self.take_out_now(&hash, &take_out, warning.as_deref());
+                }
+            }
+        }
+    }
+
+    /// Whether files or lines can be taken out of the commit `hash` of the
+    /// Commits tab: the branch can be rewritten and the commit is no merge
+    /// ([mgit-1064](https://github.com/paxel/multigit/issues/147)).
+    pub fn can_take_out(&self, hash: &str) -> bool {
+        self.can_rewrite_commit(RewriteAct::TakeOut, hash)
+    }
+
+    /// Whether `take_out` is all files of the picked commit `hash`, which
+    /// would leave it empty.
+    fn empties(&self, hash: &str, take_out: &TakeOut) -> bool {
+        let TakeOut::Files(paths) = take_out else {
+            return false;
+        };
+        let Some(view) = &self.repo_view else {
+            return false;
+        };
+        if view.selected != Some(DiffTarget::Commit(hash.to_owned())) {
+            return false;
+        }
+        let commit = view
+            .diff
+            .as_ref()
+            .and_then(|d| d.as_ref().ok())
+            .and_then(|raw| parse_commit(raw));
+        commit.is_some_and(|c| c.files.iter().all(|f| paths.contains(&f.path)))
+    }
+
+    /// The first of the files `take_out` touches that has uncommitted
+    /// changes, staged or not, or that git does not track.
+    fn uncommitted_of(&self, take_out: &TakeOut) -> Option<String> {
+        let view = self.repo_view.as_ref()?;
+        let Some(Ok(details)) = &view.details else {
+            return None;
+        };
+        take_out
+            .paths()
+            .into_iter()
+            .find(|path| details.files.iter().any(|f| f.path == *path))
+            .map(str::to_owned)
+    }
+
+    /// "remove" on a file or folder (its path ends with `/`) of the picked
+    /// commit `hash`: the file, or all the commit's files in the folder,
+    /// is taken out of the commit and stays in the working tree.
+    pub fn take_out_path(&mut self, hash: &str, path: &str) {
+        let Some(view) = &self.repo_view else {
+            return;
+        };
+        if view.selected != Some(DiffTarget::Commit(hash.to_owned())) {
+            return;
+        }
+        let Some(commit) = view
+            .diff
+            .as_ref()
+            .and_then(|d| d.as_ref().ok())
+            .and_then(|raw| parse_commit(raw))
+        else {
+            return;
+        };
+        let paths: Vec<String> = commit
+            .files
+            .iter()
+            .map(|f| f.path.clone())
+            .filter(|p| p == path || (path.ends_with('/') && p.starts_with(path)))
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        self.start_take_out(hash, TakeOut::Files(paths));
+    }
+
+    /// Pick the line at `at` of the diff of the picked commit's file at
+    /// `path`; with `extend` the lines from where the picking started to
+    /// it. A click on the one picked line takes it off again. Only lines
+    /// the commit added or took away are picked.
+    pub fn pick_line(&mut self, path: &str, at: usize, extend: bool) {
+        let Some(view) = &mut self.repo_view else {
+            return;
+        };
+        let Some(Some(Ok(diff))) = view.unfolded.get(path) else {
+            return;
+        };
+        let changed = changed_lines(diff);
+        if !changed.contains(&at) {
+            return;
+        }
+        let picked = view.picked_lines.as_ref().filter(|p| p.path == path);
+        let next = match picked {
+            Some(picked) if extend => {
+                let (from, to) = (picked.anchor.min(at), picked.anchor.max(at));
+                Some(PickedLines {
+                    path: path.to_owned(),
+                    lines: changed
+                        .into_iter()
+                        .filter(|line| (from..=to).contains(line))
+                        .collect(),
+                    anchor: picked.anchor,
+                })
+            }
+            Some(picked) if picked.lines.len() == 1 && picked.lines.contains(&at) => None,
+            _ => Some(PickedLines {
+                path: path.to_owned(),
+                lines: BTreeSet::from([at]),
+                anchor: at,
+            }),
+        };
+        view.picked_lines = next;
+    }
+
+    /// No line is picked any more.
+    pub fn clear_picked_lines(&mut self) {
+        if let Some(view) = &mut self.repo_view {
+            view.picked_lines = None;
+        }
+    }
+
+    /// "Remove from commit": the picked lines are taken out of the picked
+    /// commit and stay in the working tree.
+    pub fn take_out_lines(&mut self) {
+        let Some(view) = &self.repo_view else {
+            return;
+        };
+        let Some(DiffTarget::Commit(hash)) = view.selected.clone() else {
+            return;
+        };
+        let Some(picked) = view.picked_lines.clone() else {
+            return;
+        };
+        let Some(Some(Ok(diff))) = view.unfolded.get(&picked.path) else {
+            return;
+        };
+        if was_cut(diff) {
+            self.toast(format!(
+                "The diff of {} is too long to pick lines; remove the whole file.",
+                picked.path
+            ));
+            return;
+        }
+        // All lines of the file: the whole file goes, as git writes it.
+        if changed_lines(diff)
+            .iter()
+            .all(|line| picked.lines.contains(line))
+        {
+            self.start_take_out(&hash, TakeOut::Files(vec![picked.path]));
+            return;
+        }
+        let Some(patch) = lines_patch(&picked.path, diff, &picked.lines) else {
+            return;
+        };
+        self.start_take_out(
+            &hash,
+            TakeOut::Lines {
+                path: picked.path,
+                patch,
+            },
+        );
+    }
+
+    /// Take `take_out` out of the commit `hash`: refused while a file it
+    /// touches has uncommitted changes; else git is asked whether the
+    /// commit is on the upstream branch, which asks first.
+    fn start_take_out(&mut self, hash: &str, take_out: TakeOut) {
+        if !self.can_take_out(hash) {
+            return;
+        }
+        if self.empties(hash, &take_out) {
+            self.toast("That is all the commit changed; drop the commit instead.");
+            return;
+        }
+        if let Some(path) = self.uncommitted_of(&take_out) {
+            self.toast(uncommitted_note(&path));
+            return;
+        }
+        let Some(view) = &mut self.repo_view else {
+            return;
+        };
+        view.rewrite_wanted = Some(RewriteWanted {
+            act: RewriteAct::TakeOut,
+            hash: hash.to_owned(),
+            pushed: None,
+            take_out: Some(take_out),
+        });
+        self.engine
+            .load_on_upstream(view.repo.clone(), hash.to_owned());
+    }
+
+    /// git said whether the commit `hash` is on the upstream branch: the
+    /// patch is written and `take_out` is taken out of the commit, after
+    /// asking when `warning` says it is pushed.
+    fn take_out_now(&mut self, hash: &str, take_out: &TakeOut, warning: Option<&str>) {
+        // The working tree may have changed while git was asked.
+        if let Some(path) = self.uncommitted_of(take_out) {
+            self.toast(uncommitted_note(&path));
+            return;
+        }
+        let Some((newest, root)) = self.reword_place(hash) else {
+            return;
+        };
+        let Some(repo) = self.repo_view.as_ref().map(|v| v.repo.clone()) else {
+            return;
+        };
+        let short: String = hash.chars().take(12).collect();
+        let name = format!("take-out-{short}.patch");
+        let text = match take_out {
+            TakeOut::Lines { patch, .. } => patch.as_str(),
+            // git writes it.
+            TakeOut::Files(_) => "",
+        };
+        let file = match write_scratch_file(&self.scratch, &name, text) {
+            Ok(file) => file,
+            Err(e) => {
+                self.toast(format!("Cannot write the patch: {e}"));
+                return;
+            }
+        };
+        let file = file.to_string_lossy();
+        let paths = take_out.paths();
+        let mut steps = Vec::new();
+        if let TakeOut::Files(_) = take_out {
+            steps.push(take_out_diff_args(hash, &file, &paths));
+        }
+        steps.extend(take_out_steps(hash, &file, &paths, newest, root));
+        match warning {
+            Some(warning) => {
+                self.confirm = Some(PendingRun {
+                    command: steps_line(&steps),
+                    job: Job::Steps(steps),
+                    repos: vec![repo],
+                    ask: Some(take_out_question(hash, &take_out.what(), warning)),
+                    commit_after: false,
+                    pick_after: false,
+                });
+            }
+            None => {
+                self.run_in_view(steps);
             }
         }
     }
@@ -5924,6 +6198,185 @@ pub(crate) mod tests {
         app.start_rewrite(AmendStaged, "abab0000");
         assert!(!waits(&app));
         assert_eq!(runs().len(), 7);
+    }
+
+    #[test]
+    fn files_and_picked_lines_are_taken_out_of_a_commit_and_a_pushed_one_asks_first() {
+        use crate::domain::details::{ChangeKind, RepoTab, parse_log};
+        let backend = Arc::new(FakeBackend::default());
+        // The commits have src/main.rs and docs/new.md; docs/new.md has an
+        // uncommitted change.
+        *backend.details.lock().unwrap() = Some(Details {
+            commits: parse_log(
+                "aaaa1111\taaaa111\tAda\t5\tthen\t\tNewest\tabab0000\n\
+                 abab0000\tabab000\tAda\t4\tthen\t\tSecond\tbbbb2222\n\
+                 bbbb2222\tbbbb222\tAda\t3\tthen\t\tMerge side\tcccc3333 eeee5555\n\
+                 cccc3333\tcccc333\tAda\t2\tthen\t\tOlder one\tdddd4444\n\
+                 dddd4444\tdddd444\tAda\t1\tthen\t\tFirst\t\n",
+            ),
+            files: vec![FileChange {
+                path: "docs/new.md".into(),
+                kind: ChangeKind::Modified,
+            }],
+            ..Details::default()
+        });
+        *backend.pushed.lock().unwrap() = vec!["cccc3333".into(), "dddd4444".into()];
+        let mut app = app_with(backend.clone(), None);
+        app.cards = vec![Card::new(PathBuf::from("/x/a"))];
+        let runs = || -> Vec<Vec<String>> {
+            let runs = backend.runs.lock().unwrap();
+            runs.iter().map(|r| r.1.clone()).collect()
+        };
+        let read_as = |app: &mut App| {
+            let upstream = Upstream::Tracking {
+                ahead: 3,
+                behind: 0,
+            };
+            let mut snap = snapshot(Counts::default(), upstream, &["main"]);
+            snap.status.tracking = Some("origin/main".into());
+            *backend.snapshot.lock().unwrap() = Some(snap.clone());
+            app.cards[0].probe = Some(Ok(snap));
+        };
+        let view = |app: &App| app.repo_view.clone().unwrap();
+        let toast = |app: &App| app.toasts.last().map(|t| t.text.clone());
+        let pick = |app: &mut App, hash: &str| {
+            app.select_in_repo_view(DiffTarget::Commit(hash.into()));
+            settle(app, |a| matches!(view(a).diff, Some(Ok(_))));
+        };
+
+        read_as(&mut app);
+        app.open_repo_view(Path::new("/x/a"));
+        settle(&mut app, |a| view(a).details.is_some());
+        app.switch_repo_tab(RepoTab::Commits);
+        read_as(&mut app);
+        // Not out of a merge, nor of what is not listed.
+        assert!(app.can_take_out("abab0000"));
+        assert!(app.can_take_out("dddd4444"));
+        assert!(!app.can_take_out("bbbb2222"));
+        assert!(!app.can_take_out("ffff6666"));
+        pick(&mut app, "abab0000");
+
+        // A folder with a file that has uncommitted changes is refused.
+        app.take_out_path("abab0000", "docs/");
+        assert_eq!(
+            toast(&app).as_deref(),
+            Some("docs/new.md has uncommitted changes; commit or stash them first.")
+        );
+        assert!(view(&app).rewrite_wanted.is_none());
+        // All files of the commit would leave it empty.
+        app.start_take_out(
+            "abab0000",
+            TakeOut::Files(vec!["src/main.rs".into(), "docs/new.md".into()]),
+        );
+        assert_eq!(
+            toast(&app).as_deref(),
+            Some("That is all the commit changed; drop the commit instead.")
+        );
+        assert!(runs().is_empty());
+
+        // A whole file of a commit that is not pushed: at once, once git
+        // answered.
+        app.take_out_path("abab0000", "src/main.rs");
+        assert!(
+            view(&app).rewrite_wanted.is_some(),
+            "git has not answered yet"
+        );
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 5);
+        assert!(app.confirm.is_none());
+        let patch = app.scratch.join("take-out-abab0000.patch");
+        let patch = patch.to_string_lossy();
+        let ran = runs();
+        assert_eq!(
+            ran[0],
+            take_out_diff_args("abab0000", &patch, &["src/main.rs"])
+        );
+        assert_eq!(
+            ran[1..],
+            take_out_steps("abab0000", &patch, &["src/main.rs"], false, false)
+        );
+
+        // Lines: a click picks one, Shift a range, a click on the one
+        // picked line takes it off; folding the file forgets them.
+        read_as(&mut app);
+        pick(&mut app, "abab0000");
+        app.toggle_commit_file("src/main.rs");
+        settle(&mut app, |a| {
+            matches!(view(a).unfolded.get("src/main.rs"), Some(Some(Ok(_))))
+        });
+        let picked = |app: &App| view(app).picked_lines.map(|p| p.lines);
+        // The header lines cannot be picked.
+        app.pick_line("src/main.rs", 2, false);
+        assert_eq!(picked(&app), None);
+        app.pick_line("src/main.rs", 3, false);
+        assert_eq!(picked(&app), Some(BTreeSet::from([3])));
+        app.pick_line("src/main.rs", 4, true);
+        assert_eq!(picked(&app), Some(BTreeSet::from([3, 4])));
+        app.pick_line("src/main.rs", 4, false);
+        assert_eq!(picked(&app), Some(BTreeSet::from([4])));
+        app.pick_line("src/main.rs", 4, false);
+        assert_eq!(picked(&app), None);
+        app.pick_line("src/main.rs", 4, false);
+        app.toggle_commit_file("src/main.rs");
+        assert_eq!(picked(&app), None);
+        app.toggle_commit_file("src/main.rs");
+        settle(&mut app, |a| {
+            matches!(view(a).unfolded.get("src/main.rs"), Some(Some(Ok(_))))
+        });
+
+        // The picked line goes, as a patch of it.
+        app.pick_line("src/main.rs", 4, false);
+        app.take_out_lines();
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 9);
+        assert_eq!(
+            runs()[5..],
+            take_out_steps("abab0000", &patch, &["src/main.rs"], false, false)
+        );
+        assert_eq!(
+            std::fs::read_to_string(app.scratch.join("take-out-abab0000.patch")).unwrap(),
+            "diff --git a/src/main.rs b/src/main.rs\n--- a/src/main.rs\n+++ b/src/main.rs\n\
+             @@ -0,0 +1,1 @@\n+after in src/main.rs\n"
+        );
+        // All lines of the file: the whole file, as git writes it.
+        read_as(&mut app);
+        pick(&mut app, "abab0000");
+        app.toggle_commit_file("src/main.rs");
+        settle(&mut app, |a| {
+            matches!(view(a).unfolded.get("src/main.rs"), Some(Some(Ok(_))))
+        });
+        app.pick_line("src/main.rs", 3, false);
+        app.pick_line("src/main.rs", 4, true);
+        app.take_out_lines();
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 14);
+        assert_eq!(runs()[9][1], "show");
+
+        // The newest commit is amended.
+        read_as(&mut app);
+        pick(&mut app, "aaaa1111");
+        app.take_out_path("aaaa1111", "src/main.rs");
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 18);
+        assert_eq!(runs()[16][2], "--amend");
+
+        // A pushed commit asks first, with the warning; the first commit of
+        // the repository is rebased from the root.
+        read_as(&mut app);
+        pick(&mut app, "dddd4444");
+        app.take_out_path("dddd4444", "src/main.rs");
+        assert!(app.confirm.is_none(), "git has not answered yet");
+        settle(&mut app, |a| a.confirm.is_some());
+        let pending = app.confirm.clone().unwrap();
+        assert_eq!(
+            pending.ask.unwrap(),
+            (
+                "Remove from commit".to_owned(),
+                "Remove src/main.rs from dddd444? It stays in the working tree. \
+                 This commit is already on origin/main; changing it needs a force push."
+                    .to_owned()
+            )
+        );
+        assert_eq!(runs().len(), 18, "nothing ran yet");
+        app.confirm_run();
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 23);
+        assert_eq!(runs()[21].last().map(String::as_str), Some("--root"));
     }
 
     #[test]

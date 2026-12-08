@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 - **Amend into…** next to **Commit** in the Changed files panel puts what is staged into an older commit you then pick in the Commits tab (merges cannot be picked, the first commit can; Esc cancels), after offering to stage everything when nothing is staged; in the terminal `a` in the Files tab does the same, Enter picks and Esc cancels ([mgit-1063](https://github.com/paxel/multigit/issues/146)).
+- Files and lines can be removed from a commit of the Commits tab, the newest and the first included (not from merges): a **remove** button on each file and folder row of the commit, and in its diff a click picks a line, Shift+click a range, and **Remove from commit** takes them out; they stay in the working tree as uncommitted changes, it is refused while a touched file has uncommitted changes, and a pushed commit warns about the force push first; in the terminal `x` in the commit pane, with Shift+arrows picking lines ([mgit-1064](https://github.com/paxel/multigit/issues/147)).
 
 ### Changed
 - The background fetch runs every 2 minutes and only for the shown repositories' upstream remotes, at most 120 fetches an hour (then it pauses for 15 minutes), and the **Autofetch** button (terminal: Settings) switches it off ([mgit-1060](https://github.com/paxel/multigit/issues/143)).

@@ -3023,6 +3023,81 @@ fn reword_and_drop_in_the_menu_of_a_commit_open_the_box_and_ask_first() {
 }
 
 #[test]
+fn picked_lines_and_files_are_removed_from_a_commit_by_their_buttons() {
+    use crate::domain::details::{Details, DiffTarget, RepoTab, parse_log};
+    let backend = Arc::new(FakeBackend::default());
+    *backend.details.lock().unwrap() = Some(Details {
+        commits: parse_log(
+            "aaaabbbb\taaaabbb\tAda Lovelace\t1700000000\t2023-11-14 22:13\t\tFix the thing\tccccdddd\n\
+             ccccdddd\tccccddd\tAda Lovelace\t1600000000\t2020-09-13 12:26\t\tFirst\t\n",
+        ),
+        ..Details::default()
+    });
+    let mut h = harness(marked_app(backend.clone(), &[]));
+    h.run();
+    view_open(&mut h);
+    let clicked = || -> Vec<String> {
+        let runs = backend.runs.lock().unwrap();
+        runs.iter()
+            .map(|run| run.1.join(" "))
+            .filter(|line| !line.starts_with("fetch"))
+            .collect()
+    };
+    let pick = |h: &mut Harness<'static, App>| {
+        h.state_mut()
+            .select_in_repo_view(DiffTarget::Commit("aaaabbbb".into()));
+        settle(h, |a| a.repo_view.as_ref().unwrap().diff.is_some());
+        h.run();
+    };
+    // In the Commits tab each file and folder of the commit has its
+    // button.
+    h.state_mut().switch_repo_tab(RepoTab::Commits);
+    pick(&mut h);
+    let removes = |h: &Harness<'static, App>| {
+        h.get_all_by_role_and_label(egui::accesskit::Role::Button, "remove")
+            .count()
+    };
+    assert_eq!(removes(&h), 4);
+    h.get_by_label("M main.rs").click();
+    h.run();
+    settle(&mut h, |a| {
+        let view = a.repo_view.as_ref().unwrap();
+        matches!(view.unfolded.get("src/main.rs"), Some(Some(_)))
+    });
+    h.run();
+    // A click picks a line; then the file can lose it.
+    assert!(h.query_by_label("Remove from commit").is_none());
+    h.get_by_label("+after in src/main.rs").click();
+    h.run();
+    let picked = h.state().repo_view.as_ref().unwrap().picked_lines.clone();
+    assert_eq!(picked.map(|p| p.lines.len()), Some(1));
+    button(&h, "Remove from commit").click();
+    h.run();
+    settle(&mut h, |_| clicked().len() == 3);
+    let ran = clicked();
+    assert!(
+        ran[0].starts_with("apply --whitespace=nowarn --index -R "),
+        "{ran:?}"
+    );
+    assert!(
+        ran[1].starts_with("--literal-pathspecs commit --amend --no-edit --only -- src/main.rs"),
+        "{ran:?}"
+    );
+
+    // The button of a folder takes its files out, whole.
+    pick(&mut h);
+    h.get_all_by_role_and_label(egui::accesskit::Role::Button, "remove")
+        .next()
+        .unwrap()
+        .click();
+    h.run();
+    settle(&mut h, |_| clicked().len() == 7);
+    let ran = clicked();
+    assert!(ran[3].starts_with("--literal-pathspecs show "), "{ran:?}");
+    assert!(ran[3].ends_with(" aaaabbbb -- docs/new.md"), "{ran:?}");
+}
+
+#[test]
 fn amend_with_staged_in_the_menu_of_a_commit_runs_and_asks_for_a_pushed_one() {
     use crate::domain::details::{Details, RepoTab, parse_log};
     use crate::domain::staging::FileState;

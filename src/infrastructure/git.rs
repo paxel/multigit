@@ -523,6 +523,166 @@ mod tests {
         assert_eq!(files_of("HEAD~1^2"), "x.txt\n");
     }
 
+    /// A repository for taking things out of commits: the first commit
+    /// writes a.txt, the second changes it and adds n.txt and gone.txt,
+    /// the third deletes gone.txt, the newest adds c.txt and e.txt. A
+    /// staged file and an unstaged change in other files lie around.
+    fn take_out_repo() -> TestRepo {
+        let repo = TestRepo::new();
+        repo.commit("a.txt", "1\n2\n3\n4\n5\n6\n7\n8\n9\n");
+        repo.write("a.txt", "1\nTWO\n3\n4\n5\n6\n7\n8\n9\nten\n");
+        repo.write("n.txt", "n1\nn2\n");
+        repo.write("gone.txt", "g1\ng2\ng3\n");
+        repo.git(&["add", "a.txt", "n.txt", "gone.txt"]);
+        repo.git(&["commit", "-q", "-m", "second"]);
+        repo.git(&["rm", "-q", "gone.txt"]);
+        repo.git(&["commit", "-q", "-m", "third"]);
+        repo.write("e.txt", "e\n");
+        repo.git(&["add", "e.txt"]);
+        repo.commit("c.txt", "c\n");
+        repo.write("s.txt", "s\n");
+        repo.git(&["add", "s.txt"]);
+        repo.write("c.txt", "c\nmore\n");
+        repo
+    }
+
+    #[test]
+    fn files_and_lines_are_taken_out_of_a_commit_and_stay_in_the_working_tree() {
+        use crate::domain::patch::{changed_lines, lines_patch};
+        use crate::domain::rewrite::{take_out_diff_args, take_out_steps};
+        let repo = take_out_repo();
+        let runner = isolated_runner();
+        let file = repo.path().with_file_name("take-out.patch");
+        let patch = file.to_string_lossy().into_owned();
+        let hash_of = |rev: &str| repo.git(&["rev-parse", rev]).trim().to_owned();
+        let subjects = || repo.git(&["log", "--format=%s"]);
+        let files_of = |rev: &str| repo.git(&["show", "--format=", "--name-only", rev]);
+        let status = || repo.git(&["status", "--porcelain"]);
+        let read = |name: &str| std::fs::read_to_string(repo.path().join(name)).unwrap();
+        let run_all = |steps: Vec<Vec<String>>| {
+            for step in steps {
+                let out = runner.run(repo.path(), &step).unwrap();
+                assert!(out.success(), "{step:?}: {out:?}");
+            }
+        };
+        let diff_of = |hash: &str, path: &str| {
+            repo.git(&[
+                "show",
+                "--format=",
+                "--patch",
+                "--no-renames",
+                hash,
+                "--",
+                path,
+            ])
+        };
+
+        // A whole file the older commit added: out of it, and back as a
+        // file git does not know; the staged and the unstaged other files
+        // are as they were.
+        let second = hash_of("HEAD~2");
+        let mut steps = vec![take_out_diff_args(&second, &patch, &["n.txt"])];
+        steps.extend(take_out_steps(&second, &patch, &["n.txt"], false, false));
+        run_all(steps);
+        assert_eq!(subjects(), "c.txt\nthird\nsecond\na.txt\n");
+        assert_eq!(files_of("HEAD~2"), "a.txt\ngone.txt\n");
+        assert_eq!(read("n.txt"), "n1\nn2\n");
+        assert_eq!(status(), " M c.txt\nA  s.txt\n?? n.txt\n");
+        assert_eq!(files_of("HEAD"), "c.txt\ne.txt\n");
+        assert_eq!(repo.git(&["stash", "list"]), "");
+        assert!(!repo.path().join(".git/rebase-merge").exists());
+        std::fs::remove_file(repo.path().join("n.txt")).unwrap();
+
+        // One added line of a.txt, picked in the diff: the commit keeps
+        // the other changes, the line comes back unstaged.
+        let second = hash_of("HEAD~2");
+        let diff = diff_of(&second, "a.txt");
+        let changed = changed_lines(&diff);
+        let ten = changed
+            .iter()
+            .copied()
+            .find(|&at| diff.lines().nth(at) == Some("+ten"))
+            .unwrap();
+        let text = lines_patch("a.txt", &diff, &[ten].into()).unwrap();
+        std::fs::write(&file, text).unwrap();
+        run_all(take_out_steps(&second, &patch, &["a.txt"], false, false));
+        assert_eq!(
+            repo.git(&["show", "HEAD~2:a.txt"]),
+            "1\nTWO\n3\n4\n5\n6\n7\n8\n9\n"
+        );
+        assert_eq!(read("a.txt"), "1\nTWO\n3\n4\n5\n6\n7\n8\n9\nten\n");
+        assert_eq!(status(), " M a.txt\n M c.txt\nA  s.txt\n");
+        repo.git(&["checkout", "--", "a.txt"]);
+
+        // Some lines of the file the third commit deleted: they stay in
+        // the commit's tree before it, the third deletes what is left.
+        let third = hash_of("HEAD~1");
+        let diff = diff_of(&third, "gone.txt");
+        let g2 = diff.lines().position(|l| l == "-g2").unwrap();
+        let text = lines_patch("gone.txt", &diff, &[g2].into()).unwrap();
+        std::fs::write(&file, text).unwrap();
+        run_all(take_out_steps(&third, &patch, &["gone.txt"], false, false));
+        assert_eq!(repo.git(&["show", "HEAD~1:gone.txt"]), "g2\n");
+        assert_eq!(repo.git(&["show", "HEAD~2:gone.txt"]), "g1\ng2\ng3\n");
+        assert!(!repo.path().join("gone.txt").exists());
+        assert_eq!(status(), " M c.txt\n D gone.txt\nA  s.txt\n");
+        repo.git(&["checkout", "--", "gone.txt"]);
+
+        // The first commit of the repository: a line out of it.
+        let root = hash_of("HEAD~3");
+        let diff = diff_of(&root, "a.txt");
+        let nine = diff.lines().position(|l| l == "+9").unwrap();
+        let text = lines_patch("a.txt", &diff, &[nine].into()).unwrap();
+        std::fs::write(&file, text).unwrap();
+        run_all(take_out_steps(&root, &patch, &["a.txt"], false, true));
+        assert_eq!(
+            repo.git(&["show", "HEAD~3:a.txt"]),
+            "1\n2\n3\n4\n5\n6\n7\n8\n"
+        );
+        assert_eq!(read("a.txt"), "1\nTWO\n3\n4\n5\n6\n7\n8\n9\n");
+        assert_eq!(subjects(), "c.txt\nthird\nsecond\na.txt\n");
+        repo.git(&["checkout", "--", "a.txt"]);
+
+        // The newest commit is amended, and keeps its message.
+        let newest = hash_of("HEAD");
+        let mut steps = vec![take_out_diff_args(&newest, &patch, &["c.txt"])];
+        steps.extend(take_out_steps(&newest, &patch, &["c.txt"], true, false));
+        // c.txt has a change that is not committed: that is refused first.
+        let out = runner.run(repo.path(), &steps[0]).unwrap();
+        assert!(out.success(), "{out:?}");
+        let out = runner.run(repo.path(), &steps[1]).unwrap();
+        assert!(!out.success(), "{out:?}");
+        repo.git(&["checkout", "--", "c.txt"]);
+        run_all(steps);
+        assert_eq!(subjects(), "c.txt\nthird\nsecond\na.txt\n");
+        assert_eq!(files_of("HEAD"), "e.txt\n");
+        assert_eq!(status(), "A  s.txt\n?? c.txt\n");
+        assert_eq!(read("c.txt"), "c\n");
+    }
+
+    #[test]
+    fn a_line_that_was_changed_since_is_not_taken_out_and_nothing_changes() {
+        use crate::domain::patch::lines_patch;
+        use crate::domain::rewrite::take_out_steps;
+        let repo = take_out_repo();
+        repo.git(&["reset", "-q"]);
+        std::fs::remove_file(repo.path().join("s.txt")).unwrap();
+        repo.git(&["checkout", "--", "c.txt"]);
+        // The newest commit changes the line the second added.
+        repo.commit("a.txt", "1\nTWO\n3\n4\n5\n6\n7\n8\n9\nTEN\n");
+        let second = repo.git(&["rev-parse", "HEAD~3"]).trim().to_owned();
+        let head = repo.git(&["rev-parse", "HEAD"]);
+        let diff = repo.git(&["show", "--format=", "--patch", &second, "--", "a.txt"]);
+        let ten = diff.lines().position(|l| l == "+ten").unwrap();
+        let file = repo.path().with_file_name("take-out.patch");
+        std::fs::write(&file, lines_patch("a.txt", &diff, &[ten].into()).unwrap()).unwrap();
+        let steps = take_out_steps(&second, &file.to_string_lossy(), &["a.txt"], false, false);
+        let out = isolated_runner().run(repo.path(), &steps[0]).unwrap();
+        assert!(!out.success(), "{out:?}");
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    }
+
     #[test]
     fn ssh_command_gets_batch_mode() {
         let repo = TestRepo::new();

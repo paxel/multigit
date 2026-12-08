@@ -3882,6 +3882,99 @@ fn a_in_the_files_tab_picks_the_commit_to_amend_into() {
 }
 
 #[test]
+fn x_in_the_commit_pane_removes_the_file_or_the_lines_picked_with_shift_arrows() {
+    let (mut app, backend) = repo_app();
+    // What the card reads again after a command.
+    *backend.snapshot.lock().unwrap() =
+        Some(snapshot(Counts::default(), Upstream::None, &["main"]));
+    app.config.file_tree = false;
+    open_view(&mut app);
+    press(&mut app, KeyCode::Enter);
+    settle_diff(&mut app);
+    let pane_row = |app: &App, text: &str| {
+        super::repo::pane_rows(app.repo_view.as_ref().unwrap())
+            .iter()
+            .position(|row| row.line.to_string().contains(text))
+            .unwrap()
+    };
+    let picked = |app: &App| {
+        app.repo_view
+            .as_ref()
+            .unwrap()
+            .picked_lines
+            .as_ref()
+            .map(|p| p.lines.len())
+    };
+    let ran = |at: usize| backend.runs.lock().unwrap()[at].1.join(" ");
+    let shift = |app: &mut App, code: KeyCode| {
+        on_event(app, Event::Key(KeyEvent::new(code, KeyModifiers::SHIFT)));
+    };
+    press(&mut app, KeyCode::Tab);
+    let lines = screen(&mut app, 250, 34);
+    assert!(shown(&lines, "x remove from commit"), "{lines:#?}");
+
+    // src/main.rs has uncommitted changes: refused.
+    app.gui.pane_cursor = pane_row(&app, "M src/main.rs");
+    press(&mut app, KeyCode::Char('x'));
+    assert_eq!(
+        app.toasts.last().map(|t| t.text.as_str()),
+        Some("src/main.rs has uncommitted changes; commit or stash them first.")
+    );
+    assert!(backend.runs.lock().unwrap().is_empty());
+
+    // docs/new.md has none: out of the newest commit, by an amend.
+    app.gui.pane_cursor = pane_row(&app, "A docs/new.md");
+    press(&mut app, KeyCode::Char('x'));
+    settle_runs(&mut app, &backend, 4);
+    assert!(
+        ran(0).starts_with("--literal-pathspecs show "),
+        "{}",
+        ran(0)
+    );
+    assert!(ran(0).ends_with(" -- docs/new.md"), "{}", ran(0));
+    assert!(
+        ran(2).starts_with("--literal-pathspecs commit --amend"),
+        "{}",
+        ran(2)
+    );
+
+    // Lines: Shift and an arrow pick them, a plain arrow lets them go.
+    if let Some(details) = backend.details.lock().unwrap().as_mut() {
+        details.files.clear();
+    }
+    app.refresh_repo_view();
+    crate::app::tests::settle(
+        &mut app,
+        |app| matches!(&app.repo_view.as_ref().unwrap().details, Some(Ok(d)) if d.files.is_empty()),
+    );
+    settle_diff(&mut app);
+    app.gui.pane_cursor = pane_row(&app, "M src/main.rs");
+    press(&mut app, KeyCode::Enter);
+    crate::app::tests::settle(&mut app, |app| {
+        app.repo_view
+            .as_ref()
+            .is_some_and(|v| v.unfolded.values().any(Option::is_some))
+    });
+    app.gui.pane_cursor = pane_row(&app, "-before");
+    shift(&mut app, KeyCode::Down);
+    assert_eq!(picked(&app), Some(2));
+    assert_eq!(app.gui.pane_cursor, pane_row(&app, "+after in src/main.rs"));
+    shift(&mut app, KeyCode::Up);
+    assert_eq!(picked(&app), Some(1));
+    press(&mut app, KeyCode::Down);
+    assert_eq!(picked(&app), None);
+    // x on a line that is not picked takes that line alone.
+    app.gui.pane_cursor = pane_row(&app, "-before");
+    press(&mut app, KeyCode::Char('x'));
+    settle_runs(&mut app, &backend, 7);
+    assert!(
+        ran(4).starts_with("apply --whitespace=nowarn --index -R "),
+        "{}",
+        ran(4)
+    );
+}
+
+#[test]
 fn shift_m_amends_the_commit_of_the_row_with_what_is_staged() {
     use super::state::Mode;
     use crate::domain::details::{parse_log, parse_reflog};

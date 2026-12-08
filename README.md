@@ -226,6 +226,27 @@ newest commit it is a plain amend. It is left out while nothing is staged
 and on a merge commit; the first commit of the repository has it;
 otherwise it is offered when Reword is.
 
+**Remove from commit** takes files or lines out of a commit of the Commits
+tab ([mgit-1064](https://github.com/paxel/multigit/issues/147)). Each file
+and folder row of the picked commit has a small **remove** button next to
+**edit**: it takes the file, or all the commit's files in the folder, out of
+the commit. In an unfolded diff a click picks a `+` or `-` line and
+Shift+click the lines up to it (a click on the one picked line lets it go);
+**Remove from commit** on the file's row takes the picked lines out. The
+commit is rewritten without them, and they come back into the working tree
+as a change that is not committed (a file the commit added comes back as a
+file git does not track). It is refused with "foo.rs has uncommitted
+changes; commit or stash them first." when a file it touches has
+uncommitted changes; changes in other files do not stop it, and what is
+staged there stays staged. It is refused too when it would take out all
+the commit changed (drop the commit instead), and git refuses it when the
+lines were changed again by a later commit. On the newest commit it is an
+amend; on an older one the commits that follow are rebased as after
+**Amend with staged**. When the commit is already on the upstream branch a
+question comes first and says that this needs a force push. It is offered
+on every commit but merges, the first commit of the repository included,
+while Reword is.
+
 **Amend into…** next to **Commit** over the Files tab starts from the
 changes: it switches to the Commits tab, which says "Pick the commit to
 amend into — Esc cancels", and a click on a commit puts what is staged into
@@ -581,6 +602,11 @@ is a plain fixup; not on a merge commit or on top of one, and not on the
 first commit of the repository.
 `M` on a commit of the Commits tab amends it with what is staged, as in the
 window; not on a merge commit, and with nothing staged it only says so.
+In the right pane of a commit of the Commits tab (Tab gives it the keys)
+`x` on a file or folder row removes it from the commit, as **remove** does
+in the window; on a `+` or `-` line Shift+Up and Shift+Down pick the lines
+the cursor goes over, and `x` removes the picked lines, or the line under
+the cursor when it is not picked; a plain arrow lets the picked lines go.
 `a` in the Files tab is **Amend into…** of the window: the Commits tab waits
 for the commit, its heading says so, Enter (or a click) on a commit picks
 it, a merge is dimmed and cannot be picked, and Esc cancels.

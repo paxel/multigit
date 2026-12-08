@@ -55,6 +55,10 @@ pub const HELP: &[(&str, &str)] = &[
     ("  W / D", "Commits: reword / drop the commit"),
     ("  F", "Commits: meld the commit into its parent"),
     ("  M", "Commits: amend the commit with what is staged"),
+    (
+        "  x, Shift+arrows",
+        "Commits pane: remove the file, folder or lines from the commit",
+    ),
     ("  R", "a commit: reset the branch to it (not in Stash)"),
     (
         "  C / S / X",

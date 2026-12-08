@@ -3228,6 +3228,18 @@ fn rows_harness(paths: &[&str], change: impl Fn(&mut App)) -> Harness<'static, A
 }
 
 #[test]
+fn the_autofetch_button_switches_the_automatic_fetch_off_and_on() {
+    let mut h = rows_harness(&["/r/alpha"], |app| app.config.compact = false);
+    h.get_by_label("Autofetch: on").click();
+    h.run();
+    assert!(!h.state().config.autofetch, "the choice is a setting");
+    h.get_by_label("Autofetch: off").click();
+    h.run();
+    assert!(h.state().config.autofetch);
+    h.get_by_label("Autofetch: on");
+}
+
+#[test]
 fn the_rows_button_switches_the_board_to_compact_rows_and_back() {
     let mut h = rows_harness(&["/r/alpha", "/r/beta-with-a-long-name"], |app| {
         app.config.compact = false;

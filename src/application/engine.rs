@@ -25,7 +25,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::thread;
 
-/// What the automatic background fetch does, as git arguments.
+/// The Fetch of the repository view, as git arguments.
 pub const FETCH_ARGS: &[&str] = &["fetch", "--all", "--prune"];
 
 /// The git operations the engine needs (port; implemented over the system git).
@@ -35,8 +35,9 @@ pub trait Backend: Send + Sync + 'static {
     /// remembered from an earlier probe may be used.
     fn probe(&self, dir: &Path, fresh: bool) -> Result<Snapshot, ProbeError>;
     fn run(&self, dir: &Path, args: &[String]) -> io::Result<ProcessOutput>;
-    /// The automatic background fetch ([`FETCH_ARGS`]). Nobody started it, so
-    /// it must not run programs the repository's own config names.
+    /// The automatic background fetch: the upstream remote of the
+    /// checked-out branch, nothing without one. Nobody started it, so it
+    /// must not run programs the repository's own config names.
     fn fetch(&self, dir: &Path) -> io::Result<ProcessOutput>;
     /// A `!` line through the user's shell, in `dir`.
     fn run_shell(&self, dir: &Path, line: &str) -> io::Result<ProcessOutput>;

@@ -4,7 +4,7 @@
 use crate::application::desktop::Desktop;
 use crate::application::engine::{Backend, Engine, Event, FETCH_ARGS, Notify, ProbeCause};
 use crate::application::music::Music;
-use crate::application::schedule::{Due, Schedule};
+use crate::application::schedule::{Admit, Due, FetchCap, Schedule};
 use crate::domain::audio::{self, SAMPLE_RATE, Sound};
 use crate::domain::back::{
     BackToMain, LocalChanges, back_line, back_skip, can_go_back, known_main, stopped_in, way_back,
@@ -602,6 +602,8 @@ pub struct App<G = ()> {
     pub scratch: PathBuf,
     events: Receiver<Event>,
     schedule: Schedule,
+    /// The fetches of the last hour, and the pause of the automatic fetch.
+    fetch_cap: FetchCap,
     applied_concurrency: usize,
     pub log: OutputLog,
     /// The last run the open output panel showed.
@@ -707,6 +709,7 @@ impl<G: Default> App<G> {
             scratch: scratch_dir(),
             events,
             schedule: Schedule::default(),
+            fetch_cap: FetchCap::default(),
             log: OutputLog::default(),
             output_seen: None,
             history,
@@ -1752,7 +1755,7 @@ impl<G: Default> App<G> {
                 source: apply.source.clone(),
                 hash: apply.hash.clone(),
             };
-            self.engine.run_command(id, repo, job);
+            self.run_command(id, repo, job);
         }
     }
 
@@ -1883,7 +1886,7 @@ impl<G: Default> App<G> {
             self.push_runs.insert(id);
         }
         for repo in &run.repos {
-            self.engine.run_command(id, repo, run.job.clone());
+            self.run_command(id, repo, run.job.clone());
         }
         // A command in the repository of the open view, a card button
         // there, shows in its lists like what was picked in the view.
@@ -1979,8 +1982,7 @@ impl<G: Default> App<G> {
         let line = back_line(known_main(snapshot), &back);
         let repo = repo.to_path_buf();
         let id = self.log.start(&line, std::slice::from_ref(&repo));
-        self.engine
-            .run_command(id, &repo, Job::BackToMain(back.clone()));
+        self.run_command(id, &repo, Job::BackToMain(back.clone()));
         self.view_runs.insert(id, AfterRun::Back(back));
         Some(id)
     }
@@ -2094,7 +2096,7 @@ impl<G: Default> App<G> {
         let id = self
             .log
             .start(&steps_line(&steps), std::slice::from_ref(&repo));
-        self.engine.run_command(id, &repo, Job::Steps(steps));
+        self.run_command(id, &repo, Job::Steps(steps));
         self.view_runs.insert(id, AfterRun::Refresh);
         Some(id)
     }
@@ -2815,7 +2817,7 @@ impl<G: Default> App<G> {
             hash: hash.to_owned(),
             file: file.to_string_lossy().into_owned(),
         };
-        self.engine.run_command(id, &repo, job);
+        self.run_command(id, &repo, job);
         self.view_runs.insert(id, AfterRun::Refresh);
         Ok(id)
     }
@@ -3276,8 +3278,85 @@ impl<G: Default> App<G> {
         )
     }
 
+    /// Run the user's `job` in `repo` as part of run `id`. Its fetches,
+    /// pulls and pushes count toward the hourly fetch cap, but run even
+    /// while the automatic fetch pauses.
+    fn run_command(&mut self, id: u64, repo: &Path, job: Job) {
+        self.count_fetches(Instant::now(), job.remote_calls());
+        self.engine.run_command(id, repo, job);
+    }
+
+    /// Count `n` fetches started at `now`; the toast says so when they
+    /// start the pause of the automatic fetch.
+    fn count_fetches(&mut self, now: Instant, n: usize) {
+        let (cap, pause) = self.fetch_limits();
+        if self.fetch_cap.count(now, n, cap, pause) {
+            self.say_fetch_pause(now);
+        }
+    }
+
+    /// Whether an automatic fetch may start at `now`.
+    fn admit_fetch(&mut self, now: Instant) -> bool {
+        let (cap, pause) = self.fetch_limits();
+        match self.fetch_cap.admit(now, cap, pause) {
+            Admit::Fetch => true,
+            Admit::Paused => false,
+            Admit::PauseStarts => {
+                self.say_fetch_pause(now);
+                false
+            }
+        }
+    }
+
+    /// The fetch cap per hour and the pause when it is reached.
+    fn fetch_limits(&self) -> (usize, Duration) {
+        let pause = self.config.effective_fetch_pause_mins().saturating_mul(60);
+        (
+            self.config.effective_fetch_cap(),
+            Duration::from_secs(pause),
+        )
+    }
+
+    /// The toast that the automatic fetch pauses, from `now` on; nothing
+    /// while it is switched off.
+    fn say_fetch_pause(&mut self, now: Instant) {
+        if !self.config.autofetch {
+            return;
+        }
+        self.toasts.push(Toast {
+            text: format!(
+                "Fetch limit of {}/h reached, paused for {} min",
+                self.config.effective_fetch_cap(),
+                self.config.effective_fetch_pause_mins()
+            ),
+            until: now + TOAST_DURATION,
+        });
+    }
+
+    /// The Autofetch button of the toolbar at `now`: on, off, or paused
+    /// with the minutes left.
+    pub fn autofetch_label(&self, now: Instant) -> String {
+        if !self.config.autofetch {
+            return "Autofetch: off".to_owned();
+        }
+        match self.fetch_cap.paused_left(now) {
+            Some(left) => format!("Autofetch: paused {} min", left.as_secs().div_ceil(60)),
+            None => "Autofetch: on".to_owned(),
+        }
+    }
+
+    /// The Autofetch button: switch the automatic fetch on or off.
+    pub fn toggle_autofetch(&mut self) {
+        self.config.autofetch = !self.config.autofetch;
+    }
+
     /// Periodic work: timers, config changes, expired toasts.
     /// Returns how long until the next timer fires.
+    ///
+    /// A due fetch fetches the repositories the board shows whose branch
+    /// has an upstream (and those not probed yet), as long as Autofetch is
+    /// on and the hourly cap allows; every other card gets the status
+    /// refresh.
     pub fn tick(&mut self, now: Instant) -> Duration {
         if !self.commands_requested {
             self.commands_requested = true;
@@ -3286,12 +3365,22 @@ impl<G: Default> App<G> {
         let fetch_interval = Duration::from_secs(self.config.effective_fetch_interval_secs());
         let due = self.schedule.tick(now, fetch_interval);
         if due != Due::Nothing {
-            let repos: Vec<PathBuf> = self.cards.iter().map(|c| c.path.clone()).collect();
-            for repo in repos {
-                match due {
-                    Due::Fetch => self.engine.fetch(&repo),
-                    _ => self.engine.poll(&repo),
-                };
+            let fetching = due == Due::Fetch && self.config.autofetch;
+            let shown = self.shown_paths();
+            let repos: Vec<(PathBuf, bool)> = self
+                .cards
+                .iter()
+                .map(|c| {
+                    let fetch = fetching && shown.contains(&c.path) && has_upstream(c);
+                    (c.path.clone(), fetch)
+                })
+                .collect();
+            for (repo, fetch) in repos {
+                if !fetch || !self.admit_fetch(now) {
+                    self.engine.poll(&repo);
+                } else if self.engine.fetch(&repo) {
+                    self.count_fetches(now, 1);
+                }
             }
         }
         let chips_every = Duration::from_secs(self.config.effective_chips_interval_secs());
@@ -3338,6 +3427,15 @@ impl<G: Default> App<G> {
     pub fn config_file(&self) -> Option<&Path> {
         self.paths.as_ref().map(|p| p.config_file.as_path())
     }
+}
+
+/// Whether the automatic fetch takes the card: its branch has an upstream.
+/// A card not probed yet is taken; the fetch itself skips a repository
+/// without upstream.
+fn has_upstream(card: &Card) -> bool {
+    card.snapshot().is_none_or(|s| {
+        !matches!(s.status.head, Head::Detached(_)) && s.status.upstream != Upstream::None
+    })
 }
 
 impl<G> Drop for App<G> {
@@ -6618,6 +6716,130 @@ pub(crate) mod tests {
         assert_eq!(
             store::load_config(&paths.config_file).unwrap().concurrency,
             3
+        );
+    }
+
+    /// An app whose cards are `paths`, each on a branch that tracks its
+    /// upstream, and whose backend probes them as on `main` and `probed`.
+    fn tracking_cards(paths: &[&str]) -> (Arc<FakeBackend>, App) {
+        let backend = Arc::new(FakeBackend::default());
+        let tracking = Upstream::Tracking {
+            ahead: 0,
+            behind: 0,
+        };
+        *backend.snapshot.lock().unwrap() =
+            Some(snapshot(Counts::default(), tracking, &["main", "probed"]));
+        let mut app = app_with(backend.clone(), None);
+        app.cards = paths
+            .iter()
+            .map(|p| {
+                let mut card = Card::new(PathBuf::from(p));
+                card.probe = Some(Ok(snapshot(Counts::default(), tracking, &["main"])));
+                card
+            })
+            .collect();
+        (backend, app)
+    }
+
+    /// Wait until every card was probed after the tick.
+    fn settle_probes(app: &mut App) {
+        settle(app, |a| {
+            a.cards
+                .iter()
+                .all(|c| c.snapshot().is_some_and(|s| s.refs.branches.len() == 2))
+        });
+    }
+
+    /// The repositories fetched, in name order.
+    fn fetched(backend: &FakeBackend) -> Vec<PathBuf> {
+        let runs = backend.runs.lock().unwrap();
+        let mut repos: Vec<PathBuf> = runs
+            .iter()
+            .filter(|(_, args)| args.first().is_some_and(|a| a == "fetch"))
+            .map(|(repo, _)| repo.clone())
+            .collect();
+        // The fetches run on threads of their own, in any order.
+        repos.sort();
+        repos
+    }
+
+    #[test]
+    fn autofetch_takes_only_shown_repositories_with_an_upstream() {
+        let (backend, mut app) =
+            tracking_cards(&["/app-a", "/app-none", "/app-detached", "/other"]);
+        app.cards[1].probe = Some(Ok(snapshot(Counts::default(), Upstream::None, &["main"])));
+        let mut detached = snapshot(Counts::default(), Upstream::None, &["main"]);
+        detached.status.head = Head::Detached("abc1234".into());
+        app.cards[2].probe = Some(Ok(detached));
+        app.filter = "app".into();
+        app.tick(Instant::now());
+        settle_probes(&mut app);
+        assert_eq!(fetched(&backend), [PathBuf::from("/app-a")]);
+    }
+
+    #[test]
+    fn autofetch_off_fetches_nothing_but_refreshes_every_card() {
+        let (backend, mut app) = tracking_cards(&["/a", "/b"]);
+        let now = Instant::now();
+        assert_eq!(app.autofetch_label(now), "Autofetch: on");
+        app.toggle_autofetch();
+        assert!(!app.config.autofetch);
+        assert_eq!(app.autofetch_label(now), "Autofetch: off");
+        app.tick(now);
+        settle_probes(&mut app);
+        assert_eq!(fetched(&backend), Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn the_fetch_cap_pauses_autofetch_but_not_the_user() {
+        let (backend, mut app) = tracking_cards(&["/a", "/b", "/c"]);
+        app.config.fetch_cap_per_hour = 2;
+        let now = Instant::now();
+        app.tick(now);
+        settle_probes(&mut app);
+        assert_eq!(
+            fetched(&backend),
+            [PathBuf::from("/a"), PathBuf::from("/b")]
+        );
+        let said = |app: &App| {
+            app.toasts
+                .iter()
+                .filter(|t| t.text == "Fetch limit of 2/h reached, paused for 15 min")
+                .count()
+        };
+        assert_eq!(said(&app), 1);
+        assert_eq!(app.autofetch_label(now), "Autofetch: paused 15 min");
+        let later = now + Duration::from_secs(150);
+        assert_eq!(app.autofetch_label(later), "Autofetch: paused 13 min");
+
+        // The next due fetch only refreshes: still paused, and the toast
+        // (gone by then) is not said again.
+        let interval = Duration::from_secs(app.config.effective_fetch_interval_secs());
+        app.tick(now + interval);
+        assert_eq!(fetched(&backend).len(), 2);
+        assert_eq!(said(&app), 0);
+
+        // The user's fetch runs all the same.
+        app.start_run("fetch", vec![PathBuf::from("/c")]);
+        settle(&mut app, |_| fetched(&backend).len() == 3);
+        assert_eq!(said(&app), 0);
+    }
+
+    #[test]
+    fn the_users_fetches_and_pushes_count_toward_the_cap() {
+        let mut app = app_with(Arc::default(), None);
+        app.config.fetch_cap_per_hour = 2;
+        let repo = || vec![PathBuf::from("/r")];
+        app.start_run("status", repo());
+        app.start_run("fetch", repo());
+        assert!(app.toasts.is_empty());
+        assert_eq!(app.autofetch_label(Instant::now()), "Autofetch: on");
+        app.start_run("push", repo());
+        let texts: Vec<_> = app.toasts.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(texts, ["Fetch limit of 2/h reached, paused for 15 min"]);
+        assert!(
+            app.autofetch_label(Instant::now())
+                .starts_with("Autofetch: paused"),
         );
     }
 

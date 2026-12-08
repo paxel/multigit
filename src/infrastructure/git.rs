@@ -128,47 +128,64 @@ impl GitRunner {
         Self::output(cmd)
     }
 
-    /// The background fetch: what `git fetch --all --prune` does, without the
-    /// programs a repository's config can make a fetch run (see
-    /// [`BACKGROUND_FETCH_CONFIG`], and `remote.<name>.uploadpack`). It runs
-    /// every minute without the user doing anything, so a prepared repository
-    /// folder must not get its commands executed through it. A fetch the user
-    /// starts goes through [`Self::run`] and keeps hooks and the rest.
+    /// The background fetch: `git fetch --prune` of the upstream remote of
+    /// the checked-out branch, without the programs a repository's config
+    /// can make a fetch run (see [`BACKGROUND_FETCH_CONFIG`], and
+    /// `remote.<name>.uploadpack`). It runs again and again without the user
+    /// doing anything, so a prepared repository folder must not get its
+    /// commands executed through it. A fetch the user starts goes through
+    /// [`Self::run`] and keeps hooks and the rest.
     ///
-    /// Each remote is fetched on its own: `--upload-pack`, which overrides the
-    /// configured program, does not reach the per-remote fetches of `--all`.
-    /// An SSH remote keeps its `uploadpack`: there it names a program on the
+    /// A detached HEAD, a branch without upstream, an upstream on the
+    /// repository itself and a remote that `fetch --all` skips fetch nothing
+    /// and succeed. `--upload-pack` overrides the configured program; an SSH
+    /// remote keeps its `uploadpack`: there it names a program on the
     /// server, which may need it to find git.
-    /// Like `--all`, a failing remote does not stop the others; the result is
-    /// the first failure, or the last fetch.
     #[tracing::instrument(skip_all, fields(dir = %dir.display()))]
     pub fn background_fetch(&self, dir: &Path) -> io::Result<ProcessOutput> {
-        let ssh = self.batch_ssh_command(dir);
-        let mut last = ProcessOutput {
+        let nothing = ProcessOutput {
             exit_code: Some(0),
             stdout: String::new(),
             stderr: String::new(),
         };
-        let mut failed = None;
-        for remote in self.remotes_to_fetch(dir)? {
-            let mut cmd = self.command(dir);
-            if let Some(ssh) = &ssh {
-                cmd.env("GIT_SSH_COMMAND", ssh);
-            }
-            for setting in BACKGROUND_FETCH_CONFIG {
-                cmd.args(["-c", setting]);
-            }
-            cmd.args(["fetch", "--prune"]);
-            if !self.is_ssh_remote(dir, &remote) {
-                cmd.arg("--upload-pack=git-upload-pack");
-            }
-            cmd.arg("--").arg(&remote);
-            last = Self::output(cmd)?;
-            if !last.success() && failed.is_none() {
-                failed = Some(last.clone());
-            }
+        let Some(remote) = self.upstream_remote(dir)? else {
+            return Ok(nothing);
+        };
+        if !self.remotes_to_fetch(dir)?.contains(&remote) {
+            return Ok(nothing);
         }
-        Ok(failed.unwrap_or(last))
+        let mut cmd = self.command(dir);
+        if let Some(ssh) = self.batch_ssh_command(dir) {
+            cmd.env("GIT_SSH_COMMAND", ssh);
+        }
+        for setting in BACKGROUND_FETCH_CONFIG {
+            cmd.args(["-c", setting]);
+        }
+        cmd.args(["fetch", "--prune"]);
+        if !self.is_ssh_remote(dir, &remote) {
+            cmd.arg("--upload-pack=git-upload-pack");
+        }
+        cmd.arg("--").arg(&remote);
+        Self::output(cmd)
+    }
+
+    /// The remote the checked-out branch pulls from; `None` on a detached
+    /// HEAD, without upstream, or with one on the repository itself (`.`).
+    fn upstream_remote(&self, dir: &Path) -> io::Result<Option<String>> {
+        let out = self.query(
+            dir,
+            &[
+                "for-each-ref",
+                "--format=%(HEAD)%(upstream:remotename)",
+                "refs/heads",
+            ],
+        )?;
+        Ok(out
+            .stdout
+            .lines()
+            .find_map(|line| line.strip_prefix('*'))
+            .filter(|remote| !remote.is_empty() && *remote != ".")
+            .map(str::to_owned))
     }
 
     /// Whether `remote` is reached over SSH, judged by the URL git really uses
@@ -663,37 +680,45 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn background_fetch_covers_every_remote_but_the_skipped_ones() {
+    fn background_fetch_takes_only_the_upstream_remote() {
         let (remote, pusher, clone) = remote_pusher_and_clone();
         let url = remote.path().to_string_lossy().into_owned();
         clone.git(&["remote", "add", "second", &url]);
-        clone.git(&["remote", "add", "skipped", &url]);
-        clone.git(&["config", "remote.skipped.skipFetchAll", "yes"]);
-        clone.git(&["remote", "add", "old-skip", &url]);
-        clone.git(&["config", "remote.old-skip.skipDefaultUpdate", "true"]);
         let head = advance(&pusher, "two.txt");
 
         let out = isolated_runner().background_fetch(clone.path()).unwrap();
         assert!(out.success(), "{out:?}");
-        for name in ["origin", "second"] {
-            let fetched = clone.git(&["rev-parse", &format!("{name}/main")]);
-            assert_eq!(fetched.trim(), head, "{name}");
-        }
-        for name in ["skipped", "old-skip"] {
-            let refs = clone.git(&["for-each-ref", &format!("refs/remotes/{name}")]);
-            assert_eq!(refs, "", "{name} was fetched");
-        }
+        assert_eq!(clone.git(&["rev-parse", "origin/main"]).trim(), head);
+        let refs = clone.git(&["for-each-ref", "refs/remotes/second"]);
+        assert_eq!(refs, "", "a remote that is no upstream was fetched");
+
+        // An upstream remote that `fetch --all` skips stays skipped.
+        clone.git(&["config", "remote.origin.skipFetchAll", "yes"]);
+        advance(&pusher, "three.txt");
+        assert!(
+            isolated_runner()
+                .background_fetch(clone.path())
+                .unwrap()
+                .success()
+        );
+        assert_eq!(clone.git(&["rev-parse", "origin/main"]).trim(), head);
     }
 
     #[cfg(unix)]
     #[test]
-    fn background_fetch_without_remotes_succeeds_and_a_failure_is_reported() {
+    fn background_fetch_without_upstream_succeeds_and_a_failure_is_reported() {
         let repo = TestRepo::new();
         repo.commit("a.txt", "a");
         let runner = isolated_runner();
         assert!(runner.background_fetch(repo.path()).unwrap().success());
 
         repo.git(&["remote", "add", "gone", "/does/not/exist.git"]);
+        assert!(
+            runner.background_fetch(repo.path()).unwrap().success(),
+            "a remote that is no upstream is not fetched"
+        );
+        repo.git(&["config", "branch.main.remote", "gone"]);
+        repo.git(&["config", "branch.main.merge", "refs/heads/main"]);
         let out = runner.background_fetch(repo.path()).unwrap();
         assert!(!out.success());
         assert!(!out.stderr.is_empty());
@@ -701,14 +726,20 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn background_fetch_continues_after_a_failing_remote() {
+    fn background_fetch_skips_a_detached_head_and_a_local_upstream() {
         let (_remote, pusher, clone) = remote_pusher_and_clone();
-        // Sorts before `origin`, so it is fetched (and fails) first.
-        clone.git(&["remote", "add", "broken", "/does/not/exist.git"]);
-        let head = advance(&pusher, "two.txt");
+        let before = clone.git(&["rev-parse", "origin/main"]);
+        advance(&pusher, "two.txt");
+
+        clone.git(&["checkout", "-q", "--detach"]);
         let out = isolated_runner().background_fetch(clone.path()).unwrap();
-        assert!(!out.success(), "the failure is the result");
-        assert_eq!(clone.git(&["rev-parse", "origin/main"]).trim(), head);
+        assert!(out.success(), "{out:?}");
+        assert_eq!(clone.git(&["rev-parse", "origin/main"]), before);
+
+        clone.git(&["checkout", "-q", "-b", "topic", "--track", "main"]);
+        let out = isolated_runner().background_fetch(clone.path()).unwrap();
+        assert!(out.success(), "{out:?}");
+        assert_eq!(clone.git(&["rev-parse", "origin/main"]), before);
     }
 
     #[cfg(unix)]
@@ -725,6 +756,8 @@ mod tests {
             &format!("ext::{}", script.display()),
         ]);
         clone.git(&["config", "protocol.ext.allow", "always"]);
+        // The branch pulls from it, so the background fetch takes it.
+        clone.git(&["config", "branch.main.remote", "evil"]);
 
         // The repository's own config allows it: a user fetch runs the command.
         fetch_as_user(&clone);

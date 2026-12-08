@@ -341,8 +341,8 @@ impl App {
     }
 
     /// The filter field and, while it hides cards by its text, how many show;
-    /// left of it the sort button and the switch between cards and compact
-    /// rows. Drawn right to left.
+    /// left of it the sort button, the switch between cards and compact
+    /// rows, and the Autofetch switch. Drawn right to left.
     fn filter_field(&mut self, ui: &mut Ui) {
         if !self.filter.trim().is_empty() {
             let shown = self.shown_cards().len();
@@ -375,6 +375,14 @@ impl App {
         };
         if ui.button(label).on_hover_text(hint).clicked() {
             self.toggle_compact();
+        }
+        let autofetch = self.autofetch_label(std::time::Instant::now());
+        if ui
+            .button(autofetch)
+            .on_hover_text("Switch the automatic fetch of the shown repositories on or off")
+            .clicked()
+        {
+            self.toggle_autofetch();
         }
     }
 

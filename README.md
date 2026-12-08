@@ -65,9 +65,18 @@ Cards are sorted by folder name. The **Sort** button in the toolbar opens the
 list of sort keys: name, path, branch, tag, dirty first, behind first, ahead
 first. Cards without a branch or tag come last, equal cards are in name
 order, and a card moves as soon as its status changes. The status of every card refreshes every
-10 seconds; a background `git fetch --all --prune` runs every minute so the
-unpulled count stays current. A repository with a running command is skipped by
+10 seconds; every 2 minutes a background `git fetch --prune` of the upstream
+remote keeps the unpulled count current, in the repositories the board shows
+whose branch has an upstream. A repository with a running command is skipped by
 both until the command is done, and is refreshed right after it.
+
+The **Autofetch** button next to **Rows** switches the background fetch off
+(`Autofetch: off`) and on again; the choice is saved. All fetches together,
+the ones you start included (fetch, pull, push, `ls-remote`, clone), are
+capped at 120 an hour: when the cap is reached the background fetch pauses
+for 15 minutes, a toast says so and the button counts down
+(`Autofetch: paused 12 min`). Your own commands still run during the pause.
+Both numbers are in Settings.
 
 The **Rows** button next to **Sort** shows the board as compact rows instead
 of cards, and **Cards** switches back. A row is one repository, as wide as the
@@ -424,7 +433,7 @@ message saying so.
 ### Add only folders you trust
 
 multigit runs git in every repository on the board by itself: a status query
-every 10 seconds and a fetch every minute. A repository's own `.git/config` and
+every 10 seconds and a fetch every 2 minutes. A repository's own `.git/config` and
 `.git/hooks` can name programs that git runs. A cloned repository does not
 bring those along, but a folder that arrives with its `.git` directory does (an
 unpacked archive, a USB stick, a shared folder), and **+** on a folder such as
@@ -464,7 +473,7 @@ working tree, unpushed (`↑`) and unpulled (`↓`) commits and the last
 command's result. A `!` before the name is a failed fetch. Under the table
 the selected row shows everything its card shows in the window, the PR and
 CI chips after the remote; the row's menu (`x`) copies their links. Statuses
-refresh and fetches run as in the window. No sounds and no music play in
+refresh and fetches run as in the window; Autofetch is a line in Settings. No sounds and no music play in
 the terminal.
 
 Plain keys act on the board; `?` shows them all:
@@ -672,7 +681,8 @@ In the terminal multigit writes no menu entry and no icon. With `RUST_LOG` set, 
 
 ## Settings and files
 
-**Settings** in the toolbar changes the fetch interval, the number of parallel
+**Settings** in the toolbar changes the fetch interval, the fetch cap per
+hour and the pause when it is reached, the number of parallel
 git processes, the folder scan depth, the terminal command, the editor
 command, how often the PR and CI chips are read and for which services,
 the theme (System,

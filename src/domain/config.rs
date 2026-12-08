@@ -74,7 +74,13 @@ impl Theme {
 }
 
 fn default_fetch_interval() -> u64 {
-    60
+    120
+}
+fn default_fetch_cap() -> u32 {
+    120
+}
+fn default_fetch_pause() -> u64 {
+    15
 }
 fn default_concurrency() -> usize {
     4
@@ -98,9 +104,19 @@ fn default_true() -> bool {
 /// Everything the app persists in its config file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
-    /// Seconds between automatic `git fetch --all --prune` runs.
+    /// Seconds between automatic fetches of the shown repositories.
     #[serde(default = "default_fetch_interval")]
     pub fetch_interval_secs: u64,
+    /// The automatic fetch runs; switched off, only the user fetches.
+    #[serde(default = "default_true")]
+    pub autofetch: bool,
+    /// The most fetches in an hour, summed over all repositories, before
+    /// the automatic fetch pauses.
+    #[serde(default = "default_fetch_cap")]
+    pub fetch_cap_per_hour: u32,
+    /// Minutes the automatic fetch pauses when the cap is reached.
+    #[serde(default = "default_fetch_pause")]
+    pub fetch_pause_mins: u64,
     /// Maximum parallel git processes for commands (and, separately, for polling).
     #[serde(default = "default_concurrency")]
     pub concurrency: usize,
@@ -178,6 +194,9 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             fetch_interval_secs: default_fetch_interval(),
+            autofetch: true,
+            fetch_cap_per_hour: default_fetch_cap(),
+            fetch_pause_mins: default_fetch_pause(),
             concurrency: default_concurrency(),
             scan_depth: default_scan_depth(),
             auto_insert_single_match: true,
@@ -240,6 +259,16 @@ impl Config {
     /// Fetch interval clamped to at least ten seconds.
     pub fn effective_fetch_interval_secs(&self) -> u64 {
         self.fetch_interval_secs.max(10)
+    }
+
+    /// The fetch cap: at least one fetch an hour.
+    pub fn effective_fetch_cap(&self) -> usize {
+        usize::try_from(self.fetch_cap_per_hour.max(1)).unwrap_or(usize::MAX)
+    }
+
+    /// The pause at the cap, at least a minute.
+    pub fn effective_fetch_pause_mins(&self) -> u64 {
+        self.fetch_pause_mins.max(1)
     }
 
     /// The chips are read at most once a minute.
@@ -382,7 +411,10 @@ mod tests {
     fn empty_file_gives_defaults() {
         let config = Config::from_toml("").unwrap();
         assert_eq!(config, Config::default());
-        assert_eq!(config.fetch_interval_secs, 60);
+        assert_eq!(config.fetch_interval_secs, 120);
+        assert!(config.autofetch);
+        assert_eq!(config.fetch_cap_per_hour, 120);
+        assert_eq!(config.fetch_pause_mins, 15);
         assert_eq!(config.concurrency, 4);
         assert_eq!(config.scan_depth, 2);
         assert!(config.auto_insert_single_match);
@@ -429,7 +461,7 @@ mod tests {
         let config = Config::from_toml(text).unwrap();
         assert_eq!(config.concurrency, 2);
         assert_eq!(config.buttons, vec![ButtonDef::new("st", "status -sb")]);
-        assert_eq!(config.fetch_interval_secs, 60);
+        assert_eq!(config.fetch_interval_secs, 120);
     }
 
     #[test]
@@ -446,5 +478,24 @@ mod tests {
         };
         assert_eq!(config.effective_concurrency(), 1);
         assert_eq!(config.effective_fetch_interval_secs(), 10);
+        let config = Config {
+            fetch_cap_per_hour: 0,
+            fetch_pause_mins: 0,
+            ..Config::default()
+        };
+        assert_eq!(config.effective_fetch_cap(), 1);
+        assert_eq!(config.effective_fetch_pause_mins(), 1);
+    }
+
+    #[test]
+    fn autofetch_settings_survive_the_config_file() {
+        let config = Config {
+            autofetch: false,
+            fetch_cap_per_hour: 30,
+            fetch_pause_mins: 5,
+            ..Config::default()
+        };
+        let text = config.to_toml().unwrap();
+        assert_eq!(Config::from_toml(&text).unwrap(), config);
     }
 }

@@ -140,6 +140,18 @@ fn settings_page(app: &mut App, ui: &mut Ui) {
                     .suffix(" s"),
             );
             ui.end_row();
+            ui.label("Max fetches per hour");
+            ui.add(DragValue::new(&mut config.fetch_cap_per_hour).range(10..=10_000))
+                .on_hover_text("Fetches of all repositories together, the user's included");
+            ui.end_row();
+            ui.label("Pause when reached");
+            ui.add(
+                DragValue::new(&mut config.fetch_pause_mins)
+                    .range(1..=1440)
+                    .suffix(" min"),
+            )
+            .on_hover_text("The automatic fetch pauses this long when the cap is reached");
+            ui.end_row();
             ui.label("Parallel git processes");
             ui.add(DragValue::new(&mut config.concurrency).range(1..=32));
             ui.end_row();

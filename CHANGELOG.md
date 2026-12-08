@@ -21,6 +21,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 - In the terminal's repository view, a click on a key hint or a tab at the top takes the keys back from the right pane before it acts, so the keys go to the list again ([mgit-1068](https://github.com/paxel/multigit/issues/151)).
 
+### Security
+- serde_json 1.0.154 → 1.0.157, fixing RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659.
+
 ---
 
 Historical changes have been moved to [OLDER_CHANGES.md](OLDER_CHANGES.md).

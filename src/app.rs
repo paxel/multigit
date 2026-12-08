@@ -4,7 +4,7 @@
 use crate::application::desktop::Desktop;
 use crate::application::engine::{Backend, Engine, Event, FETCH_ARGS, Notify, ProbeCause};
 use crate::application::music::Music;
-use crate::application::schedule::{Due, Schedule};
+use crate::application::schedule::{Admit, Due, FetchCap, Schedule};
 use crate::domain::audio::{self, SAMPLE_RATE, Sound};
 use crate::domain::back::{
     BackToMain, LocalChanges, back_line, back_skip, can_go_back, known_main, stopped_in, way_back,
@@ -21,7 +21,7 @@ use crate::domain::critters::{News, Troupe};
 use crate::domain::destructive::is_destructive;
 use crate::domain::details::{
     ChangeKind, CommitDetail, Details, DiffTarget, FileChange, LineKind, LogEntry, Place, RepoTab,
-    Trail, TreeRow, file_lines, file_rows, parse_commit,
+    Trail, TreeRow, file_lines, file_lines_at, file_rows, parse_commit, was_cut,
 };
 use crate::domain::favorites::{FavoriteDraft, active_after_delete, forget};
 use crate::domain::graph::GraphData;
@@ -29,13 +29,15 @@ use crate::domain::history::History;
 use crate::domain::kawaii;
 use crate::domain::naming::{board_order, title};
 use crate::domain::output::{OutputLog, ProcessOutput, SectionState, skipped_line, skipped_title};
+use crate::domain::patch::{changed_lines, lines_patch};
 use crate::domain::remote::host_and_path;
 use crate::domain::repo::{FetchError, ProbeError, Snapshot};
 use crate::domain::rewrite::{
-    MELDING, MeldFacts, MeldKeep, ResetMode, RewriteAct, amend_staged_question, amend_staged_steps,
-    can_rewrite, commit_args, drop_args, drop_question, hard_reset_question, meld_both, meld_line,
-    meld_parent, meld_title, on_upstream, revert_args, reword_note, reword_steps, reword_title,
-    upstream_warning,
+    MELDING, MeldFacts, MeldKeep, ResetMode, RewriteAct, TakeOut, amend_staged_question,
+    amend_staged_steps, can_rewrite, commit_args, drop_args, drop_question, hard_reset_question,
+    meld_both, meld_line, meld_parent, meld_title, on_upstream, revert_args, reword_note,
+    reword_steps, reword_title, take_out_diff_args, take_out_question, take_out_steps,
+    uncommitted_note, upstream_warning,
 };
 use crate::domain::services::{ChipQuery, ServiceChip};
 use crate::domain::songs::{STYLES, styles_on};
@@ -49,6 +51,7 @@ use crate::domain::sync::{
     force_push_question, publish_args, publish_title, publish_unasked, pull_args, pull_way,
     push_args, push_way,
 };
+use crate::domain::teach::{self, Lesson};
 use crate::infrastructure::audio::decode;
 use crate::infrastructure::desktop::{scratch_dir, write_scratch_file};
 use crate::infrastructure::scan::{is_repo, scan};
@@ -136,6 +139,25 @@ pub struct PendingRun {
     pub ask: Option<(String, String)>,
     /// The commit dialog opens when it is confirmed.
     pub commit_after: bool,
+    /// The Commits tab waits for the commit to amend into when it is
+    /// confirmed.
+    pub pick_after: bool,
+    /// The built-in action it is, whose teach box comes first in teach
+    /// mode; `None` for a typed line or a card button.
+    pub lesson: Option<Lesson>,
+}
+
+/// The teach box: the git commands a built-in action runs, each with what
+/// it does, before it runs ([mgit-1065](https://github.com/paxel/multigit/issues/148)).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeachAsk {
+    pub lesson: Lesson,
+    /// Each git command, as shown, and what it does.
+    pub commands: Vec<(String, String)>,
+    /// The repositories it runs in.
+    pub repos: Vec<PathBuf>,
+    /// What runs on Run, and what follows when each ends.
+    runs: Vec<(PendingRun, Option<AfterRun>)>,
 }
 
 /// What follows when a run started from the repository view ends.
@@ -248,6 +270,20 @@ pub struct RewriteWanted {
     pub hash: String,
     /// Whether it is on the upstream branch; `None` while that is read.
     pub pushed: Option<bool>,
+    /// What is taken out of the commit, for [`RewriteAct::TakeOut`].
+    pub take_out: Option<TakeOut>,
+}
+
+/// The lines picked in the diff of a file of the picked commit, to be
+/// taken out of it ([mgit-1064](https://github.com/paxel/multigit/issues/147)).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PickedLines {
+    /// The file's path.
+    pub path: String,
+    /// The places of the lines in the file's diff.
+    pub lines: BTreeSet<usize>,
+    /// Where a range picked with Shift starts.
+    pub anchor: usize,
 }
 
 /// A commit on its way to other repositories: the board shows it in a bar
@@ -268,6 +304,30 @@ pub struct StashPrompt {
     /// The file, or the folder with its `/`.
     pub path: String,
     pub message: String,
+}
+
+/// `git <args>` in `repo`, in the output panel like a card button, as the
+/// built-in action `lesson`.
+fn git_run(repo: PathBuf, args: Vec<String>, lesson: Option<Lesson>) -> PendingRun {
+    PendingRun {
+        command: shell_words::join(&args),
+        job: Job::Git(args),
+        repos: vec![repo],
+        ask: None,
+        commit_after: false,
+        pick_after: false,
+        lesson,
+    }
+}
+
+/// The built-in action of a file act.
+fn file_lesson(act: FileAct) -> Lesson {
+    match act {
+        FileAct::Stage => Lesson::Stage,
+        FileAct::Unstage => Lesson::Unstage,
+        FileAct::DiscardAll => Lesson::DiscardAll,
+        FileAct::DiscardUnstaged => Lesson::DiscardUnstaged,
+    }
 }
 
 /// What a failed command said, for a dialog: its error lines, or its
@@ -311,6 +371,8 @@ pub struct RepoView {
     /// The files of the picked commit that are unfolded, by path, each
     /// with its diff; `None` while it is read.
     pub unfolded: HashMap<String, Option<Result<String, String>>>,
+    /// The lines picked in an unfolded diff, to be taken out of the commit.
+    pub picked_lines: Option<PickedLines>,
     /// The graph of all branches; `None` until the Graph tab asked for it.
     pub graph: Option<Result<GraphData, String>>,
     /// The folded runs of the graph that were unfolded, each by the hash
@@ -332,6 +394,9 @@ pub struct RepoView {
     /// The commit that waits to be melded into its parent, by its hash,
     /// until git said what the question about the message needs.
     pub meld_wanted: Option<String>,
+    /// "Amend into…": the Commits tab waits for the commit that takes
+    /// what is staged.
+    pub amend_picking: bool,
 }
 
 impl RepoView {
@@ -355,6 +420,7 @@ impl RepoView {
             self.rewrite_wanted = None;
             self.diff = None;
             self.unfolded.clear();
+            self.picked_lines = None;
             self.commit_closed.clear();
         }
         let mut kept = std::mem::take(&mut self.kept);
@@ -493,15 +559,15 @@ pub fn commit_rows<'a>(commit: &'a CommitDetail, view: &'a RepoView) -> Vec<Comm
             Some(None) => rows.push(CommitRow::Note("loading")),
             Some(Some(Err(error))) => rows.push(CommitRow::Note(error)),
             Some(Some(Ok(diff))) => {
-                let lines = file_lines(file.kind, diff);
+                let lines = file_lines_at(file.kind, diff);
                 if lines.is_empty() {
                     rows.push(CommitRow::Note("nothing to show"));
                 }
-                rows.extend(
-                    lines
-                        .into_iter()
-                        .map(|(kind, line)| CommitRow::Line(kind, line)),
-                );
+                let changed: HashSet<usize> = changed_lines(diff).into_iter().collect();
+                rows.extend(lines.into_iter().map(|(at, kind, line)| {
+                    let place = changed.contains(&at).then_some((file.path.as_str(), at));
+                    CommitRow::Line(kind, line, place)
+                }));
             }
         }
     }
@@ -537,7 +603,7 @@ impl RepoView {
                             row.file.kind.letter(),
                             row.name
                         ),
-                        CommitRow::Line(_, line) => line.to_owned(),
+                        CommitRow::Line(_, line, _) => line.to_owned(),
                         CommitRow::Note(note) => note.to_owned(),
                     })
                     .collect();
@@ -564,7 +630,9 @@ pub enum CommitRow<'a> {
     /// A file, whether its diff is unfolded, and its lines added and taken
     /// away (a binary file has none).
     File(CommitFile<'a>, bool, Option<(u32, u32)>),
-    Line(LineKind, &'a str),
+    /// A line of a file's diff; one the commit added or took away has
+    /// the file's path and its place in the diff, by which it is picked.
+    Line(LineKind, &'a str, Option<(&'a str, usize)>),
     Note(&'a str),
 }
 
@@ -602,6 +670,8 @@ pub struct App<G = ()> {
     pub scratch: PathBuf,
     events: Receiver<Event>,
     schedule: Schedule,
+    /// The fetches of the last hour, and the pause of the automatic fetch.
+    fetch_cap: FetchCap,
     applied_concurrency: usize,
     pub log: OutputLog,
     /// The last run the open output panel showed.
@@ -627,6 +697,8 @@ pub struct App<G = ()> {
     /// of the mark.
     wobbles: HashMap<PathBuf, f64>,
     pub confirm: Option<PendingRun>,
+    /// The open teach box.
+    pub teach: Option<TeachAsk>,
     /// Runs started from the repository view: the view is read again when
     /// each ends.
     view_runs: HashMap<u64, AfterRun>,
@@ -707,6 +779,7 @@ impl<G: Default> App<G> {
             scratch: scratch_dir(),
             events,
             schedule: Schedule::default(),
+            fetch_cap: FetchCap::default(),
             log: OutputLog::default(),
             output_seen: None,
             history,
@@ -721,6 +794,7 @@ impl<G: Default> App<G> {
             kawaii_awake: 0.0,
             wobbles: HashMap::new(),
             confirm: None,
+            teach: None,
             view_runs: HashMap::new(),
             commit_dialog: None,
             meld: None,
@@ -1054,6 +1128,7 @@ impl<G: Default> App<G> {
             tree: self.config.file_tree,
             commit_closed: HashSet::new(),
             unfolded: HashMap::new(),
+            picked_lines: None,
             graph: None,
             graph_open: HashSet::new(),
             with_old: false,
@@ -1063,6 +1138,7 @@ impl<G: Default> App<G> {
             amend_wanted: false,
             rewrite_wanted: None,
             meld_wanted: None,
+            amend_picking: false,
         });
         self.engine.load_details(repo.to_path_buf(), 0);
     }
@@ -1182,8 +1258,11 @@ impl<G: Default> App<G> {
         view.selected = held.clone();
         view.amend_wanted = false;
         view.rewrite_wanted = None;
+        // Picking the commit to amend into is done in the Commits tab.
+        view.amend_picking &= tab == RepoTab::Commits;
         view.diff = None;
         view.unfolded.clear();
+        view.picked_lines = None;
         view.commit_closed.clear();
         if let Some(target) = held {
             self.engine.load_diff(view.repo.clone(), target);
@@ -1200,6 +1279,7 @@ impl<G: Default> App<G> {
             view.rewrite_wanted = None;
             view.diff = None;
             view.unfolded.clear();
+            view.picked_lines = None;
             view.commit_closed.clear();
             self.engine.load_diff(view.repo.clone(), target);
         }
@@ -1213,6 +1293,9 @@ impl<G: Default> App<G> {
         let Some(DiffTarget::Commit(hash)) = &view.selected else {
             return;
         };
+        if view.picked_lines.as_ref().is_some_and(|p| p.path == path) {
+            view.picked_lines = None;
+        }
         if view.unfolded.remove(path).is_some() {
             return;
         }
@@ -1417,6 +1500,8 @@ impl<G: Default> App<G> {
                 repos: vec![repo.to_path_buf()],
                 ask: Some((STASH_AND_CHECK_OUT.to_owned(), stash_question(&why))),
                 commit_after: false,
+                pick_after: false,
+                lesson: Some(Lesson::StashAndCheckout),
             });
         }
         // The same offer on the way back to main, which says itself when
@@ -1441,6 +1526,8 @@ impl<G: Default> App<G> {
                 repos: vec![repo.to_path_buf()],
                 ask: Some((STASH_AND_CHECK_OUT.to_owned(), stash_question(why))),
                 commit_after: false,
+                pick_after: false,
+                lesson: Some(Lesson::StashAndCheckout),
             });
         }
         // The numbers Pull went by were old: the upstream moved meanwhile.
@@ -1745,15 +1832,19 @@ impl<G: Default> App<G> {
         }
         self.apply = None;
         let short: String = apply.hash.chars().take(7).collect();
-        let command = format!("am --3way {short} (from {})", title(&apply.source));
-        let id = self.log.start(&command, &targets);
-        for repo in &targets {
-            let job = Job::Apply {
+        let run = PendingRun {
+            command: format!("am --3way {short} (from {})", title(&apply.source)),
+            job: Job::Apply {
                 source: apply.source.clone(),
                 hash: apply.hash.clone(),
-            };
-            self.engine.run_command(id, repo, job);
-        }
+            },
+            repos: targets,
+            ask: None,
+            commit_after: false,
+            pick_after: false,
+            lesson: Some(Lesson::Apply),
+        };
+        self.start(run, None);
     }
 
     /// Cancel in the bar: the commit goes nowhere.
@@ -1851,6 +1942,8 @@ impl<G: Default> App<G> {
                     repos,
                     ask: None,
                     commit_after: false,
+                    pick_after: false,
+                    lesson: None,
                 });
             }
             return;
@@ -1869,6 +1962,8 @@ impl<G: Default> App<G> {
             repos,
             ask: None,
             commit_after: false,
+            pick_after: false,
+            lesson: None,
         };
         if destructive {
             self.confirm = Some(pending);
@@ -1883,7 +1978,7 @@ impl<G: Default> App<G> {
             self.push_runs.insert(id);
         }
         for repo in &run.repos {
-            self.engine.run_command(id, repo, run.job.clone());
+            self.run_command(id, repo, run.job.clone());
         }
         // A command in the repository of the open view, a card button
         // there, shows in its lists like what was picked in the view.
@@ -1897,25 +1992,140 @@ impl<G: Default> App<G> {
         if run.commit_after {
             self.open_commit_dialog();
         }
+        if run.pick_after {
+            self.pick_amend_target();
+        }
         id
+    }
+
+    /// Run `run` and note what follows when it ends: the commit dialog
+    /// then shows it running.
+    fn launch(&mut self, run: PendingRun, after: Option<AfterRun>) -> u64 {
+        let id = self.execute(run);
+        if let Some(after) = after {
+            if after == AfterRun::Commit
+                && let Some(dialog) = &mut self.commit_dialog
+            {
+                dialog.running = Some(id);
+                dialog.error = None;
+            }
+            self.view_runs.insert(id, after);
+        }
+        id
+    }
+
+    /// Whether teach mode shows the teach box of `lesson` first.
+    fn teaches(&self, lesson: Lesson) -> bool {
+        self.config.teach && !self.config.taught.contains(lesson.id())
+    }
+
+    /// Start a built-in action: it runs, or in teach mode its teach box
+    /// opens first when it was not seen yet. The id of the run when it
+    /// runs.
+    fn start(&mut self, run: PendingRun, after: Option<AfterRun>) -> Option<u64> {
+        self.start_all(vec![(run, after)])
+    }
+
+    /// Start the runs of one action, which may be in several
+    /// repositories: one teach box for them all, which shows the commands
+    /// of the first. The id of the first run when they run.
+    fn start_all(&mut self, runs: Vec<(PendingRun, Option<AfterRun>)>) -> Option<u64> {
+        let first = runs.first().map(|(run, _)| run);
+        if let Some((lesson, first)) =
+            first.and_then(|run| run.lesson.filter(|l| self.teaches(*l)).map(|l| (l, run)))
+        {
+            let commands = self
+                .taught_steps(first)
+                .iter()
+                .map(|args| (teach::line(args), teach::explain(args)))
+                .collect();
+            let repos = runs
+                .iter()
+                .flat_map(|(run, _)| run.repos.iter().cloned())
+                .collect();
+            self.teach = Some(TeachAsk {
+                lesson,
+                commands,
+                repos,
+                runs,
+            });
+            return None;
+        }
+        let mut ids = Vec::new();
+        for (run, after) in runs {
+            ids.push(self.launch(run, after));
+        }
+        ids.first().copied()
+    }
+
+    /// The git commands `run` is made of, as its teach box lists them.
+    fn taught_steps(&self, run: &PendingRun) -> Vec<Vec<String>> {
+        match &run.job {
+            Job::Git(args) => vec![args.clone()],
+            Job::Steps(steps) => steps.clone(),
+            Job::Shell(_) => Vec::new(),
+            Job::Apply { hash, .. } => teach::apply_steps(hash),
+            Job::Meld { hash, file } => teach::meld_steps(hash, file),
+            Job::BackToMain(back) => {
+                let main = run
+                    .repos
+                    .first()
+                    .and_then(|repo| self.cards.iter().find(|card| &card.path == repo))
+                    .and_then(Card::snapshot)
+                    .and_then(known_main);
+                teach::back_steps(main, back)
+            }
+        }
+    }
+
+    /// Run in the teach box: the action is seen, which is saved, and runs.
+    pub fn teach_run(&mut self) {
+        let Some(ask) = self.teach.take() else {
+            return;
+        };
+        self.config.taught.insert(ask.lesson.id().to_owned());
+        self.persist();
+        for (run, after) in ask.runs {
+            self.launch(run, after);
+        }
+    }
+
+    /// Cancel or Esc in the teach box: nothing runs, and the box comes
+    /// again next time.
+    pub fn cancel_teach(&mut self) {
+        self.teach = None;
+    }
+
+    /// "Show all again" in Settings: every teach box comes once more.
+    pub fn teach_again(&mut self) {
+        self.config.taught.clear();
+    }
+
+    /// A menu entry of a card that runs `command` (git arguments) in
+    /// `repo`: a switch to a branch or tag, a new branch, a remote to
+    /// track. Unlike a typed line it is a built-in action.
+    pub fn run_entry(&mut self, command: &str, repo: PathBuf) {
+        let args = match shell_words::split(command) {
+            Ok(args) => args,
+            Err(e) => {
+                self.toast(format!("Cannot parse command: {e}"));
+                return;
+            }
+        };
+        let lesson = Lesson::of_entry(&args);
+        self.start(git_run(repo, args, lesson), None);
     }
 
     /// Run `git <args>` in the repository of the open view, in the output
     /// panel like a card button. The view is read again when it ends.
-    fn run_git_in_view(&mut self, args: Vec<String>) -> Option<u64> {
+    fn run_git_in_view(
+        &mut self,
+        args: Vec<String>,
+        lesson: Lesson,
+        after: Option<AfterRun>,
+    ) -> Option<u64> {
         let repo = self.repo_view.as_ref()?.repo.clone();
-        Some(self.run_git_in(repo, args))
-    }
-
-    /// Run `git <args>` in `repo`, in the output panel like a card button.
-    fn run_git_in(&mut self, repo: PathBuf, args: Vec<String>) -> u64 {
-        self.execute(PendingRun {
-            command: shell_words::join(&args),
-            job: Job::Git(args),
-            repos: vec![repo],
-            ask: None,
-            commit_after: false,
-        })
+        self.start(git_run(repo, args, Some(lesson)), after)
     }
 
     /// The question which of `remotes` the branch of `repo` is published
@@ -1950,7 +2160,12 @@ impl<G: Default> App<G> {
         };
         match push_way(snapshot) {
             Push::Publish(remote) => {
-                self.run_git_in(repo.to_path_buf(), publish_args(&remote));
+                let run = git_run(
+                    repo.to_path_buf(),
+                    publish_args(&remote),
+                    Some(Lesson::Publish),
+                );
+                self.start(run, None);
             }
             Push::AskRemote(remotes) => {
                 let branch = match &snapshot.status.head {
@@ -1970,24 +2185,34 @@ impl<G: Default> App<G> {
     /// local changes stop the switch: with `Stop` the offer to stash them
     /// follows. Nothing happens where the way back is not offered.
     pub fn back_to_main(&mut self, repo: &Path, changes: LocalChanges) -> Option<u64> {
+        let (run, after) = self.back_run(repo, changes)?;
+        self.start(run, Some(after))
+    }
+
+    /// The way back to main of `repo`, and what follows when it ends.
+    fn back_run(&self, repo: &Path, changes: LocalChanges) -> Option<(PendingRun, AfterRun)> {
         let snapshot = self
             .cards
             .iter()
             .find(|card| card.path == repo)
             .and_then(Card::snapshot)?;
         let back = way_back(snapshot, changes)?;
-        let line = back_line(known_main(snapshot), &back);
-        let repo = repo.to_path_buf();
-        let id = self.log.start(&line, std::slice::from_ref(&repo));
-        self.engine
-            .run_command(id, &repo, Job::BackToMain(back.clone()));
-        self.view_runs.insert(id, AfterRun::Back(back));
-        Some(id)
+        let run = PendingRun {
+            command: back_line(known_main(snapshot), &back),
+            job: Job::BackToMain(back.clone()),
+            repos: vec![repo.to_path_buf()],
+            ask: None,
+            commit_after: false,
+            pick_after: false,
+            lesson: Some(Lesson::BackToMain),
+        };
+        Some((run, AfterRun::Back(back)))
     }
 
     /// Fetch in the repository view: all remotes, as the background fetch.
     pub fn fetch_in_view(&mut self) {
-        self.run_git_in_view(FETCH_ARGS.iter().map(|a| (*a).to_owned()).collect());
+        let args = FETCH_ARGS.iter().map(|a| (*a).to_owned()).collect();
+        self.run_git_in_view(args, Lesson::Fetch, None);
     }
 
     /// What Pull does in the repository of the open view.
@@ -2005,9 +2230,7 @@ impl<G: Default> App<G> {
     pub fn pull_in_view(&mut self) {
         match self.view_pull() {
             Pull::FastForward => {
-                if let Some(run) = self.run_git_in_view(pull_args()) {
-                    self.view_runs.insert(run, AfterRun::Pull);
-                }
+                self.run_git_in_view(pull_args(), Lesson::Pull, Some(AfterRun::Pull));
             }
             Pull::Ask => self.ask_how_to_pull(),
             Pull::No(why) => self.toast(why),
@@ -2043,7 +2266,7 @@ impl<G: Default> App<G> {
         let upstream = snapshot.status.tracking.clone();
         match push_way(snapshot) {
             Push::Plain => {
-                self.run_git_in_view(push_args());
+                self.run_git_in_view(push_args(), Lesson::Push, None);
             }
             Push::Force { behind } => {
                 let Some(repo) = self.repo_view.as_ref().map(|view| view.repo.clone()) else {
@@ -2057,10 +2280,12 @@ impl<G: Default> App<G> {
                     repos: vec![repo],
                     ask: Some(force_push_question(&branch, &upstream, behind)),
                     commit_after: false,
+                    pick_after: false,
+                    lesson: Some(Lesson::ForcePush),
                 });
             }
             Push::Publish(remote) => {
-                self.run_git_in_view(publish_args(&remote));
+                self.run_git_in_view(publish_args(&remote), Lesson::Publish, None);
             }
             Push::AskRemote(remotes) => {
                 if let Some(repo) = self.repo_view.as_ref().map(|view| view.repo.clone()) {
@@ -2077,7 +2302,8 @@ impl<G: Default> App<G> {
             return;
         };
         if let Some((_, args)) = ask.choices.into_iter().nth(index) {
-            self.run_git_in(ask.repo, args);
+            let lesson = Lesson::of_entry(&args);
+            self.start(git_run(ask.repo, args, lesson), None);
         }
     }
 
@@ -2089,14 +2315,25 @@ impl<G: Default> App<G> {
     /// Run `steps` (git arguments, one command after the other) in the
     /// repository of the open view, in the output panel like any command.
     /// The view is read again when they end.
-    pub fn run_in_view(&mut self, steps: Vec<Vec<String>>) -> Option<u64> {
+    /// `lesson` is the built-in action they are; `after` what follows
+    /// when they end.
+    fn run_in_view(
+        &mut self,
+        steps: Vec<Vec<String>>,
+        lesson: Lesson,
+        after: AfterRun,
+    ) -> Option<u64> {
         let repo = self.repo_view.as_ref()?.repo.clone();
-        let id = self
-            .log
-            .start(&steps_line(&steps), std::slice::from_ref(&repo));
-        self.engine.run_command(id, &repo, Job::Steps(steps));
-        self.view_runs.insert(id, AfterRun::Refresh);
-        Some(id)
+        let run = PendingRun {
+            command: steps_line(&steps),
+            job: Job::Steps(steps),
+            repos: vec![repo],
+            ask: None,
+            commit_after: false,
+            pick_after: false,
+            lesson: Some(lesson),
+        };
+        self.start(run, Some(after))
     }
 
     /// Commit in the Files tab: the commit dialog when something is
@@ -2131,6 +2368,8 @@ impl<G: Default> App<G> {
                 format!("Nothing is staged. Stage {files} (git add -A) and commit?"),
             )),
             commit_after: true,
+            pick_after: false,
+            lesson: Some(Lesson::StageAll),
         });
     }
 
@@ -2242,15 +2481,13 @@ impl<G: Default> App<G> {
         if let Some((hash, parent)) = meld {
             // A try that left a rebase stopped is not sent again.
             let run = if self.meld_into(&hash).is_some_and(|p| p.hash == parent) {
-                self.run_meld(&hash, &message)
+                self.run_meld(&hash, &message, AfterRun::Commit)
             } else {
                 Err("These commits cannot be melded now.".to_owned())
             };
             match run {
-                Ok(run) => {
-                    self.view_runs.insert(run, AfterRun::Commit);
+                Ok(_) => {
                     if let Some(dialog) = &mut self.commit_dialog {
-                        dialog.running = Some(run);
                         dialog.error = None;
                     }
                 }
@@ -2281,16 +2518,17 @@ impl<G: Default> App<G> {
             }
         };
         let file = file.to_string_lossy();
-        let steps = match place {
-            Some((hash, (newest, root))) => reword_steps(hash, &file, newest, root),
-            None => vec![commit_args(&file, amend)],
+        let (steps, lesson) = match place {
+            Some((hash, (newest, root))) => {
+                (reword_steps(hash, &file, newest, root), Lesson::Reword)
+            }
+            None if amend => (vec![commit_args(&file, true)], Lesson::Amend),
+            None => (vec![commit_args(&file, false)], Lesson::Commit),
         };
-        let run = self.run_in_view(steps);
-        if let Some(run) = run {
-            self.view_runs.insert(run, AfterRun::Commit);
-        }
+        // The dialog shows the commit running once it runs, which in
+        // teach mode is after the teach box.
+        self.run_in_view(steps, lesson, AfterRun::Commit);
         if let Some(dialog) = &mut self.commit_dialog {
-            dialog.running = run;
             dialog.error = None;
         }
     }
@@ -2345,10 +2583,12 @@ impl<G: Default> App<G> {
                 repos: vec![view.repo.clone()],
                 ask: Some((act.label().to_owned(), question)),
                 commit_after: false,
+                pick_after: false,
+                lesson: Some(file_lesson(act)),
             });
             return;
         }
-        self.run_in_view(steps);
+        self.run_in_view(steps, file_lesson(act), AfterRun::Refresh);
     }
 
     /// The ways to check out the commit `hash` of the Graph tab: its
@@ -2372,9 +2612,8 @@ impl<G: Default> App<G> {
     /// Check out a branch or a commit from the Graph tab. When local
     /// changes stop it, the offer to stash them first follows.
     pub fn check_out(&mut self, way: Checkout) {
-        if let Some(run) = self.run_in_view(vec![way.args.clone()]) {
-            self.view_runs.insert(run, AfterRun::Checkout(way));
-        }
+        let steps = vec![way.args.clone()];
+        self.run_in_view(steps, Lesson::Checkout, AfterRun::Checkout(way));
     }
 
     /// "detached at 1a2b3c4" when the repository of the open view is on
@@ -2437,7 +2676,7 @@ impl<G: Default> App<G> {
             return;
         }
         let step = stash_push(&paths, message);
-        self.run_in_view(vec![step]);
+        self.run_in_view(vec![step], Lesson::Stash, AfterRun::Refresh);
     }
 
     /// Apply, pop or drop the stash git names `name`. Dropping asks first.
@@ -2460,10 +2699,17 @@ impl<G: Default> App<G> {
                 repos: vec![view.repo.clone()],
                 ask: Some(("Drop stash".to_owned(), question)),
                 commit_after: false,
+                pick_after: false,
+                lesson: Some(Lesson::StashDrop),
             });
             return;
         }
-        self.run_in_view(vec![step]);
+        let lesson = match act {
+            StashAct::Apply => Lesson::StashApply,
+            StashAct::Pop => Lesson::StashPop,
+            StashAct::Drop => Lesson::StashDrop,
+        };
+        self.run_in_view(vec![step], lesson, AfterRun::Refresh);
     }
 
     /// Whether the branch of the open view's repository can be reset to a
@@ -2502,10 +2748,17 @@ impl<G: Default> App<G> {
                 repos: vec![view.repo.clone()],
                 ask: Some(hard_reset_question(hash, files)),
                 commit_after: false,
+                pick_after: false,
+                lesson: Some(Lesson::ResetHard),
             });
             return;
         }
-        self.run_in_view(vec![step]);
+        let lesson = match mode {
+            ResetMode::Soft => Lesson::ResetSoft,
+            ResetMode::Mixed => Lesson::ResetMixed,
+            ResetMode::Hard => Lesson::ResetHard,
+        };
+        self.run_in_view(vec![step], lesson, AfterRun::Refresh);
     }
 
     /// Whether the commit `hash` of the Commits tab can be reverted: the
@@ -2528,7 +2781,7 @@ impl<G: Default> App<G> {
     /// on a conflict it stays stopped, to be continued or aborted.
     pub fn revert(&mut self, hash: &str) {
         if self.can_revert(hash) {
-            self.run_in_view(vec![revert_args(hash)]);
+            self.run_in_view(vec![revert_args(hash)], Lesson::Revert, AfterRun::Refresh);
         }
     }
 
@@ -2547,6 +2800,7 @@ impl<G: Default> App<G> {
             RewriteAct::Reword => true,
             RewriteAct::Drop => details.commits.iter().any(|c| c.hash == hash && !c.root),
             RewriteAct::AmendStaged => details.states.values().any(|s| s.staged()),
+            RewriteAct::TakeOut => true,
         };
         fits && view.tab == RepoTab::Commits
             && self.can_reset()
@@ -2589,6 +2843,7 @@ impl<G: Default> App<G> {
             act,
             hash: hash.to_owned(),
             pushed: None,
+            take_out: None,
         });
         self.engine
             .load_on_upstream(view.repo.clone(), hash.to_owned());
@@ -2609,6 +2864,7 @@ impl<G: Default> App<G> {
             return;
         };
         let (act, hash) = (wanted.act, wanted.hash.clone());
+        let take_out = wanted.take_out.clone();
         let message = if act == RewriteAct::Reword {
             match &view.diff {
                 None => return,
@@ -2659,6 +2915,8 @@ impl<G: Default> App<G> {
                     repos: vec![repo],
                     ask: Some(drop_question(&hash, &subject, warning.as_deref())),
                     commit_after: false,
+                    pick_after: false,
+                    lesson: Some(Lesson::Drop),
                 });
             }
             RewriteAct::AmendStaged => {
@@ -2674,13 +2932,345 @@ impl<G: Default> App<G> {
                             repos: vec![repo],
                             ask: Some(amend_staged_question(&hash, &warning)),
                             commit_after: false,
+                            pick_after: false,
+                            lesson: Some(Lesson::AmendInto),
                         });
                     }
                     None => {
-                        self.run_in_view(steps);
+                        self.run_in_view(steps, Lesson::AmendInto, AfterRun::Refresh);
                     }
                 }
             }
+            RewriteAct::TakeOut => {
+                if let Some(take_out) = take_out {
+                    self.take_out_now(&hash, &take_out, warning.as_deref());
+                }
+            }
+        }
+    }
+
+    /// Whether files or lines can be taken out of the commit `hash` of the
+    /// Commits tab: the branch can be rewritten and the commit is no merge
+    /// ([mgit-1064](https://github.com/paxel/multigit/issues/147)).
+    pub fn can_take_out(&self, hash: &str) -> bool {
+        self.can_rewrite_commit(RewriteAct::TakeOut, hash)
+    }
+
+    /// Whether `take_out` is all files of the picked commit `hash`, which
+    /// would leave it empty.
+    fn empties(&self, hash: &str, take_out: &TakeOut) -> bool {
+        let TakeOut::Files(paths) = take_out else {
+            return false;
+        };
+        let Some(view) = &self.repo_view else {
+            return false;
+        };
+        if view.selected != Some(DiffTarget::Commit(hash.to_owned())) {
+            return false;
+        }
+        let commit = view
+            .diff
+            .as_ref()
+            .and_then(|d| d.as_ref().ok())
+            .and_then(|raw| parse_commit(raw));
+        commit.is_some_and(|c| c.files.iter().all(|f| paths.contains(&f.path)))
+    }
+
+    /// The first of the files `take_out` touches that has uncommitted
+    /// changes, staged or not, or that git does not track.
+    fn uncommitted_of(&self, take_out: &TakeOut) -> Option<String> {
+        let view = self.repo_view.as_ref()?;
+        let Some(Ok(details)) = &view.details else {
+            return None;
+        };
+        take_out
+            .paths()
+            .into_iter()
+            .find(|path| details.files.iter().any(|f| f.path == *path))
+            .map(str::to_owned)
+    }
+
+    /// "remove" on a file or folder (its path ends with `/`) of the picked
+    /// commit `hash`: the file, or all the commit's files in the folder,
+    /// is taken out of the commit and stays in the working tree.
+    pub fn take_out_path(&mut self, hash: &str, path: &str) {
+        let Some(view) = &self.repo_view else {
+            return;
+        };
+        if view.selected != Some(DiffTarget::Commit(hash.to_owned())) {
+            return;
+        }
+        let Some(commit) = view
+            .diff
+            .as_ref()
+            .and_then(|d| d.as_ref().ok())
+            .and_then(|raw| parse_commit(raw))
+        else {
+            return;
+        };
+        let paths: Vec<String> = commit
+            .files
+            .iter()
+            .map(|f| f.path.clone())
+            .filter(|p| p == path || (path.ends_with('/') && p.starts_with(path)))
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        self.start_take_out(hash, TakeOut::Files(paths));
+    }
+
+    /// Pick the line at `at` of the diff of the picked commit's file at
+    /// `path`; with `extend` the lines from where the picking started to
+    /// it. A click on the one picked line takes it off again. Only lines
+    /// the commit added or took away are picked.
+    pub fn pick_line(&mut self, path: &str, at: usize, extend: bool) {
+        let Some(view) = &mut self.repo_view else {
+            return;
+        };
+        let Some(Some(Ok(diff))) = view.unfolded.get(path) else {
+            return;
+        };
+        let changed = changed_lines(diff);
+        if !changed.contains(&at) {
+            return;
+        }
+        let picked = view.picked_lines.as_ref().filter(|p| p.path == path);
+        let next = match picked {
+            Some(picked) if extend => {
+                let (from, to) = (picked.anchor.min(at), picked.anchor.max(at));
+                Some(PickedLines {
+                    path: path.to_owned(),
+                    lines: changed
+                        .into_iter()
+                        .filter(|line| (from..=to).contains(line))
+                        .collect(),
+                    anchor: picked.anchor,
+                })
+            }
+            Some(picked) if picked.lines.len() == 1 && picked.lines.contains(&at) => None,
+            _ => Some(PickedLines {
+                path: path.to_owned(),
+                lines: BTreeSet::from([at]),
+                anchor: at,
+            }),
+        };
+        view.picked_lines = next;
+    }
+
+    /// No line is picked any more.
+    pub fn clear_picked_lines(&mut self) {
+        if let Some(view) = &mut self.repo_view {
+            view.picked_lines = None;
+        }
+    }
+
+    /// "Remove from commit": the picked lines are taken out of the picked
+    /// commit and stay in the working tree.
+    pub fn take_out_lines(&mut self) {
+        let Some(view) = &self.repo_view else {
+            return;
+        };
+        let Some(DiffTarget::Commit(hash)) = view.selected.clone() else {
+            return;
+        };
+        let Some(picked) = view.picked_lines.clone() else {
+            return;
+        };
+        let Some(Some(Ok(diff))) = view.unfolded.get(&picked.path) else {
+            return;
+        };
+        if was_cut(diff) {
+            self.toast(format!(
+                "The diff of {} is too long to pick lines; remove the whole file.",
+                picked.path
+            ));
+            return;
+        }
+        // All lines of the file: the whole file goes, as git writes it.
+        if changed_lines(diff)
+            .iter()
+            .all(|line| picked.lines.contains(line))
+        {
+            self.start_take_out(&hash, TakeOut::Files(vec![picked.path]));
+            return;
+        }
+        let Some(patch) = lines_patch(&picked.path, diff, &picked.lines) else {
+            return;
+        };
+        self.start_take_out(
+            &hash,
+            TakeOut::Lines {
+                path: picked.path,
+                patch,
+            },
+        );
+    }
+
+    /// Take `take_out` out of the commit `hash`: refused while a file it
+    /// touches has uncommitted changes; else git is asked whether the
+    /// commit is on the upstream branch, which asks first.
+    fn start_take_out(&mut self, hash: &str, take_out: TakeOut) {
+        if !self.can_take_out(hash) {
+            return;
+        }
+        if self.empties(hash, &take_out) {
+            self.toast("That is all the commit changed; drop the commit instead.");
+            return;
+        }
+        if let Some(path) = self.uncommitted_of(&take_out) {
+            self.toast(uncommitted_note(&path));
+            return;
+        }
+        let Some(view) = &mut self.repo_view else {
+            return;
+        };
+        view.rewrite_wanted = Some(RewriteWanted {
+            act: RewriteAct::TakeOut,
+            hash: hash.to_owned(),
+            pushed: None,
+            take_out: Some(take_out),
+        });
+        self.engine
+            .load_on_upstream(view.repo.clone(), hash.to_owned());
+    }
+
+    /// git said whether the commit `hash` is on the upstream branch: the
+    /// patch is written and `take_out` is taken out of the commit, after
+    /// asking when `warning` says it is pushed.
+    fn take_out_now(&mut self, hash: &str, take_out: &TakeOut, warning: Option<&str>) {
+        // The working tree may have changed while git was asked.
+        if let Some(path) = self.uncommitted_of(take_out) {
+            self.toast(uncommitted_note(&path));
+            return;
+        }
+        let Some((newest, root)) = self.reword_place(hash) else {
+            return;
+        };
+        let Some(repo) = self.repo_view.as_ref().map(|v| v.repo.clone()) else {
+            return;
+        };
+        let short: String = hash.chars().take(12).collect();
+        let name = format!("take-out-{short}.patch");
+        let text = match take_out {
+            TakeOut::Lines { patch, .. } => patch.as_str(),
+            // git writes it.
+            TakeOut::Files(_) => "",
+        };
+        let file = match write_scratch_file(&self.scratch, &name, text) {
+            Ok(file) => file,
+            Err(e) => {
+                self.toast(format!("Cannot write the patch: {e}"));
+                return;
+            }
+        };
+        let file = file.to_string_lossy();
+        let paths = take_out.paths();
+        let mut steps = Vec::new();
+        if let TakeOut::Files(_) = take_out {
+            steps.push(take_out_diff_args(hash, &file, &paths));
+        }
+        steps.extend(take_out_steps(hash, &file, &paths, newest, root));
+        match warning {
+            Some(warning) => {
+                self.confirm = Some(PendingRun {
+                    command: steps_line(&steps),
+                    job: Job::Steps(steps),
+                    repos: vec![repo],
+                    ask: Some(take_out_question(hash, &take_out.what(), warning)),
+                    commit_after: false,
+                    pick_after: false,
+                    lesson: Some(Lesson::TakeOut),
+                });
+            }
+            None => {
+                self.run_in_view(steps, Lesson::TakeOut, AfterRun::Refresh);
+            }
+        }
+    }
+
+    /// "Amend into…" in the Files tab: the Commits tab waits for the
+    /// commit that takes what is staged. With nothing staged it first
+    /// offers to stage everything; the picking starts once that is
+    /// confirmed.
+    pub fn start_amend_into(&mut self) {
+        let Some(view) = &self.repo_view else {
+            return;
+        };
+        let Some(Ok(details)) = &view.details else {
+            return;
+        };
+        if !self.can_reset() {
+            self.toast(
+                "Cannot amend: no branch is checked out, or a rebase or merge is in progress",
+            );
+            return;
+        }
+        if details.states.values().any(|s| s.staged()) {
+            self.pick_amend_target();
+            return;
+        }
+        if details.files.is_empty() {
+            self.toast("Nothing to amend: the working tree is clean");
+            return;
+        }
+        self.confirm = Some(PendingRun {
+            command: "add --all".to_owned(),
+            job: Job::Steps(vec![vec!["add".to_owned(), "--all".to_owned()]]),
+            repos: vec![view.repo.clone()],
+            ask: Some((
+                "Nothing staged".to_owned(),
+                "Nothing staged. Stage all changes and amend?".to_owned(),
+            )),
+            commit_after: false,
+            pick_after: true,
+            lesson: Some(Lesson::StageAll),
+        });
+    }
+
+    /// The Commits tab is shown and waits for the commit to amend into.
+    fn pick_amend_target(&mut self) {
+        self.switch_repo_tab(RepoTab::Commits);
+        if let Some(view) = &mut self.repo_view {
+            view.amend_picking = true;
+        }
+    }
+
+    /// Whether the Commits tab waits for the commit to amend into.
+    pub fn amend_picking(&self) -> bool {
+        self.repo_view.as_ref().is_some_and(|v| v.amend_picking)
+    }
+
+    /// Whether the commit `hash` can be picked to amend into: the Commits
+    /// tab waits for one, the branch can be rewritten and the commit is no
+    /// merge. The first commit of the repository can be picked.
+    pub fn can_pick_amend_into(&self, hash: &str) -> bool {
+        self.amend_picking() && self.can_rewrite_commit(RewriteAct::Reword, hash)
+    }
+
+    /// The commit `hash` is picked to amend into: what is staged goes into
+    /// it as "Amend with staged" does, a commit on the upstream branch
+    /// asking first. A commit that cannot be picked, a merge, changes
+    /// nothing; while what was staged is not read yet the picking goes on.
+    pub fn pick_amend_into(&mut self, hash: &str) {
+        if !self.can_pick_amend_into(hash) {
+            return;
+        }
+        if !self.can_rewrite_commit(RewriteAct::AmendStaged, hash) {
+            self.toast("Nothing is staged yet");
+            return;
+        }
+        if let Some(view) = &mut self.repo_view {
+            view.amend_picking = false;
+        }
+        self.start_rewrite(RewriteAct::AmendStaged, hash);
+    }
+
+    /// Esc while the Commits tab waits for the commit to amend into:
+    /// nothing is amended.
+    pub fn cancel_amend_pick(&mut self) {
+        if let Some(view) = &mut self.repo_view {
+            view.amend_picking = false;
         }
     }
 
@@ -2787,7 +3377,7 @@ impl<G: Default> App<G> {
                 return;
             }
         };
-        if let Err(error) = self.run_meld(&ask.hash, message) {
+        if let Err(error) = self.run_meld(&ask.hash, message, AfterRun::Refresh) {
             self.toast(error);
         }
     }
@@ -2798,9 +3388,10 @@ impl<G: Default> App<G> {
     }
 
     /// Meld the commit `hash` of the open view's repository into its
-    /// parent with `message`, in the output panel like any command. The
-    /// view is read again when it ends.
-    fn run_meld(&mut self, hash: &str, message: &str) -> Result<u64, String> {
+    /// parent with `message`, in the output panel like any command;
+    /// `after` follows when it ends. In teach mode the teach box may come
+    /// first: then nothing runs yet.
+    fn run_meld(&mut self, hash: &str, message: &str, after: AfterRun) -> Result<(), String> {
         let Some(repo) = self.repo_view.as_ref().map(|v| v.repo.clone()) else {
             return Err("No repository is open.".to_owned());
         };
@@ -2808,16 +3399,20 @@ impl<G: Default> App<G> {
         let text = format!("{}\n", message.trim_end());
         let file = write_scratch_file(&self.scratch, "commit-message.txt", &text)
             .map_err(|e| format!("Cannot write the message: {e}"))?;
-        let id = self
-            .log
-            .start(&meld_line(hash), std::slice::from_ref(&repo));
-        let job = Job::Meld {
-            hash: hash.to_owned(),
-            file: file.to_string_lossy().into_owned(),
+        let run = PendingRun {
+            command: meld_line(hash),
+            job: Job::Meld {
+                hash: hash.to_owned(),
+                file: file.to_string_lossy().into_owned(),
+            },
+            repos: vec![repo],
+            ask: None,
+            commit_after: false,
+            pick_after: false,
+            lesson: Some(Lesson::Meld),
         };
-        self.engine.run_command(id, &repo, job);
-        self.view_runs.insert(id, AfterRun::Refresh);
-        Ok(id)
+        self.start(run, Some(after));
+        Ok(())
     }
 
     /// What the repository of the open view is in the middle of: a rebase,
@@ -2844,10 +3439,17 @@ impl<G: Default> App<G> {
                 repos: vec![view.repo.clone()],
                 ask: abort_question(state),
                 commit_after: false,
+                pick_after: false,
+                lesson: Some(Lesson::Abort),
             });
             return;
         }
-        self.run_in_view(vec![step]);
+        let lesson = match act {
+            StopAct::Continue => Lesson::Continue,
+            StopAct::Skip => Lesson::Skip,
+            StopAct::Abort => Lesson::Abort,
+        };
+        self.run_in_view(vec![step], lesson, AfterRun::Refresh);
     }
 
     /// Whether the file at `path` in the Files tab is in conflict.
@@ -2876,7 +3478,11 @@ impl<G: Default> App<G> {
             .get(path)
             .copied()
             .unwrap_or(FileState::guessed(ChangeKind::Conflict));
-        self.run_in_view(take_steps(side, state, path));
+        let lesson = match side {
+            Side::Ours => Lesson::TakeOurs,
+            Side::Theirs => Lesson::TakeTheirs,
+        };
+        self.run_in_view(take_steps(side, state, path), lesson, AfterRun::Refresh);
     }
 
     /// The checkbox of a file or folder, or Space: stage what is not
@@ -2950,9 +3556,11 @@ impl<G: Default> App<G> {
         (self.output_seen != Some(last.id)).then(|| last.outcome())
     }
 
+    /// Run in the question before a run: it runs, after the teach box of
+    /// its action when that comes first.
     pub fn confirm_run(&mut self) {
         if let Some(run) = self.confirm.take() {
-            self.execute(run);
+            self.start(run, None);
         }
     }
 
@@ -3052,9 +3660,14 @@ impl<G: Default> App<G> {
             }
             return;
         }
-        for (repo, remote) in fitting {
-            self.run_git_in(repo, publish_args(&remote));
-        }
+        let runs = fitting
+            .into_iter()
+            .map(|(repo, remote)| {
+                let run = git_run(repo, publish_args(&remote), Some(Lesson::Publish));
+                (run, None)
+            })
+            .collect();
+        self.start_all(runs);
         self.log_skipped("Publish", &skipped);
     }
 
@@ -3078,9 +3691,12 @@ impl<G: Default> App<G> {
             }
             return;
         }
-        for repo in fitting {
-            self.back_to_main(&repo, LocalChanges::Skip);
-        }
+        let runs = fitting
+            .iter()
+            .filter_map(|repo| self.back_run(repo, LocalChanges::Skip))
+            .map(|(run, after)| (run, Some(after)))
+            .collect();
+        self.start_all(runs);
         self.log_skipped("Back to main", &skipped);
     }
 
@@ -3276,8 +3892,85 @@ impl<G: Default> App<G> {
         )
     }
 
+    /// Run the user's `job` in `repo` as part of run `id`. Its fetches,
+    /// pulls and pushes count toward the hourly fetch cap, but run even
+    /// while the automatic fetch pauses.
+    fn run_command(&mut self, id: u64, repo: &Path, job: Job) {
+        self.count_fetches(Instant::now(), job.remote_calls());
+        self.engine.run_command(id, repo, job);
+    }
+
+    /// Count `n` fetches started at `now`; the toast says so when they
+    /// start the pause of the automatic fetch.
+    fn count_fetches(&mut self, now: Instant, n: usize) {
+        let (cap, pause) = self.fetch_limits();
+        if self.fetch_cap.count(now, n, cap, pause) {
+            self.say_fetch_pause(now);
+        }
+    }
+
+    /// Whether an automatic fetch may start at `now`.
+    fn admit_fetch(&mut self, now: Instant) -> bool {
+        let (cap, pause) = self.fetch_limits();
+        match self.fetch_cap.admit(now, cap, pause) {
+            Admit::Fetch => true,
+            Admit::Paused => false,
+            Admit::PauseStarts => {
+                self.say_fetch_pause(now);
+                false
+            }
+        }
+    }
+
+    /// The fetch cap per hour and the pause when it is reached.
+    fn fetch_limits(&self) -> (usize, Duration) {
+        let pause = self.config.effective_fetch_pause_mins().saturating_mul(60);
+        (
+            self.config.effective_fetch_cap(),
+            Duration::from_secs(pause),
+        )
+    }
+
+    /// The toast that the automatic fetch pauses, from `now` on; nothing
+    /// while it is switched off.
+    fn say_fetch_pause(&mut self, now: Instant) {
+        if !self.config.autofetch {
+            return;
+        }
+        self.toasts.push(Toast {
+            text: format!(
+                "Fetch limit of {}/h reached, paused for {} min",
+                self.config.effective_fetch_cap(),
+                self.config.effective_fetch_pause_mins()
+            ),
+            until: now + TOAST_DURATION,
+        });
+    }
+
+    /// The Autofetch button of the toolbar at `now`: on, off, or paused
+    /// with the minutes left.
+    pub fn autofetch_label(&self, now: Instant) -> String {
+        if !self.config.autofetch {
+            return "Autofetch: off".to_owned();
+        }
+        match self.fetch_cap.paused_left(now) {
+            Some(left) => format!("Autofetch: paused {} min", left.as_secs().div_ceil(60)),
+            None => "Autofetch: on".to_owned(),
+        }
+    }
+
+    /// The Autofetch button: switch the automatic fetch on or off.
+    pub fn toggle_autofetch(&mut self) {
+        self.config.autofetch = !self.config.autofetch;
+    }
+
     /// Periodic work: timers, config changes, expired toasts.
     /// Returns how long until the next timer fires.
+    ///
+    /// A due fetch fetches the repositories the board shows whose branch
+    /// has an upstream (and those not probed yet), as long as Autofetch is
+    /// on and the hourly cap allows; every other card gets the status
+    /// refresh.
     pub fn tick(&mut self, now: Instant) -> Duration {
         if !self.commands_requested {
             self.commands_requested = true;
@@ -3286,12 +3979,22 @@ impl<G: Default> App<G> {
         let fetch_interval = Duration::from_secs(self.config.effective_fetch_interval_secs());
         let due = self.schedule.tick(now, fetch_interval);
         if due != Due::Nothing {
-            let repos: Vec<PathBuf> = self.cards.iter().map(|c| c.path.clone()).collect();
-            for repo in repos {
-                match due {
-                    Due::Fetch => self.engine.fetch(&repo),
-                    _ => self.engine.poll(&repo),
-                };
+            let fetching = due == Due::Fetch && self.config.autofetch;
+            let shown = self.shown_paths();
+            let repos: Vec<(PathBuf, bool)> = self
+                .cards
+                .iter()
+                .map(|c| {
+                    let fetch = fetching && shown.contains(&c.path) && has_upstream(c);
+                    (c.path.clone(), fetch)
+                })
+                .collect();
+            for (repo, fetch) in repos {
+                if !fetch || !self.admit_fetch(now) {
+                    self.engine.poll(&repo);
+                } else if self.engine.fetch(&repo) {
+                    self.count_fetches(now, 1);
+                }
             }
         }
         let chips_every = Duration::from_secs(self.config.effective_chips_interval_secs());
@@ -3338,6 +4041,15 @@ impl<G: Default> App<G> {
     pub fn config_file(&self) -> Option<&Path> {
         self.paths.as_ref().map(|p| p.config_file.as_path())
     }
+}
+
+/// Whether the automatic fetch takes the card: its branch has an upstream.
+/// A card not probed yet is taken; the fetch itself skips a repository
+/// without upstream.
+fn has_upstream(card: &Card) -> bool {
+    card.snapshot().is_none_or(|s| {
+        !matches!(s.status.head, Head::Detached(_)) && s.status.upstream != Upstream::None
+    })
 }
 
 impl<G> Drop for App<G> {
@@ -5720,6 +6432,319 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn files_and_picked_lines_are_taken_out_of_a_commit_and_a_pushed_one_asks_first() {
+        use crate::domain::details::{ChangeKind, RepoTab, parse_log};
+        let backend = Arc::new(FakeBackend::default());
+        // The commits have src/main.rs and docs/new.md; docs/new.md has an
+        // uncommitted change.
+        *backend.details.lock().unwrap() = Some(Details {
+            commits: parse_log(
+                "aaaa1111\taaaa111\tAda\t5\tthen\t\tNewest\tabab0000\n\
+                 abab0000\tabab000\tAda\t4\tthen\t\tSecond\tbbbb2222\n\
+                 bbbb2222\tbbbb222\tAda\t3\tthen\t\tMerge side\tcccc3333 eeee5555\n\
+                 cccc3333\tcccc333\tAda\t2\tthen\t\tOlder one\tdddd4444\n\
+                 dddd4444\tdddd444\tAda\t1\tthen\t\tFirst\t\n",
+            ),
+            files: vec![FileChange {
+                path: "docs/new.md".into(),
+                kind: ChangeKind::Modified,
+            }],
+            ..Details::default()
+        });
+        *backend.pushed.lock().unwrap() = vec!["cccc3333".into(), "dddd4444".into()];
+        let mut app = app_with(backend.clone(), None);
+        app.cards = vec![Card::new(PathBuf::from("/x/a"))];
+        let runs = || -> Vec<Vec<String>> {
+            let runs = backend.runs.lock().unwrap();
+            runs.iter().map(|r| r.1.clone()).collect()
+        };
+        let read_as = |app: &mut App| {
+            let upstream = Upstream::Tracking {
+                ahead: 3,
+                behind: 0,
+            };
+            let mut snap = snapshot(Counts::default(), upstream, &["main"]);
+            snap.status.tracking = Some("origin/main".into());
+            *backend.snapshot.lock().unwrap() = Some(snap.clone());
+            app.cards[0].probe = Some(Ok(snap));
+        };
+        let view = |app: &App| app.repo_view.clone().unwrap();
+        let toast = |app: &App| app.toasts.last().map(|t| t.text.clone());
+        let pick = |app: &mut App, hash: &str| {
+            app.select_in_repo_view(DiffTarget::Commit(hash.into()));
+            settle(app, |a| matches!(view(a).diff, Some(Ok(_))));
+        };
+
+        read_as(&mut app);
+        app.open_repo_view(Path::new("/x/a"));
+        settle(&mut app, |a| view(a).details.is_some());
+        app.switch_repo_tab(RepoTab::Commits);
+        read_as(&mut app);
+        // Not out of a merge, nor of what is not listed.
+        assert!(app.can_take_out("abab0000"));
+        assert!(app.can_take_out("dddd4444"));
+        assert!(!app.can_take_out("bbbb2222"));
+        assert!(!app.can_take_out("ffff6666"));
+        pick(&mut app, "abab0000");
+
+        // A folder with a file that has uncommitted changes is refused.
+        app.take_out_path("abab0000", "docs/");
+        assert_eq!(
+            toast(&app).as_deref(),
+            Some("docs/new.md has uncommitted changes; commit or stash them first.")
+        );
+        assert!(view(&app).rewrite_wanted.is_none());
+        // All files of the commit would leave it empty.
+        app.start_take_out(
+            "abab0000",
+            TakeOut::Files(vec!["src/main.rs".into(), "docs/new.md".into()]),
+        );
+        assert_eq!(
+            toast(&app).as_deref(),
+            Some("That is all the commit changed; drop the commit instead.")
+        );
+        assert!(runs().is_empty());
+
+        // A whole file of a commit that is not pushed: at once, once git
+        // answered.
+        app.take_out_path("abab0000", "src/main.rs");
+        assert!(
+            view(&app).rewrite_wanted.is_some(),
+            "git has not answered yet"
+        );
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 5);
+        assert!(app.confirm.is_none());
+        let patch = app.scratch.join("take-out-abab0000.patch");
+        let patch = patch.to_string_lossy();
+        let ran = runs();
+        assert_eq!(
+            ran[0],
+            take_out_diff_args("abab0000", &patch, &["src/main.rs"])
+        );
+        assert_eq!(
+            ran[1..],
+            take_out_steps("abab0000", &patch, &["src/main.rs"], false, false)
+        );
+
+        // Lines: a click picks one, Shift a range, a click on the one
+        // picked line takes it off; folding the file forgets them.
+        read_as(&mut app);
+        pick(&mut app, "abab0000");
+        app.toggle_commit_file("src/main.rs");
+        settle(&mut app, |a| {
+            matches!(view(a).unfolded.get("src/main.rs"), Some(Some(Ok(_))))
+        });
+        let picked = |app: &App| view(app).picked_lines.map(|p| p.lines);
+        // The header lines cannot be picked.
+        app.pick_line("src/main.rs", 2, false);
+        assert_eq!(picked(&app), None);
+        app.pick_line("src/main.rs", 3, false);
+        assert_eq!(picked(&app), Some(BTreeSet::from([3])));
+        app.pick_line("src/main.rs", 4, true);
+        assert_eq!(picked(&app), Some(BTreeSet::from([3, 4])));
+        app.pick_line("src/main.rs", 4, false);
+        assert_eq!(picked(&app), Some(BTreeSet::from([4])));
+        app.pick_line("src/main.rs", 4, false);
+        assert_eq!(picked(&app), None);
+        app.pick_line("src/main.rs", 4, false);
+        app.toggle_commit_file("src/main.rs");
+        assert_eq!(picked(&app), None);
+        app.toggle_commit_file("src/main.rs");
+        settle(&mut app, |a| {
+            matches!(view(a).unfolded.get("src/main.rs"), Some(Some(Ok(_))))
+        });
+
+        // The picked line goes, as a patch of it.
+        app.pick_line("src/main.rs", 4, false);
+        app.take_out_lines();
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 9);
+        assert_eq!(
+            runs()[5..],
+            take_out_steps("abab0000", &patch, &["src/main.rs"], false, false)
+        );
+        assert_eq!(
+            std::fs::read_to_string(app.scratch.join("take-out-abab0000.patch")).unwrap(),
+            "diff --git a/src/main.rs b/src/main.rs\n--- a/src/main.rs\n+++ b/src/main.rs\n\
+             @@ -0,0 +1,1 @@\n+after in src/main.rs\n"
+        );
+        // All lines of the file: the whole file, as git writes it.
+        read_as(&mut app);
+        pick(&mut app, "abab0000");
+        app.toggle_commit_file("src/main.rs");
+        settle(&mut app, |a| {
+            matches!(view(a).unfolded.get("src/main.rs"), Some(Some(Ok(_))))
+        });
+        app.pick_line("src/main.rs", 3, false);
+        app.pick_line("src/main.rs", 4, true);
+        app.take_out_lines();
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 14);
+        assert_eq!(runs()[9][3], "show");
+
+        // The newest commit is amended.
+        read_as(&mut app);
+        pick(&mut app, "aaaa1111");
+        app.take_out_path("aaaa1111", "src/main.rs");
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 18);
+        assert_eq!(runs()[16][2], "--amend");
+
+        // A pushed commit asks first, with the warning; the first commit of
+        // the repository is rebased from the root.
+        read_as(&mut app);
+        pick(&mut app, "dddd4444");
+        app.take_out_path("dddd4444", "src/main.rs");
+        assert!(app.confirm.is_none(), "git has not answered yet");
+        settle(&mut app, |a| a.confirm.is_some());
+        let pending = app.confirm.clone().unwrap();
+        assert_eq!(
+            pending.ask.unwrap(),
+            (
+                "Remove from commit".to_owned(),
+                "Remove src/main.rs from dddd444? It stays in the working tree. \
+                 This commit is already on origin/main; changing it needs a force push."
+                    .to_owned()
+            )
+        );
+        assert_eq!(runs().len(), 18, "nothing ran yet");
+        app.confirm_run();
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 23);
+        assert_eq!(runs()[22].last().map(String::as_str), Some("--root"));
+    }
+
+    #[test]
+    fn amend_into_waits_for_a_picked_commit_and_stages_all_first_when_asked() {
+        use crate::domain::details::{ChangeKind, RepoTab, parse_log};
+        use crate::domain::staging::FileState;
+        let backend = Arc::new(FakeBackend::default());
+        let lists = |index| Details {
+            commits: parse_log(
+                "aaaa1111\taaaa111\tAda\t4\tthen\t\tNewest\tbbbb2222\n\
+                 bbbb2222\tbbbb222\tAda\t3\tthen\t\tMerge side\tcccc3333 eeee5555\n\
+                 cccc3333\tcccc333\tAda\t2\tthen\t\tOlder one\tdddd4444\n\
+                 dddd4444\tdddd444\tAda\t1\tthen\t\tFirst\t\n",
+            ),
+            files: vec![FileChange {
+                path: "a.rs".into(),
+                kind: ChangeKind::Modified,
+            }],
+            states: [(
+                "a.rs".to_owned(),
+                FileState {
+                    index,
+                    worktree: 'M',
+                },
+            )]
+            .into(),
+            ..Details::default()
+        };
+        *backend.details.lock().unwrap() = Some(lists('.'));
+        let mut app = app_with(backend.clone(), None);
+        app.cards = vec![Card::new(PathBuf::from("/x/a"))];
+        let on_main = snapshot(Counts::default(), Upstream::None, &["main"]);
+        let read_as = |app: &mut App| {
+            *backend.snapshot.lock().unwrap() = Some(on_main.clone());
+            app.cards[0].probe = Some(Ok(on_main.clone()));
+        };
+        let runs = || -> Vec<Vec<String>> {
+            let runs = backend.runs.lock().unwrap();
+            runs.iter().map(|r| r.1.clone()).collect()
+        };
+        let tab = |app: &App| app.repo_view.as_ref().unwrap().tab;
+        app.open_repo_view(Path::new("/x/a"));
+        settle(&mut app, |a| {
+            a.repo_view.as_ref().unwrap().details.is_some()
+        });
+        app.switch_repo_tab(RepoTab::Files);
+
+        // Nothing staged: it asks first, and No cancels.
+        read_as(&mut app);
+        app.start_amend_into();
+        let pending = app.confirm.clone().expect("the question");
+        assert_eq!(
+            pending.ask.unwrap(),
+            (
+                "Nothing staged".to_owned(),
+                "Nothing staged. Stage all changes and amend?".to_owned()
+            )
+        );
+        app.cancel_run();
+        assert!(!app.amend_picking());
+        assert_eq!(tab(&app), RepoTab::Files);
+        assert!(runs().is_empty());
+
+        // Yes stages everything and the Commits tab waits for the commit.
+        app.start_amend_into();
+        app.confirm_run();
+        assert!(app.amend_picking());
+        assert_eq!(tab(&app), RepoTab::Commits);
+        settle(&mut app, |_| !backend.runs.lock().unwrap().is_empty());
+        assert_eq!(runs()[0], ["add", "--all"]);
+
+        // While what was staged is not read yet, a pick only says so.
+        read_as(&mut app);
+        app.refresh_repo_view();
+        settle(&mut app, |a| {
+            a.repo_view.as_ref().unwrap().details.is_some()
+        });
+        app.pick_amend_into("cccc3333");
+        assert!(app.amend_picking());
+        assert_eq!(runs().len(), 1);
+
+        *backend.details.lock().unwrap() = Some(lists('M'));
+        app.refresh_repo_view();
+        settle(
+            &mut app,
+            |a| matches!(&a.repo_view.as_ref().unwrap().details, Some(Ok(d)) if d.states["a.rs"].staged()),
+        );
+        read_as(&mut app);
+
+        // A merge cannot be picked; the picking goes on.
+        assert!(!app.can_pick_amend_into("bbbb2222"));
+        app.pick_amend_into("bbbb2222");
+        assert!(app.amend_picking());
+        assert!(app.repo_view.as_ref().unwrap().rewrite_wanted.is_none());
+
+        // Esc cancels: a pick then does nothing.
+        app.cancel_amend_pick();
+        assert!(!app.amend_picking());
+        assert!(!app.can_pick_amend_into("cccc3333"));
+        app.pick_amend_into("cccc3333");
+        assert!(app.repo_view.as_ref().unwrap().rewrite_wanted.is_none());
+
+        // With something staged the picking starts at once; another tab
+        // ends it.
+        app.switch_repo_tab(RepoTab::Files);
+        app.start_amend_into();
+        assert!(app.confirm.is_none());
+        assert!(app.amend_picking());
+        assert_eq!(tab(&app), RepoTab::Commits);
+        app.switch_repo_tab(RepoTab::Files);
+        assert!(!app.amend_picking());
+
+        // The first commit of the repository can be picked: what is
+        // staged goes into it, rebased from the root.
+        app.start_amend_into();
+        assert!(app.can_pick_amend_into("dddd4444"));
+        app.pick_amend_into("dddd4444");
+        assert!(!app.amend_picking());
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 3);
+        let ran = runs();
+        assert_eq!(ran[1], ["commit", "--message", "fixup! dddd4444"]);
+        assert_eq!(
+            ran[2],
+            [
+                "-c",
+                "sequence.editor=true",
+                "rebase",
+                "-i",
+                "--autosquash",
+                "--autostash",
+                "--rebase-merges",
+                "--root",
+            ]
+        );
+    }
+
+    #[test]
     fn a_commit_of_the_branch_is_reverted_at_once_and_a_merge_is_not() {
         use crate::domain::details::{RepoTab, parse_log};
         let backend = Arc::new(FakeBackend::default());
@@ -6621,6 +7646,130 @@ pub(crate) mod tests {
         );
     }
 
+    /// An app whose cards are `paths`, each on a branch that tracks its
+    /// upstream, and whose backend probes them as on `main` and `probed`.
+    fn tracking_cards(paths: &[&str]) -> (Arc<FakeBackend>, App) {
+        let backend = Arc::new(FakeBackend::default());
+        let tracking = Upstream::Tracking {
+            ahead: 0,
+            behind: 0,
+        };
+        *backend.snapshot.lock().unwrap() =
+            Some(snapshot(Counts::default(), tracking, &["main", "probed"]));
+        let mut app = app_with(backend.clone(), None);
+        app.cards = paths
+            .iter()
+            .map(|p| {
+                let mut card = Card::new(PathBuf::from(p));
+                card.probe = Some(Ok(snapshot(Counts::default(), tracking, &["main"])));
+                card
+            })
+            .collect();
+        (backend, app)
+    }
+
+    /// Wait until every card was probed after the tick.
+    fn settle_probes(app: &mut App) {
+        settle(app, |a| {
+            a.cards
+                .iter()
+                .all(|c| c.snapshot().is_some_and(|s| s.refs.branches.len() == 2))
+        });
+    }
+
+    /// The repositories fetched, in name order.
+    fn fetched(backend: &FakeBackend) -> Vec<PathBuf> {
+        let runs = backend.runs.lock().unwrap();
+        let mut repos: Vec<PathBuf> = runs
+            .iter()
+            .filter(|(_, args)| args.first().is_some_and(|a| a == "fetch"))
+            .map(|(repo, _)| repo.clone())
+            .collect();
+        // The fetches run on threads of their own, in any order.
+        repos.sort();
+        repos
+    }
+
+    #[test]
+    fn autofetch_takes_only_shown_repositories_with_an_upstream() {
+        let (backend, mut app) =
+            tracking_cards(&["/app-a", "/app-none", "/app-detached", "/other"]);
+        app.cards[1].probe = Some(Ok(snapshot(Counts::default(), Upstream::None, &["main"])));
+        let mut detached = snapshot(Counts::default(), Upstream::None, &["main"]);
+        detached.status.head = Head::Detached("abc1234".into());
+        app.cards[2].probe = Some(Ok(detached));
+        app.filter = "app".into();
+        app.tick(Instant::now());
+        settle_probes(&mut app);
+        assert_eq!(fetched(&backend), [PathBuf::from("/app-a")]);
+    }
+
+    #[test]
+    fn autofetch_off_fetches_nothing_but_refreshes_every_card() {
+        let (backend, mut app) = tracking_cards(&["/a", "/b"]);
+        let now = Instant::now();
+        assert_eq!(app.autofetch_label(now), "Autofetch: on");
+        app.toggle_autofetch();
+        assert!(!app.config.autofetch);
+        assert_eq!(app.autofetch_label(now), "Autofetch: off");
+        app.tick(now);
+        settle_probes(&mut app);
+        assert_eq!(fetched(&backend), Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn the_fetch_cap_pauses_autofetch_but_not_the_user() {
+        let (backend, mut app) = tracking_cards(&["/a", "/b", "/c"]);
+        app.config.fetch_cap_per_hour = 2;
+        let now = Instant::now();
+        app.tick(now);
+        settle_probes(&mut app);
+        assert_eq!(
+            fetched(&backend),
+            [PathBuf::from("/a"), PathBuf::from("/b")]
+        );
+        let said = |app: &App| {
+            app.toasts
+                .iter()
+                .filter(|t| t.text == "Fetch limit of 2/h reached, paused for 15 min")
+                .count()
+        };
+        assert_eq!(said(&app), 1);
+        assert_eq!(app.autofetch_label(now), "Autofetch: paused 15 min");
+        let later = now + Duration::from_secs(150);
+        assert_eq!(app.autofetch_label(later), "Autofetch: paused 13 min");
+
+        // The next due fetch only refreshes: still paused, and the toast
+        // (gone by then) is not said again.
+        let interval = Duration::from_secs(app.config.effective_fetch_interval_secs());
+        app.tick(now + interval);
+        assert_eq!(fetched(&backend).len(), 2);
+        assert_eq!(said(&app), 0);
+
+        // The user's fetch runs all the same.
+        app.start_run("fetch", vec![PathBuf::from("/c")]);
+        settle(&mut app, |_| fetched(&backend).len() == 3);
+        assert_eq!(said(&app), 0);
+    }
+
+    #[test]
+    fn the_users_fetches_and_pushes_count_toward_the_cap() {
+        let mut app = app_with(Arc::default(), None);
+        app.config.fetch_cap_per_hour = 2;
+        let repo = || vec![PathBuf::from("/r")];
+        app.start_run("status", repo());
+        app.start_run("fetch", repo());
+        assert!(app.toasts.is_empty());
+        assert_eq!(app.autofetch_label(Instant::now()), "Autofetch: on");
+        app.start_run("push", repo());
+        let texts: Vec<_> = app.toasts.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(texts, ["Fetch limit of 2/h reached, paused for 15 min"]);
+        assert!(
+            app.autofetch_label(Instant::now())
+                .starts_with("Autofetch: paused"),
+        );
+    }
+
     #[test]
     fn the_app_starts_with_the_output_panel_as_it_was_left() {
         let dir = tempfile::tempdir().unwrap();
@@ -7396,5 +8545,187 @@ pub(crate) mod tests {
             runs.iter()
                 .any(|run| run.1.join(" ") == "pull --no-rebase --no-edit --autostash")
         });
+    }
+
+    /// An open repository view on `main` whose lists are `details`, for
+    /// the teach mode tests.
+    fn teach_app(backend: &Arc<FakeBackend>, details: Details) -> App {
+        *backend.details.lock().unwrap() = Some(details);
+        let snap = snapshot(Counts::default(), Upstream::None, &["main"]);
+        *backend.snapshot.lock().unwrap() = Some(snap.clone());
+        let mut app = app_with(backend.clone(), None);
+        app.cards.push(Card::new(PathBuf::from("/x/a")));
+        app.cards[0].probe = Some(Ok(snap));
+        app.open_repo_view(Path::new("/x/a"));
+        settle(&mut app, |a| {
+            a.repo_view.as_ref().unwrap().details.is_some()
+        });
+        app
+    }
+
+    #[test]
+    fn teach_mode_shows_what_an_action_runs_once_before_it_runs() {
+        let backend = Arc::new(FakeBackend::default());
+        let mut app = teach_app(&backend, Details::default());
+        let ran = || backend.runs.lock().unwrap().len();
+        let wait = |app: &mut App, count: usize| {
+            settle(app, |_| backend.runs.lock().unwrap().len() >= count);
+        };
+
+        // Off: Fetch runs at once.
+        app.fetch_in_view();
+        assert!(app.teach.is_none());
+        wait(&mut app, 1);
+
+        // On: the teach box first, with each command and what it does.
+        app.config.teach = true;
+        app.fetch_in_view();
+        let ask = app.teach.clone().expect("the teach box");
+        assert_eq!(ask.lesson, Lesson::Fetch);
+        assert_eq!(ask.repos, [PathBuf::from("/x/a")]);
+        let args = ["fetch", "--all", "--prune"].map(str::to_owned);
+        assert_eq!(
+            ask.commands,
+            [(
+                "git fetch --all --prune".to_owned(),
+                teach::explained(&args).expect("explained")
+            )]
+        );
+        assert_eq!(app.log.len(), 1, "nothing ran yet");
+
+        // Cancel runs nothing, and the box comes again.
+        app.cancel_teach();
+        assert!(app.teach.is_none());
+        assert!(app.config.taught.is_empty());
+        app.fetch_in_view();
+        assert!(app.teach.is_some());
+
+        // Run runs it, and the action is seen.
+        app.teach_run();
+        assert!(app.teach.is_none());
+        assert!(app.config.taught.contains("fetch"));
+        wait(&mut app, 2);
+        settle(&mut app, |a| !a.is_busy(Path::new("/x/a")));
+
+        // Seen: it runs at once.
+        app.fetch_in_view();
+        assert!(app.teach.is_none());
+        wait(&mut app, 3);
+        settle(&mut app, |a| !a.is_busy(Path::new("/x/a")));
+
+        // Show all again: the box comes once more.
+        app.teach_again();
+        assert!(app.config.taught.is_empty());
+        app.fetch_in_view();
+        assert!(app.teach.is_some());
+        assert_eq!(ran(), 3);
+    }
+
+    #[test]
+    fn an_action_that_asks_asks_first_and_the_teach_box_follows() {
+        use crate::domain::rewrite::ResetMode;
+        let backend = Arc::new(FakeBackend::default());
+        let mut app = teach_app(&backend, Details::default());
+        app.config.teach = true;
+        app.reset_to(ResetMode::Hard, "aaaa1111bbbb");
+        assert!(app.confirm.is_some(), "the question first");
+        assert!(app.teach.is_none());
+        app.confirm_run();
+        assert!(app.confirm.is_none());
+        let ask = app.teach.clone().expect("then the teach box");
+        assert_eq!(ask.lesson, Lesson::ResetHard);
+        assert_eq!(ask.commands[0].0, "git reset --hard aaaa1111bbbb");
+        assert!(backend.runs.lock().unwrap().is_empty());
+        app.teach_run();
+        settle(&mut app, |_| !backend.runs.lock().unwrap().is_empty());
+        assert_eq!(
+            backend.runs.lock().unwrap()[0].1.join(" "),
+            "reset --hard aaaa1111bbbb"
+        );
+        assert!(app.config.taught.contains("reset-hard"));
+    }
+
+    #[test]
+    fn a_commit_waits_in_its_dialog_while_the_teach_box_is_open() {
+        use crate::domain::details::ChangeKind;
+        use crate::domain::staging::FileState;
+        let backend = Arc::new(FakeBackend::default());
+        let details = Details {
+            files: vec![FileChange {
+                path: "a.rs".into(),
+                kind: ChangeKind::Modified,
+            }],
+            states: [(
+                "a.rs".to_string(),
+                FileState {
+                    index: 'M',
+                    worktree: '.',
+                },
+            )]
+            .into_iter()
+            .collect(),
+            ..Details::default()
+        };
+        let mut app = teach_app(&backend, details);
+        app.config.teach = true;
+        app.start_commit();
+        app.commit_dialog.as_mut().expect("the dialog").text = "Fix it".into();
+        app.send_commit();
+        let ask = app.teach.clone().expect("the teach box");
+        assert_eq!(ask.lesson, Lesson::Commit);
+        assert!(ask.commands[0].0.starts_with("git commit --file "));
+        let dialog = app.commit_dialog.clone().expect("the dialog stays");
+        assert_eq!((dialog.text.as_str(), dialog.running), ("Fix it", None));
+        app.teach_run();
+        assert!(app.commit_dialog.as_ref().unwrap().running.is_some());
+        settle(&mut app, |a| a.commit_dialog.is_none());
+    }
+
+    #[test]
+    fn card_buttons_typed_lines_and_seen_actions_run_without_a_teach_box() {
+        let backend = Arc::new(FakeBackend::default());
+        let mut app = app_with(backend.clone(), None);
+        app.config.teach = true;
+        app.cards = vec![Card::new("/a".into())];
+        app.run_button(2, Path::new("/a"));
+        app.start_run("status", vec![PathBuf::from("/a")]);
+        assert!(app.teach.is_none());
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 2);
+
+        // A menu entry of the card is a built-in action.
+        app.run_entry("switch main", PathBuf::from("/a"));
+        assert_eq!(app.teach.as_ref().map(|t| t.lesson), Some(Lesson::Switch));
+        app.cancel_teach();
+        app.config.taught.insert("switch".into());
+        app.run_entry("switch main", PathBuf::from("/a"));
+        assert!(app.teach.is_none());
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 3);
+    }
+
+    #[test]
+    fn one_teach_box_stands_for_an_action_on_all_marked_cards() {
+        use crate::domain::remote::Remote;
+        let backend = Arc::new(FakeBackend::default());
+        let mut app = app_with(backend.clone(), None);
+        let mut snap = snapshot(Counts::default(), Upstream::None, &["main"]);
+        snap.remotes = vec![Remote {
+            name: "origin".into(),
+            url: String::new(),
+        }];
+        for name in ["/x/a", "/x/b"] {
+            let mut card = Card::new(name.into());
+            card.probe = Some(Ok(snap.clone()));
+            app.cards.push(card);
+            app.marked.insert(name.into());
+        }
+        app.config.teach = true;
+        app.publish_marked();
+        let ask = app.teach.clone().expect("one teach box");
+        assert_eq!(ask.lesson, Lesson::Publish);
+        assert_eq!(ask.repos, [PathBuf::from("/x/a"), PathBuf::from("/x/b")]);
+        assert_eq!(ask.commands.len(), 1);
+        assert!(ask.commands[0].0.ends_with(" -u origin HEAD"));
+        app.teach_run();
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 2);
     }
 }

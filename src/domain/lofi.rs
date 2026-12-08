@@ -915,14 +915,34 @@ pub fn add(mix: &mut [f32], at: f32, sound: &[f32], gain: f32) {
 }
 
 /// The lofi finish: the highs taken off, and loud peaks pressed down softly
-/// so nothing leaves -1 to 1.
+/// so nothing leaves -1 to 1; the end fades.
 pub fn finish(mix: &mut [f32]) {
+    press(mix);
+    fade_out(mix, 0.12);
+}
+
+/// The lofi finish of a passage whose beat runs on into the next one or
+/// on from the one before: no fade, only a ramp of a few milliseconds at
+/// either end so the join does not click.
+pub fn finish_joined(mix: &mut [f32]) {
+    press(mix);
+    fade_out(mix, JOIN);
+    let n = samples(JOIN).min(mix.len());
+    for (i, value) in mix.iter_mut().take(n).enumerate() {
+        *value *= i as f32 / n.max(1) as f32;
+    }
+}
+
+/// The ramps at the ends of a passage that runs on, in seconds.
+const JOIN: f32 = 0.005;
+
+/// The highs taken off, and loud peaks pressed down softly.
+fn press(mix: &mut [f32]) {
     let mut low = 0.0_f32;
     for value in mix.iter_mut() {
         low += 0.38 * (*value - low);
         *value = low / (1.0 + low.abs()) * 1.25;
     }
-    fade_out(mix, 0.12);
 }
 
 /// The next of a row of numbers that look random (xorshift); never zero
@@ -1200,6 +1220,18 @@ mod tests {
         add(&mut placed, 1.0, &[1.0, 1.0], 0.5);
         assert_eq!(placed[samples(1.0)], 0.5);
         assert_eq!(placed.iter().filter(|s| **s != 0.0).count(), 2);
+    }
+
+    #[test]
+    fn the_joined_finish_does_not_fade_but_ends_without_a_click() {
+        let mut mix = vec![0.5_f32; 20_000];
+        finish_joined(&mut mix);
+        assert!(mix[0].abs() < 0.01 && mix.last().unwrap().abs() < 0.01);
+        let before_ramp = mix[mix.len() - samples(0.006)];
+        assert!((before_ramp - mix[10_000]).abs() < 1e-4, "{before_ramp}");
+        let mut faded = vec![0.5_f32; 20_000];
+        finish(&mut faded);
+        assert!(faded[faded.len() - samples(0.006)] < 0.1 * before_ramp);
     }
 
     #[test]

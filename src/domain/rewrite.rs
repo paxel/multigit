@@ -111,6 +111,8 @@ pub enum RewriteAct {
     Drop,
     /// Put what is staged into it; its message stays.
     AmendStaged,
+    /// Take files or lines out of it; they stay in the working tree.
+    TakeOut,
 }
 
 impl RewriteAct {
@@ -121,8 +123,143 @@ impl RewriteAct {
             Self::Reword => "rewording",
             Self::Drop => "dropping",
             Self::AmendStaged => "amending",
+            Self::TakeOut => "changing",
         }
     }
+}
+
+/// What is taken out of a commit
+/// ([mgit-1064](https://github.com/paxel/multigit/issues/147)).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TakeOut {
+    /// Whole files, by path.
+    Files(Vec<String>),
+    /// Some lines of the file at `path`, as the [`crate::domain::patch`]
+    /// of them.
+    Lines { path: String, patch: String },
+}
+
+impl TakeOut {
+    /// The files it touches.
+    pub fn paths(&self) -> Vec<&str> {
+        match self {
+            Self::Files(paths) => paths.iter().map(String::as_str).collect(),
+            Self::Lines { path, .. } => vec![path.as_str()],
+        }
+    }
+
+    /// As the question names it.
+    pub fn what(&self) -> String {
+        match self {
+            Self::Files(paths) => match paths.as_slice() {
+                [path] => path.clone(),
+                paths => format!("{} files", paths.len()),
+            },
+            Self::Lines { path, .. } => format!("the picked lines of {path}"),
+        }
+    }
+}
+
+/// What is said when the file `path` that would be taken out of a commit
+/// has uncommitted changes.
+pub fn uncommitted_note(path: &str) -> String {
+    format!("{path} has uncommitted changes; commit or stash them first.")
+}
+
+/// The git command that writes what the commit `hash` changed in the
+/// files at `paths` to the patch `file`, as [`take_out_steps`] applies
+/// it: with fixed file name prefixes, binary files too, and none of the
+/// programs or settings a repository can make a diff use. The first
+/// commit of the repository is diffed against nothing, also where
+/// `log.showRoot` is off.
+pub fn take_out_diff_args(hash: &str, file: &str, paths: &[&str]) -> Vec<String> {
+    let mut args = [
+        "-c",
+        "log.showRoot=true",
+        "--literal-pathspecs",
+        "show",
+        "--no-show-signature",
+        "--format=",
+        "--patch",
+        "--binary",
+        "--no-renames",
+        "--no-relative",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+        "--unified=3",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    args.push(format!("--output={file}"));
+    args.extend([hash.to_owned(), "--".to_owned()]);
+    args.extend(paths.iter().map(|p| (*p).to_owned()));
+    args
+}
+
+/// The git commands that take the patch in `file`, a part of the commit
+/// `hash` that touches the files at `paths`, out of the commit, and leave
+/// it in the working tree as a change that is not committed. The files
+/// have no uncommitted changes, and what is staged in other files does not
+/// go into the commit: the patch is taken back from those files alone, and
+/// only they are committed. The `newest` commit is amended, and the patch
+/// put back in the working tree. For an older one a commit takes the patch
+/// back, the patch is put back in the working tree and staged, and a
+/// rebase that needs no editor folds the commit in (`root`: the first of
+/// the repository). The rebase puts uncommitted changes aside and brings
+/// them back, the patch among them, also when it stops; staged, a file the
+/// commit added is put aside too and does not stand in its way.
+pub fn take_out_steps(
+    hash: &str,
+    file: &str,
+    paths: &[&str],
+    newest: bool,
+    root: bool,
+) -> Vec<Vec<String>> {
+    let apply = |index: bool, reverse: bool| {
+        let mut args = vec!["apply".to_owned(), "--whitespace=nowarn".to_owned()];
+        if index {
+            args.push("--index".to_owned());
+        }
+        if reverse {
+            args.push("-R".to_owned());
+        }
+        args.push(file.to_owned());
+        args
+    };
+    let mut commit = ["--literal-pathspecs", "commit"]
+        .map(str::to_owned)
+        .to_vec();
+    if newest {
+        commit.extend(["--amend".to_owned(), "--no-edit".to_owned()]);
+    } else {
+        commit.extend(["--message".to_owned(), format!("fixup! {hash}")]);
+    }
+    commit.extend(["--only".to_owned(), "--".to_owned()]);
+    commit.extend(paths.iter().map(|p| (*p).to_owned()));
+    if newest {
+        return vec![apply(true, true), commit, apply(false, false)];
+    }
+    vec![
+        apply(true, true),
+        commit,
+        apply(true, false),
+        fold_args(hash, root),
+    ]
+}
+
+/// The heading and the question before `what` is taken out of the commit
+/// `hash` that is on the upstream branch; `warning` says so.
+pub fn take_out_question(hash: &str, what: &str, warning: &str) -> (String, String) {
+    (
+        "Remove from commit".to_owned(),
+        format!(
+            "Remove {what} from {}? It stays in the working tree. {warning}",
+            short(hash)
+        ),
+    )
 }
 
 /// The query that succeeds when the commit `hash` is on the upstream
@@ -569,6 +706,121 @@ mod tests {
             question,
             "Amend abc1234 with what is staged? \
              This commit is already on origin/main; amending it needs a force push."
+        );
+    }
+
+    #[test]
+    fn files_are_taken_out_by_a_patch_taken_back_committed_and_put_back() {
+        assert_eq!(
+            take_out_diff_args("abc1234def", "/tmp/p.patch", &["a.txt", ":odd*"]),
+            [
+                "-c",
+                "log.showRoot=true",
+                "--literal-pathspecs",
+                "show",
+                "--no-show-signature",
+                "--format=",
+                "--patch",
+                "--binary",
+                "--no-renames",
+                "--no-relative",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--unified=3",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                "--output=/tmp/p.patch",
+                "abc1234def",
+                "--",
+                "a.txt",
+                ":odd*"
+            ]
+        );
+        let back = [
+            "apply",
+            "--whitespace=nowarn",
+            "--index",
+            "-R",
+            "/tmp/p.patch",
+        ];
+        let again = ["apply", "--whitespace=nowarn", "/tmp/p.patch"];
+        let staged = ["apply", "--whitespace=nowarn", "--index", "/tmp/p.patch"];
+        // The newest commit is amended with just these files.
+        let steps = take_out_steps("abc1234def", "/tmp/p.patch", &["a.txt"], true, false);
+        assert_eq!(steps.len(), 3);
+        assert_eq!(steps[0], back);
+        assert_eq!(
+            steps[1],
+            [
+                "--literal-pathspecs",
+                "commit",
+                "--amend",
+                "--no-edit",
+                "--only",
+                "--",
+                "a.txt"
+            ]
+        );
+        assert_eq!(steps[2], again);
+        // An older one gets a commit that names it, the patch goes back
+        // staged, and a rebase folds the commit in.
+        let steps = take_out_steps(
+            "abc1234def",
+            "/tmp/p.patch",
+            &["a.txt", "b.txt"],
+            false,
+            false,
+        );
+        assert_eq!(steps.len(), 4);
+        assert_eq!(steps[0], back);
+        assert_eq!(
+            steps[1],
+            [
+                "--literal-pathspecs",
+                "commit",
+                "--message",
+                "fixup! abc1234def",
+                "--only",
+                "--",
+                "a.txt",
+                "b.txt"
+            ]
+        );
+        assert_eq!(steps[2], staged);
+        assert_eq!(steps[3], amend_staged_steps("abc1234def", false, false)[1]);
+        // The first commit of the repository: the rebase starts at the root.
+        let steps = take_out_steps("abc1234def", "/tmp/p.patch", &["a.txt"], false, true);
+        assert_eq!(steps[3].last().map(String::as_str), Some("--root"));
+    }
+
+    #[test]
+    fn taking_out_says_what_and_asks_only_for_a_pushed_commit() {
+        assert_eq!(RewriteAct::TakeOut.doing(), "changing");
+        let one = TakeOut::Files(vec!["src/a.rs".to_owned()]);
+        assert_eq!(one.what(), "src/a.rs");
+        assert_eq!(one.paths(), ["src/a.rs"]);
+        let two = TakeOut::Files(vec!["a".to_owned(), "b".to_owned()]);
+        assert_eq!(two.what(), "2 files");
+        let lines = TakeOut::Lines {
+            path: "b.rs".to_owned(),
+            patch: String::new(),
+        };
+        assert_eq!(lines.what(), "the picked lines of b.rs");
+        assert_eq!(lines.paths(), ["b.rs"]);
+        assert_eq!(
+            uncommitted_note("foo.rs"),
+            "foo.rs has uncommitted changes; commit or stash them first."
+        );
+        let warning = upstream_warning(Some("origin/main"), RewriteAct::TakeOut.doing());
+        assert_eq!(
+            take_out_question("abc1234def5678", &one.what(), &warning),
+            (
+                "Remove from commit".to_owned(),
+                "Remove src/a.rs from abc1234? It stays in the working tree. \
+                 This commit is already on origin/main; changing it needs a force push."
+                    .to_owned()
+            )
         );
     }
 

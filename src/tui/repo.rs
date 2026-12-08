@@ -17,7 +17,7 @@ use crate::domain::status::RepoState;
 use crate::domain::stopped::{Side, StopAct, stop_acts, stopped_text};
 use crate::domain::sync::Push;
 use ratatui::Frame;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, MouseButton};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton};
 use ratatui::layout::{Constraint, Layout};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -690,6 +690,8 @@ fn pane_key(app: &mut App, key: KeyEvent) {
     let rows = pane_rows(&view);
     let last = rows.len().saturating_sub(1);
     let at = app.gui.pane_cursor.min(last);
+    let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+    let take_out = take_out_commit(app);
     match key.code {
         KeyCode::Tab | KeyCode::Esc => app.gui.pane_focus = false,
         KeyCode::Char('e') => {
@@ -697,8 +699,40 @@ fn pane_key(app: &mut App, key: KeyEvent) {
                 app.edit_file(&path);
             }
         }
-        KeyCode::Char('j') | KeyCode::Down => app.gui.pane_cursor = at.saturating_add(1).min(last),
-        KeyCode::Char('k') | KeyCode::Up => app.gui.pane_cursor = at.saturating_sub(1),
+        KeyCode::Char('x') => {
+            if let Some(hash) = &take_out {
+                take_out_row(app, hash, rows.get(at));
+            }
+        }
+        // Shift and an arrow pick the lines the cursor goes over.
+        KeyCode::Down | KeyCode::Up if shift && take_out.is_some() => {
+            let next = if key.code == KeyCode::Down {
+                at.saturating_add(1).min(last)
+            } else {
+                at.saturating_sub(1)
+            };
+            if let Some((path, line)) = rows.get(at).and_then(|row| row.line_at.clone()) {
+                let started = view
+                    .picked_lines
+                    .as_ref()
+                    .is_some_and(|p| p.path == path && p.lines.contains(&line));
+                if !started {
+                    app.pick_line(&path, line, false);
+                }
+            }
+            app.gui.pane_cursor = next;
+            if let Some((path, line)) = rows.get(next).and_then(|row| row.line_at.clone()) {
+                app.pick_line(&path, line, true);
+            }
+        }
+        KeyCode::Char('j') | KeyCode::Down => {
+            app.clear_picked_lines();
+            app.gui.pane_cursor = at.saturating_add(1).min(last);
+        }
+        KeyCode::Char('k') | KeyCode::Up => {
+            app.clear_picked_lines();
+            app.gui.pane_cursor = at.saturating_sub(1);
+        }
         KeyCode::Char('g') | KeyCode::Home => app.gui.pane_cursor = 0,
         KeyCode::Char('G') | KeyCode::End => app.gui.pane_cursor = last,
         KeyCode::Enter | KeyCode::Char(' ') => match rows.get(at) {
@@ -714,8 +748,63 @@ fn pane_key(app: &mut App, key: KeyEvent) {
     }
 }
 
+/// The picked commit, when files and lines can be taken out of it
+/// ([mgit-1064](https://github.com/paxel/multigit/issues/147)).
+fn take_out_commit(app: &App) -> Option<String> {
+    let view = app.repo_view.as_ref()?;
+    let Some(DiffTarget::Commit(hash)) = &view.selected else {
+        return None;
+    };
+    app.can_take_out(hash).then(|| hash.clone())
+}
+
+/// `x` on a row of the commit pane: its file or folder is taken out of
+/// the commit `hash`; on a line the commit changed, the picked lines, or
+/// that line when it is not among them.
+fn take_out_row(app: &mut App, hash: &str, row: Option<&PaneRow>) {
+    let Some(row) = row else {
+        return;
+    };
+    if let Some(path) = row.file.as_ref().or(row.folder.as_ref()) {
+        app.take_out_path(hash, path);
+        return;
+    }
+    let Some((path, line)) = &row.line_at else {
+        return;
+    };
+    let picked = app.repo_view.as_ref().is_some_and(|v| {
+        v.picked_lines
+            .as_ref()
+            .is_some_and(|p| &p.path == path && p.lines.contains(line))
+    });
+    if !picked {
+        app.pick_line(path, *line, false);
+    }
+    app.take_out_lines();
+}
+
 /// A key while the view is open.
 pub fn key(app: &mut App, key: KeyEvent) {
+    // Picking the commit to amend into: Enter picks the row under the
+    // cursor, Esc cancels; the other keys move as always.
+    if app.amend_picking() {
+        match key.code {
+            KeyCode::Esc => {
+                app.cancel_amend_pick();
+                return;
+            }
+            KeyCode::Enter => {
+                app.gui.pane_focus = false;
+                let all = rows(app);
+                let at = cursor(app, all.len());
+                if let Some(hash) = all.get(at).and_then(|row| listed_commit(app, row)) {
+                    app.pick_amend_into(&hash);
+                }
+                return;
+            }
+            _ => {}
+        }
+    }
     if app.gui.pane_focus {
         pane_key(app, key);
     } else {
@@ -762,6 +851,10 @@ fn list_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('c') if files_tab(app) => {
             app.gui.commit_cursor = usize::MAX;
             app.start_commit();
+        }
+        KeyCode::Char('a') if files_tab(app) => {
+            app.gui.pane_focus = false;
+            app.start_amend_into();
         }
         KeyCode::Char('c') => {
             if let Some(commit) = super::commits::picked(app) {
@@ -915,6 +1008,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     // Under a menu or a box the view takes no click.
     let live = app.gui.mode == Mode::Board
         && app.confirm.is_none()
+        && app.teach.is_none()
         && app.meld.is_none()
         && app.run_ask.is_none()
         && app.commit_dialog.is_none()
@@ -971,11 +1065,33 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if view.tab == RepoTab::Files {
         hints.push(("c commit", KeyCode::Char('c')));
     }
+    let esc = if view.amend_picking {
+        "Esc cancel"
+    } else if focused {
+        "Esc list"
+    } else {
+        "Esc close"
+    };
     hints.extend([
-        (if focused { "Esc list" } else { "Esc close" }, KeyCode::Esc),
+        (esc, KeyCode::Esc),
         (if focused { "Tab list" } else { "Tab pane" }, KeyCode::Tab),
         ("y copy", KeyCode::Char('y')),
     ]);
+    // The rewrites, while the branch can be rewritten, as in the window; last,
+    // so a narrow line cuts them before the keys that leave the view.
+    if view.tab == RepoTab::Files {
+        hints.push(("a amend into", KeyCode::Char('a')));
+    }
+    if view.tab == RepoTab::Commits && app.can_reset() {
+        hints.extend([
+            ("W reword", KeyCode::Char('W')),
+            ("D drop", KeyCode::Char('D')),
+            ("F fixup", KeyCode::Char('F')),
+        ]);
+    }
+    if focused && take_out_commit(app).is_some() {
+        hints.push(("x remove from commit", KeyCode::Char('x')));
+    }
     // The keys come before the path: it is left out when both do not fit.
     let keys: usize = hints.iter().map(|(label, _)| cols(label) + 2).sum();
     if width_of(&head_spans) + path.width() + keys <= usize::from(head.width) {
@@ -1057,6 +1173,12 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             if picked(row) {
                 line = line.style(Style::new().add_modifier(Modifier::BOLD));
             }
+            // A merge cannot be picked to amend into.
+            if view.amend_picking
+                && listed_commit(app, row).is_some_and(|hash| !app.can_pick_amend_into(&hash))
+            {
+                line = line.patch_style(dim());
+            }
             if i == at {
                 line = line.patch_style(Style::new().add_modifier(Modifier::REVERSED));
             }
@@ -1065,12 +1187,20 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         .collect();
     let heading = match (view.tab, &view.details) {
         (RepoTab::Files, Some(Ok(details))) => format!(" Changed files ({}) ", details.files.len()),
+        (RepoTab::Commits, _) if view.amend_picking => {
+            " Pick the commit to amend into: Enter picks, Esc cancels ".to_owned()
+        }
         (tab, _) => format!(" {} ", tab.label()),
+    };
+    let heading_style = if view.amend_picking {
+        Style::new().fg(Color::Yellow)
+    } else {
+        Style::new()
     };
     let block = Block::new()
         .borders(Borders::TOP | Borders::RIGHT)
         .border_style(dim())
-        .title(heading);
+        .title(Line::styled(heading, heading_style));
     let inner = block.inner(list_area);
     frame.render_widget(Paragraph::new(lines).block(block), list_area);
     app.gui.list_area = inner;
@@ -1160,6 +1290,16 @@ pub fn mouse(app: &mut App, column: u16, row: u16, kind: MouseAt) {
     let last = all.len().saturating_sub(1);
     let index = app.gui.list_top + usize::from(row.saturating_sub(area.y));
     match kind {
+        // Picking the commit to amend into: a click on a commit picks it.
+        MouseAt::Click | MouseAt::RightClick if in_list && app.amend_picking() => {
+            if kind == MouseAt::Click
+                && let Some(hash) = all.get(index).and_then(|entry| listed_commit(app, entry))
+            {
+                app.gui.pane_focus = false;
+                set_cursor(app, index);
+                app.pick_amend_into(&hash);
+            }
+        }
         MouseAt::Click if in_list => {
             if let Some(entry) = all.get(index) {
                 app.gui.pane_focus = false;

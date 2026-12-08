@@ -24,10 +24,17 @@ pub enum Row {
     Heading(String),
     Note(String),
     FetchInterval,
+    Autofetch,
+    FetchCap,
+    FetchPause,
     Concurrency,
     ScanDepth,
     Theme,
     SingleMatch,
+    /// Teach mode on or off.
+    Teach,
+    /// "Show all again": every teach box comes once more.
+    TeachAgain,
     Editor,
     ChipsInterval,
     ChipsGitHub,
@@ -59,10 +66,15 @@ pub fn rows(app: &App) -> Vec<Row> {
         SettingsPage::Settings => {
             let mut rows = vec![
                 Row::FetchInterval,
+                Row::Autofetch,
+                Row::FetchCap,
+                Row::FetchPause,
                 Row::Concurrency,
                 Row::ScanDepth,
                 Row::Theme,
                 Row::SingleMatch,
+                Row::Teach,
+                Row::TeachAgain,
                 Row::Editor,
                 Row::ChipsInterval,
                 Row::ChipsGitHub,
@@ -138,6 +150,18 @@ pub fn line(app: &App, row: &Row) -> Line<'static> {
             "Background fetch every",
             format!("{} s", config.fetch_interval_secs),
         ),
+        Row::Autofetch => {
+            let mark = if config.autofetch { "[x]" } else { "[ ]" };
+            Line::raw(format!("{mark} Autofetch"))
+        }
+        Row::FetchCap => value(
+            "Max fetches per hour",
+            config.fetch_cap_per_hour.to_string(),
+        ),
+        Row::FetchPause => value(
+            "Pause when reached",
+            format!("{} min", config.fetch_pause_mins),
+        ),
         Row::Concurrency => value("Parallel git processes", config.concurrency.to_string()),
         Row::ChipsInterval => value(
             "PR and CI chips every",
@@ -161,6 +185,16 @@ pub fn line(app: &App, row: &Row) -> Line<'static> {
             };
             Line::raw(format!("{mark} Tab inserts a single completion directly"))
         }
+        Row::Teach => {
+            let mark = if config.teach { "[x]" } else { "[ ]" };
+            Line::raw(format!(
+                "{mark} Teach mode: show the git commands of an action once"
+            ))
+        }
+        Row::TeachAgain => match config.taught.len() {
+            0 => Line::styled("  Show all again", dim()),
+            seen => Line::raw(format!("  Show all again ({seen} seen)")),
+        },
         Row::Editor => Line::from(vec![
             Span::raw(format!("{:<NAME_WIDTH$}", "Editor command")),
             Span::styled(
@@ -203,6 +237,8 @@ fn offers(app: &App, row: &Row) -> Vec<(usize, usize, KeyCode)> {
         Row::Heading(_) | Row::Note(_) | Row::Button(_) | Row::License(_) => Vec::new(),
         // The arrows around the value, each with the blank beside it.
         Row::FetchInterval
+        | Row::FetchCap
+        | Row::FetchPause
         | Row::Concurrency
         | Row::ScanDepth
         | Row::Theme
@@ -295,6 +331,23 @@ fn step(app: &mut App, row: &Row, up: bool) {
                 value.saturating_sub(10).max(10)
             };
         }
+        Row::Autofetch => config.autofetch = !config.autofetch,
+        Row::FetchCap => {
+            let value = config.fetch_cap_per_hour;
+            config.fetch_cap_per_hour = if up {
+                value.saturating_add(10).min(10_000)
+            } else {
+                value.saturating_sub(10).max(10)
+            };
+        }
+        Row::FetchPause => {
+            let value = config.fetch_pause_mins;
+            config.fetch_pause_mins = if up {
+                value.saturating_add(1).min(1440)
+            } else {
+                value.saturating_sub(1).max(1)
+            };
+        }
         Row::Concurrency => config.concurrency = by(config.concurrency, 1, 32),
         Row::ChipsInterval => {
             let value = config.chips_interval_secs;
@@ -319,6 +372,7 @@ fn step(app: &mut App, row: &Row, up: bool) {
         Row::SingleMatch => {
             config.auto_insert_single_match = !config.auto_insert_single_match;
         }
+        Row::Teach => config.teach = !config.teach,
         Row::Button(i) => {
             // \u{2190} moves the button up the list, \u{2192} down.
             let earlier = !up;
@@ -344,7 +398,13 @@ fn step(app: &mut App, row: &Row, up: bool) {
 /// Enter on a row.
 fn enter(app: &mut App, row: &Row) {
     match row {
-        Row::SingleMatch | Row::Theme | Row::ChipsGitHub | Row::ChipsGitLab => step(app, row, true),
+        Row::SingleMatch
+        | Row::Teach
+        | Row::Theme
+        | Row::ChipsGitHub
+        | Row::ChipsGitLab
+        | Row::Autofetch => step(app, row, true),
+        Row::TeachAgain => app.teach_again(),
         Row::Editor => {
             app.gui.mode = Mode::Prompt(Prompt {
                 title: "editor command ({file} stands for the file; empty: $EDITOR)".to_owned(),

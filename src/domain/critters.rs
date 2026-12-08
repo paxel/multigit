@@ -387,9 +387,9 @@ pub struct Spot {
 }
 
 /// Where critters `width` wide may stand in a compact row of these `lines`
-/// (two when the row is wrapped), the best first: in the room a column
-/// leaves after its value, and only when there is none on the value of a
-/// [`Ground::Cover`] column. A critter is taller than a line and covers the
+/// (three: the free first line and the two in columns), the best first: in
+/// the room a column leaves after its value, and only when there is none on
+/// the value of a [`Ground::Cover`] column. A critter is taller than a line and covers the
 /// line above too, so no spot is over the value of a [`Ground::Kept`]
 /// column there; `above` is the last line of the row above.
 pub fn spots(lines: &[&[Cell]], above: &[Cell], width: f32) -> Vec<Spot> {

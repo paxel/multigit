@@ -26,6 +26,28 @@ pub enum Job {
     BackToMain(BackToMain),
 }
 
+/// The git subcommands that talk to a remote.
+const REMOTE_COMMANDS: [&str; 5] = ["fetch", "pull", "push", "ls-remote", "clone"];
+
+impl Job {
+    /// How many times the job talks to a remote: one for each git command
+    /// in it whose subcommand is a fetch, pull, push, `ls-remote` or
+    /// clone, and one for going back to main, which pulls. A shell line
+    /// is not looked into.
+    pub fn remote_calls(&self) -> usize {
+        let remote = |args: &[String]| {
+            args.first()
+                .is_some_and(|a| REMOTE_COMMANDS.contains(&a.as_str()))
+        };
+        match self {
+            Self::Git(args) => usize::from(remote(args)),
+            Self::Steps(steps) => steps.iter().filter(|s| remote(s)).count(),
+            Self::BackToMain(_) => 1,
+            Self::Shell(_) | Self::Apply { .. } | Self::Meld { .. } => 0,
+        }
+    }
+}
+
 /// The text after a leading `!`, trimmed; `None` for a git line.
 pub fn shell_line(line: &str) -> Option<&str> {
     line.trim_start().strip_prefix('!').map(str::trim)
@@ -185,6 +207,26 @@ pub fn editor_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_calls_count_the_commands_that_talk_to_a_remote() {
+        let git = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        for line in [
+            "fetch --all --prune",
+            "pull --ff-only",
+            "push",
+            "ls-remote",
+            "clone x",
+        ] {
+            assert_eq!(Job::Git(git(line)).remote_calls(), 1, "{line}");
+        }
+        for line in ["status", "log -5", "commit -m fetch"] {
+            assert_eq!(Job::Git(git(line)).remote_calls(), 0, "{line}");
+        }
+        let steps = Job::Steps(vec![git("fetch"), git("rebase"), git("push")]);
+        assert_eq!(steps.remote_calls(), 2);
+        assert_eq!(Job::Shell("git fetch".to_owned()).remote_calls(), 0);
+    }
 
     #[test]
     fn the_editor_command_takes_the_file_where_it_says_or_at_its_end() {

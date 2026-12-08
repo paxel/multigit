@@ -2905,6 +2905,32 @@ fn revert_in_the_menu_of_a_commit_runs_at_once_and_a_merge_does_not_offer_it() {
 }
 
 #[test]
+fn the_hover_of_a_commit_row_names_its_menu() {
+    use crate::domain::details::{Details, RepoTab, parse_log};
+    let backend = Arc::new(FakeBackend::default());
+    *backend.details.lock().unwrap() = Some(Details {
+        commits: parse_log(
+            "aaaabbbb\taaaabbb\tAda Lovelace\t1700000000\t2023-11-14 22:13\t\tFix the thing\n",
+        ),
+        ..Details::default()
+    });
+    let mut h = harness(marked_app(backend, &[]));
+    h.run();
+    view_open(&mut h);
+    h.state_mut().switch_repo_tab(RepoTab::Commits);
+    h.run();
+    h.get_by_label("AL aaaabbb Fix the thing").hover();
+    // Tooltips come up after the pointer has rested.
+    for _ in 0..8 {
+        h.step();
+    }
+    h.get_by_label(
+        "Ada Lovelace, 2023-11-14 22:13\nFix the thing\n\
+         Right-click: reword, drop, amend, meld, reset, revert",
+    );
+}
+
+#[test]
 fn reword_and_drop_in_the_menu_of_a_commit_open_the_box_and_ask_first() {
     use crate::domain::details::{Details, RepoTab, parse_log};
     let backend = Arc::new(FakeBackend::default());
@@ -2994,6 +3020,84 @@ fn reword_and_drop_in_the_menu_of_a_commit_open_the_box_and_ask_first() {
     h.get_by_label("Reset to here");
     assert!(h.query_by_label("Reword\u{2026}").is_none());
     assert!(h.query_by_label("Drop\u{2026}").is_none());
+}
+
+#[test]
+fn picked_lines_and_files_are_removed_from_a_commit_by_their_buttons() {
+    use crate::domain::details::{Details, DiffTarget, RepoTab, parse_log};
+    let backend = Arc::new(FakeBackend::default());
+    *backend.details.lock().unwrap() = Some(Details {
+        commits: parse_log(
+            "aaaabbbb\taaaabbb\tAda Lovelace\t1700000000\t2023-11-14 22:13\t\tFix the thing\tccccdddd\n\
+             ccccdddd\tccccddd\tAda Lovelace\t1600000000\t2020-09-13 12:26\t\tFirst\t\n",
+        ),
+        ..Details::default()
+    });
+    let mut h = harness(marked_app(backend.clone(), &[]));
+    h.run();
+    view_open(&mut h);
+    let clicked = || -> Vec<String> {
+        let runs = backend.runs.lock().unwrap();
+        runs.iter()
+            .map(|run| run.1.join(" "))
+            .filter(|line| !line.starts_with("fetch"))
+            .collect()
+    };
+    let pick = |h: &mut Harness<'static, App>| {
+        h.state_mut()
+            .select_in_repo_view(DiffTarget::Commit("aaaabbbb".into()));
+        settle(h, |a| a.repo_view.as_ref().unwrap().diff.is_some());
+        h.run();
+    };
+    // In the Commits tab each file and folder of the commit has its
+    // button.
+    h.state_mut().switch_repo_tab(RepoTab::Commits);
+    pick(&mut h);
+    let removes = |h: &Harness<'static, App>| {
+        h.get_all_by_role_and_label(egui::accesskit::Role::Button, "remove")
+            .count()
+    };
+    assert_eq!(removes(&h), 4);
+    h.get_by_label("M main.rs").click();
+    h.run();
+    settle(&mut h, |a| {
+        let view = a.repo_view.as_ref().unwrap();
+        matches!(view.unfolded.get("src/main.rs"), Some(Some(_)))
+    });
+    h.run();
+    // A click picks a line; then the file can lose it.
+    assert!(h.query_by_label("Remove from commit").is_none());
+    h.get_by_label("+after in src/main.rs").click();
+    h.run();
+    let picked = h.state().repo_view.as_ref().unwrap().picked_lines.clone();
+    assert_eq!(picked.map(|p| p.lines.len()), Some(1));
+    button(&h, "Remove from commit").click();
+    h.run();
+    settle(&mut h, |_| clicked().len() == 3);
+    let ran = clicked();
+    assert!(
+        ran[0].starts_with("apply --whitespace=nowarn --index -R "),
+        "{ran:?}"
+    );
+    assert!(
+        ran[1].starts_with("--literal-pathspecs commit --amend --no-edit --only -- src/main.rs"),
+        "{ran:?}"
+    );
+
+    // The button of a folder takes its files out, whole.
+    pick(&mut h);
+    h.get_all_by_role_and_label(egui::accesskit::Role::Button, "remove")
+        .next()
+        .unwrap()
+        .click();
+    h.run();
+    settle(&mut h, |_| clicked().len() == 7);
+    let ran = clicked();
+    assert!(
+        ran[3].starts_with("-c log.showRoot=true --literal-pathspecs show "),
+        "{ran:?}"
+    );
+    assert!(ran[3].ends_with(" aaaabbbb -- docs/new.md"), "{ran:?}");
 }
 
 #[test]
@@ -3096,6 +3200,78 @@ fn amend_with_staged_in_the_menu_of_a_commit_runs_and_asks_for_a_pushed_one() {
     h.run();
     h.get_by_label("Reword\u{2026}");
     assert!(h.query_by_label("Amend with staged").is_none());
+}
+
+#[test]
+fn amend_into_picks_the_commit_in_the_commits_tab_and_esc_cancels() {
+    use crate::domain::details::{Details, RepoTab, parse_log};
+    use crate::domain::staging::FileState;
+    let backend = Arc::new(FakeBackend::default());
+    let staged = FileState {
+        index: 'M',
+        worktree: '.',
+    };
+    *backend.details.lock().unwrap() = Some(Details {
+        commits: parse_log(
+            "aaaabbbb\taaaabbb\tAda Lovelace\t1700000000\t2023-11-14 22:13\t\tFix the thing\tccccdddd\n\
+             ccccdddd\tccccddd\tAda Lovelace\t1600000000\t2020-09-13 12:26\t\tMerge side\teeee0000 ffff1111\n\
+             eeee0000\teeee000\tAda Lovelace\t1500000000\t2017-07-14 02:40\t\tOlder one\t99990000\n\
+             99990000\t9999000\tAda Lovelace\t1400000000\t2014-05-13 16:53\t\tFirst\t\n",
+        ),
+        states: [("src/a.rs".to_owned(), staged)].into(),
+        ..Details::default()
+    });
+    let mut h = harness(marked_app(backend.clone(), &[]));
+    h.run();
+    view_open(&mut h);
+    h.state_mut().switch_repo_tab(RepoTab::Files);
+    h.run();
+    // The window fetches in the background too: that is not what was
+    // clicked.
+    let clicked = || -> Vec<String> {
+        let runs = backend.runs.lock().unwrap();
+        runs.iter()
+            .map(|run| run.1.join(" "))
+            .filter(|line| !line.starts_with("fetch"))
+            .collect()
+    };
+    let banner = "Pick the commit to amend into \u{2014} Esc cancels";
+
+    // The button next to Commit switches to the Commits tab, which waits.
+    button(&h, "Amend into\u{2026}").click();
+    h.run();
+    assert!(h.state().amend_picking());
+    assert_eq!(h.state().repo_view.as_ref().unwrap().tab, RepoTab::Commits);
+    h.get_by_label(banner);
+
+    // A merge cannot be picked.
+    h.get_by_label("AL ccccddd Merge side").click();
+    h.run();
+    assert!(h.state().amend_picking());
+
+    // Esc cancels, and leaves the view open.
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(!h.state().amend_picking());
+    assert!(h.state().repo_view.is_some());
+    assert!(h.query_by_label(banner).is_none());
+
+    // A click on the first commit of the repository amends it.
+    h.state_mut().switch_repo_tab(RepoTab::Files);
+    h.run();
+    button(&h, "Amend into\u{2026}").click();
+    h.run();
+    h.get_by_label("AL 9999000 First").click();
+    h.run();
+    assert!(!h.state().amend_picking());
+    settle(&mut h, |_| clicked().len() >= 2);
+    h.run();
+    let ran = clicked();
+    assert_eq!(ran[0], "commit --message fixup! 99990000");
+    assert_eq!(
+        ran[1],
+        "-c sequence.editor=true rebase -i --autosquash --autostash --rebase-merges --root"
+    );
 }
 
 #[test]
@@ -3228,6 +3404,18 @@ fn rows_harness(paths: &[&str], change: impl Fn(&mut App)) -> Harness<'static, A
 }
 
 #[test]
+fn the_autofetch_button_switches_the_automatic_fetch_off_and_on() {
+    let mut h = rows_harness(&["/r/alpha"], |app| app.config.compact = false);
+    h.get_by_label("Autofetch: on").click();
+    h.run();
+    assert!(!h.state().config.autofetch, "the choice is a setting");
+    h.get_by_label("Autofetch: off").click();
+    h.run();
+    assert!(h.state().config.autofetch);
+    h.get_by_label("Autofetch: on");
+}
+
+#[test]
 fn the_rows_button_switches_the_board_to_compact_rows_and_back() {
     let mut h = rows_harness(&["/r/alpha", "/r/beta-with-a-long-name"], |app| {
         app.config.compact = false;
@@ -3259,23 +3447,19 @@ fn the_rows_button_switches_the_board_to_compact_rows_and_back() {
     assert!(place(&h, "alpha").right() < place(&h, "beta-with-a-long-name").left());
 }
 
+/// The cells of each of the three lines of a compact row.
+fn row_lines(row: &crate::ui::app::RowPlace) -> [&[egui::Rect]; 3] {
+    [&row.cells[0..1], &row.cells[1..6], &row.cells[6..11]]
+}
+
 #[test]
 fn the_columns_of_compact_rows_line_up_and_a_row_is_as_wide_as_the_page() {
     let h = rows_harness(&["/r/alpha", "/r/beta-with-a-long-name"], |_| {});
-    // The branch of the short name starts where the one of the long name does.
-    let branches: Vec<egui::Rect> = h.get_all_by_label("main").map(|n| n.rect()).collect();
-    assert_eq!(branches.len(), 2);
-    assert!(
-        (branches[0].left() - branches[1].left()).abs() < 1.0,
-        "{branches:?}"
-    );
-    assert!(branches[0].bottom() <= branches[1].top(), "{branches:?}");
-    assert!(h.get_by_label("beta-with-a-long-name").rect().right() < branches[0].left());
-
     let rows = &h.state().gui.rows;
     assert_eq!(rows[0].path, PathBuf::from("/r/alpha"));
     assert_eq!(rows[1].path, PathBuf::from("/r/beta-with-a-long-name"));
-    assert_eq!(rows[0].cells.len(), 12);
+    // The first line, then two lines of five columns.
+    assert_eq!(rows[0].cells.len(), 11);
     for (upper, lower) in rows[0].cells.iter().zip(&rows[1].cells) {
         assert!(
             (upper.left() - lower.left()).abs() < 1.0,
@@ -3286,33 +3470,147 @@ fn the_columns_of_compact_rows_line_up_and_a_row_is_as_wide_as_the_page() {
             "{upper:?} {lower:?}"
         );
     }
-    // Nothing wrapped: every column is right of the one before it.
-    for pair in rows[0].cells.windows(2) {
-        assert!(pair[0].right() <= pair[1].left() + 1.0, "{pair:?}");
-        assert!(
-            (pair[0].center().y - pair[1].center().y).abs() < 2.0,
-            "{pair:?}"
-        );
-    }
     for row in rows {
+        let [first, second, third] = row_lines(row);
+        // The first line is free text across the whole row.
+        assert!((first[0].left() - row.rect.left()).abs() < 10.0);
+        assert!((first[0].right() - row.rect.right()).abs() < 10.0);
+        // Three lines under each other, each column right of the one
+        // before it; the second and third line share their columns.
+        assert!(first[0].bottom() <= second[0].top());
+        assert!(second[0].bottom() <= third[0].top());
+        for line in [second, third] {
+            for pair in line.windows(2) {
+                assert!(pair[0].right() <= pair[1].left() + 1.0, "{pair:?}");
+                assert!((pair[0].top() - pair[1].top()).abs() < 0.5, "{pair:?}");
+            }
+        }
+        for (upper, lower) in second.iter().zip(third) {
+            assert!((upper.left() - lower.left()).abs() < 0.5);
+        }
         assert!(row.rect.width() > 1100.0, "{:?}", row.rect);
         assert!(row.rect.right() <= 1200.0, "{:?}", row.rect);
     }
     // Rows sit closer together than cards do.
     assert!(rows[1].rect.top() - rows[0].rect.bottom() < 10.0);
     assert!(rows[0].rect.bottom() <= rows[1].rect.top());
+    // The name, path and branch are on the first line.
+    let line = row_lines(&rows[0])[0][0];
+    for label in ["alpha", "main"] {
+        let text = h.get_all_by_label(label).next().unwrap().rect();
+        assert!(line.contains_rect(text), "{label}: {text:?} in {line:?}");
+    }
 }
 
 #[test]
-fn a_row_too_wide_for_the_page_goes_on_under_its_branch() {
+fn a_compact_row_splits_its_buttons_over_two_lines_and_its_favorites_over_two_rows() {
+    use crate::domain::config::ButtonDef;
+    use crate::domain::favorites::Favorite;
+    let backend = Arc::new(FakeBackend::default());
+    *backend.snapshot.lock().unwrap() =
+        Some(snapshot(Counts::default(), Upstream::None, &["main"]));
+    let mut app = app_with(backend.clone(), None);
+    app.cards = vec![card("/r/alpha"), card("/r/beta")];
+    app.config.compact = true;
+    app.config.buttons = ["one", "two", "three"]
+        .map(|name| ButtonDef::new(name, name))
+        .to_vec();
+    // Five favorites of alpha, none of beta.
+    app.config.favorites = (1..=5)
+        .map(|n| Favorite {
+            name: format!("fav{n}"),
+            color: "pink".into(),
+            emoji: None,
+            repos: vec![PathBuf::from("/r/alpha")],
+        })
+        .collect();
+    let mut h = harness(app);
+    h.run();
+    settle(&mut h, |a| a.cards.iter().all(|c| c.snapshot().is_some()));
+    h.run();
+
+    // A button of the third line runs its own command; the toolbar has
+    // one of that name too. (Before the Kawaii theme: a critter may stand
+    // on it.)
+    let alpha = h.state().gui.rows[0].rect;
+    let three = h
+        .get_all_by_role_and_label(egui::accesskit::Role::Button, "three")
+        .map(|node| node.rect())
+        .find(|rect| alpha.contains_rect(*rect))
+        .unwrap();
+    click_at(&mut h, three.center());
+    h.run();
+    let ran = |command: &str| {
+        let runs = backend.runs.lock().unwrap();
+        runs.contains(&(PathBuf::from("/r/alpha"), vec![command.to_owned()]))
+    };
+    settle(&mut h, |_| ran("three"));
+    assert!(!ran("one") && !ran("two"));
+    // A Kawaii button under the pointer grows.
+    h.event(egui::Event::PointerGone);
+    h.run();
+
+    for kawaii in [false, true] {
+        if kawaii {
+            h.state_mut().config.theme = crate::domain::config::Theme::Kawaii;
+            for _ in 0..4 {
+                h.step();
+            }
+        }
+        let rows = h.state().gui.rows.clone();
+        let [_, second, third] = row_lines(&rows[0]);
+        let inside = |cell: &egui::Rect, label: &str| {
+            let found = h
+                .get_all_by_role_and_label(egui::accesskit::Role::Button, label)
+                .map(|node| node.rect())
+                .find(|rect| rect.intersects(rows[0].rect))
+                .unwrap_or_else(|| panic!("no {label} in the row"));
+            assert!(
+                cell.expand(0.5).contains_rect(found),
+                "{label}: {found:?} in {cell:?}"
+            );
+            found
+        };
+        // Two buttons (half of three, rounded up) on the second line, the
+        // third and the terminal button on the third.
+        let one = inside(&second[0], "one");
+        let two = inside(&second[0], "two");
+        let three = inside(&third[0], "three");
+        let terminal = inside(&third[0], ">_");
+        assert!(one.right() < two.left() && three.right() < terminal.left());
+        // Three favorites on top, two under them, all in the second line.
+        let chips: Vec<egui::Rect> = (1..=5)
+            .map(|n| inside(&second[1], &format!("fav{n}")))
+            .collect();
+        for top in &chips[..3] {
+            for bottom in &chips[3..] {
+                assert!(top.bottom() <= bottom.top(), "{top:?} {bottom:?}");
+            }
+        }
+        assert!((chips[0].left() - chips[3].left()).abs() < 0.5);
+        // The chips take no more height than the buttons: every line of
+        // every row is as high as the others.
+        assert!(
+            (second[0].height() - third[0].height()).abs() < 0.5,
+            "kawaii {kawaii}: {second:?} {third:?}"
+        );
+        assert!((rows[0].rect.height() - rows[1].rect.height()).abs() < 0.5);
+    }
+}
+
+#[test]
+fn long_texts_of_a_compact_row_are_cut_and_the_row_stays_inside_the_window() {
+    use crate::domain::status::Head;
     let commit = crate::domain::repo::Commit {
         hash: "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d".into(),
         short: "1a2b3c4".into(),
         subject: "A subject that goes on and on ".repeat(6),
     };
+    let branch = "feature/a-branch-name-that-goes-on-".repeat(6);
     let backend = Arc::new(FakeBackend::default());
     let mut snap = snapshot(Counts::default(), Upstream::None, &["main"]);
     snap.commit = Some(commit);
+    snap.status.head = Head::Branch(branch.clone());
     *backend.snapshot.lock().unwrap() = Some(snap.clone());
     let mut app = app_with(backend, None);
     app.cards = vec![card("/r/alpha"), card("/r/beta")];
@@ -3320,35 +3618,42 @@ fn a_row_too_wide_for_the_page_goes_on_under_its_branch() {
         card.probe = Some(Ok(snap.clone()));
     }
     app.config.compact = true;
+    app.config.buttons = vec![crate::domain::config::ButtonDef::new("push", "push")];
     let mut h = harness(app);
     h.run();
     settle(&mut h, |a| a.cards.iter().all(|c| c.snapshot().is_some()));
     h.run();
 
-    let rows = &h.state().gui.rows;
-    for row in rows {
-        let (branch, sync, commit) = (row.cells[2], row.cells[5], row.cells[6]);
-        assert!(
-            (branch.center().y - sync.center().y).abs() < 2.0,
-            "{branch:?} {sync:?}"
-        );
-        assert!(
-            commit.center().y > branch.center().y + 10.0,
-            "{branch:?} {commit:?}"
-        );
-        assert!(
-            (commit.left() - branch.left()).abs() < 1.0,
-            "{branch:?} {commit:?}"
-        );
-        // The whole second line is inside the row.
-        assert!(
-            commit.bottom() <= row.rect.bottom(),
-            "{commit:?} {:?}",
-            row.rect
-        );
+    let rows = h.state().gui.rows.clone();
+    for row in &rows {
+        assert!(row.rect.right() <= 1200.0, "{:?}", row.rect);
+        // Still three lines, the buttons where they are on any row.
+        let [first, second, third] = row_lines(row);
+        assert!(first[0].bottom() <= second[0].top());
+        assert!(second[0].bottom() <= third[0].top());
+        assert!(third[0].bottom() <= row.rect.bottom());
     }
-    assert!(rows[0].rect.bottom() <= rows[1].rect.top());
-    // The commit is all there and still copies its hash.
+    for button in h.get_all_by_role_and_label(egui::accesskit::Role::Button, "push") {
+        let rect = button.rect();
+        assert!(rect.right() < 600.0, "{rect:?}");
+    }
+    // The long texts end at the row's edge.
+    for node in h.get_all_by_label_contains("1a2b3c4 A subject") {
+        let rect = node.rect();
+        assert!(rect.right() <= rows[0].rect.right(), "{rect:?}");
+    }
+    for node in h.get_all_by_label_contains("feature/a-branch") {
+        let rect = node.rect();
+        assert!(rect.right() <= rows[0].rect.right(), "{rect:?}");
+    }
+    // A click still copies the whole value.
+    h.get_all_by_label_contains("feature/a-branch")
+        .next()
+        .unwrap()
+        .click();
+    h.step();
+    assert_eq!(copied(&h), vec![branch]);
+    h.run();
     h.get_all_by_label_contains("1a2b3c4 A subject")
         .next()
         .unwrap()
@@ -3969,4 +4274,131 @@ fn the_toolbar_marks_filters_publishes_and_goes_back_for_new_and_gone_branches()
             (repo, "back origin topic Skip".to_owned()),
         ]
     );
+}
+
+#[test]
+fn the_teach_box_shows_what_runs_and_settings_switch_it_on_and_show_all_again() {
+    let backend = Arc::new(FakeBackend::default());
+    let mut h = harness(marked_app(backend.clone(), &[]));
+    h.run();
+
+    // Settings switch teach mode on; nothing is seen yet.
+    h.state_mut().settings_open = true;
+    h.run();
+    h.get_by_label("Teach mode").click_accesskit();
+    h.run();
+    assert!(h.state().config.teach);
+    h.state_mut().settings_open = false;
+    h.run();
+
+    // The teach box of a switch; Cancel runs nothing.
+    h.state_mut()
+        .run_entry("switch feature-a", PathBuf::from("/repo"));
+    h.run();
+    h.get_by_label("Switch to a branch");
+    h.get_by_label("git switch feature-a");
+    h.get_by_label("Switches to the branch and updates the working tree to it.");
+    h.get_by_label("Cancel").click();
+    h.run();
+    assert!(h.state().teach.is_none());
+    assert!(backend.runs.lock().unwrap().is_empty());
+
+    // Run runs it, and the action is seen.
+    h.state_mut()
+        .run_entry("switch feature-a", PathBuf::from("/repo"));
+    h.run();
+    h.get_by_label("Run").click();
+    h.run();
+    assert!(h.state().teach.is_none());
+    settle(&mut h, |_| !backend.runs.lock().unwrap().is_empty());
+    assert!(h.state().config.taught.contains("switch"));
+
+    // Show all again in Settings.
+    h.state_mut().settings_open = true;
+    h.run();
+    h.get_by_label("Show all again").click_accesskit();
+    h.run();
+    assert!(h.state().config.taught.is_empty());
+}
+
+#[test]
+fn the_teach_box_over_the_commit_dialog_has_the_keys() {
+    use crate::domain::details::{ChangeKind, Details, FileChange};
+    use crate::domain::staging::FileState;
+    let backend = Arc::new(FakeBackend::default());
+    *backend.details.lock().unwrap() = Some(Details {
+        files: vec![FileChange {
+            path: "a.rs".into(),
+            kind: ChangeKind::Modified,
+        }],
+        states: [(
+            "a.rs".to_string(),
+            FileState {
+                index: 'M',
+                worktree: '.',
+            },
+        )]
+        .into_iter()
+        .collect(),
+        ..Details::default()
+    });
+    let mut app = marked_app(backend.clone(), &[]);
+    app.config.teach = true;
+    let mut h = harness(app);
+    h.run();
+    h.state_mut().open_repo_view(std::path::Path::new("/repo"));
+    settle(&mut h, |a| {
+        a.repo_view.as_ref().is_some_and(|v| v.details.is_some())
+    });
+    h.state_mut().start_commit();
+    h.run();
+    h.state_mut().commit_dialog.as_mut().unwrap().text = "Fix it".into();
+    h.state_mut().send_commit();
+    h.run();
+    assert!(h.state().teach.is_some());
+
+    // Typing and Esc go to the teach box, not to the message.
+    type_text(&mut h, "x");
+    key(&mut h, Key::Escape);
+    assert!(h.state().teach.is_none());
+    let dialog = h.state().commit_dialog.clone().expect("the dialog stays");
+    assert_eq!((dialog.text.as_str(), dialog.running), ("Fix it", None));
+    assert!(backend.runs.lock().unwrap().is_empty());
+
+    // Enter runs the commit.
+    h.state_mut().send_commit();
+    h.run();
+    key(&mut h, Key::Enter);
+    assert!(h.state().teach.is_none());
+    settle(&mut h, |a| a.commit_dialog.is_none());
+    assert_eq!(backend.runs.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn one_enter_answers_the_question_and_the_teach_box_waits_for_its_own() {
+    let backend = Arc::new(FakeBackend::default());
+    let mut app = marked_app(backend.clone(), &[]);
+    app.config.teach = true;
+    let step: Vec<String> = ["stash", "drop", "stash@{0}"].map(str::to_owned).to_vec();
+    // The question of a built-in action: a stash drop asks first.
+    app.confirm = Some(crate::app::PendingRun {
+        command: step.join(" "),
+        job: crate::domain::command::Job::Steps(vec![step]),
+        repos: vec![PathBuf::from("/repo")],
+        ask: Some(("Drop stash".into(), "Drop stash@{0}?".into())),
+        commit_after: false,
+        pick_after: false,
+        lesson: Some(crate::domain::teach::Lesson::StashDrop),
+    });
+    let mut h = harness(app);
+    h.run();
+    h.get_by_label("Drop stash@{0}?");
+    h.run();
+    key(&mut h, Key::Enter);
+    assert!(h.state().confirm.is_none());
+    assert!(h.state().teach.is_some(), "the teach box waits");
+    assert!(backend.runs.lock().unwrap().is_empty());
+    key(&mut h, Key::Enter);
+    assert!(h.state().teach.is_none());
+    settle(&mut h, |_| !backend.runs.lock().unwrap().is_empty());
 }

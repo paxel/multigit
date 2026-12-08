@@ -691,6 +691,13 @@ pub fn cut_diff(diff: &str) -> String {
     shown.join("\n")
 }
 
+/// Whether [`cut_diff`] left lines of `diff` out.
+pub fn was_cut(diff: &str) -> bool {
+    diff.lines()
+        .last()
+        .is_some_and(|l| l.starts_with('\u{2026}') && l.ends_with(" more lines not shown"))
+}
+
 /// How a line of a diff is colored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LineKind {
@@ -705,14 +712,30 @@ pub enum LineKind {
 /// of an added file, the deleted content of a deleted one, and the diff of
 /// any other.
 pub fn file_lines(kind: ChangeKind, diff: &str) -> Vec<(LineKind, &str)> {
+    file_lines_at(kind, diff)
+        .into_iter()
+        .map(|(_, kind, line)| (kind, line))
+        .collect()
+}
+
+/// [`file_lines`], each with its place among the lines of `diff`.
+pub fn file_lines_at(kind: ChangeKind, diff: &str) -> Vec<(usize, LineKind, &str)> {
     let (sign, shown_as) = match kind {
         ChangeKind::Added => ('+', LineKind::Plain),
         ChangeKind::Deleted => ('-', LineKind::Removed),
         ChangeKind::Modified | ChangeKind::Conflict => {
-            return diff.lines().map(|l| (line_kind(l), l)).collect();
+            return diff
+                .lines()
+                .enumerate()
+                .map(|(at, l)| (at, line_kind(l), l))
+                .collect();
         }
     };
-    let mut lines = diff.lines().skip_while(|l| !l.starts_with("@@")).peekable();
+    let mut lines = diff
+        .lines()
+        .enumerate()
+        .skip_while(|(_, l)| !l.starts_with("@@"))
+        .peekable();
     if lines.peek().is_none() {
         // No text to show (a binary file, an empty one): what git says
         // about it, without the lines that only name the file.
@@ -727,13 +750,14 @@ pub fn file_lines(kind: ChangeKind, diff: &str) -> Vec<(LineKind, &str)> {
         ];
         return diff
             .lines()
-            .filter(|l| !l.is_empty() && !NAMING.iter().any(|n| l.starts_with(n)))
-            .map(|l| (LineKind::Plain, l))
+            .enumerate()
+            .filter(|(_, l)| !l.is_empty() && !NAMING.iter().any(|n| l.starts_with(n)))
+            .map(|(at, l)| (at, LineKind::Plain, l))
             .collect();
     }
     lines
-        .filter(|l| !l.starts_with("@@") && !l.starts_with('\\'))
-        .map(|l| (shown_as, l.strip_prefix(sign).unwrap_or(l)))
+        .filter(|(_, l)| !l.starts_with("@@") && !l.starts_with('\\'))
+        .map(|(at, l)| (at, shown_as, l.strip_prefix(sign).unwrap_or(l)))
         .collect()
 }
 
@@ -902,6 +926,14 @@ mod tests {
             file_lines(Deleted, deleted),
             [(LineKind::Removed, "gone"), (LineKind::Removed, "-dash")]
         );
+        // Each shown line knows its place in the diff.
+        let places: Vec<usize> = file_lines_at(Added, added).iter().map(|l| l.0).collect();
+        assert_eq!(places, [6, 7]);
+        let places: Vec<usize> = file_lines_at(Deleted, deleted)
+            .iter()
+            .map(|l| l.0)
+            .collect();
+        assert_eq!(places, [5, 6]);
         let modified = "--- a/n\n+++ b/n\n@@ -1 +1 @@\n-old\n+new\n same\n";
         let kinds: Vec<_> = file_lines(Modified, modified).iter().map(|l| l.0).collect();
         use LineKind::{Header, Plain, Removed};
@@ -1149,6 +1181,9 @@ mod tests {
             cut.lines().last().unwrap(),
             "\u{2026} 7 more lines not shown"
         );
+        assert!(was_cut(&cut));
+        assert!(!was_cut(short));
+        assert!(!was_cut(""));
 
         assert_eq!(line_kind("+added"), LineKind::Added);
         assert_eq!(line_kind("-removed"), LineKind::Removed);

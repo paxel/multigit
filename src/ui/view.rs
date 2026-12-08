@@ -38,13 +38,17 @@ const CARD_OUTER_WIDTH: f32 = CARD_WIDTH + 2.0 * CARD_MARGIN + 2.0 * MARKED_STRO
 /// Inner margin of a compact row, and the gap between two rows.
 const ROW_MARGIN: f32 = 4.0;
 const ROW_GAP: f32 = 3.0;
-/// The columns of a compact row: name, path, branch, tag, status, sync,
-/// commit, remote, chips, fetch error, last result, buttons.
-const ROW_COLUMNS: usize = 12;
-/// The column of the branch: the second line of a wrapped row starts under it.
-const BRANCH_COLUMN: usize = 2;
-/// The first of the columns that move to the second line of a wrapped row.
-const WRAP_COLUMN: usize = 6;
+/// The columns of the second and third line of a compact row: buttons,
+/// chips, status or last result, sync, then the text that takes the rest
+/// of the line.
+const ROW_COLUMNS: usize = 5;
+/// The columns as wide as their widest value; the last one is not.
+const FIXED_COLUMNS: usize = ROW_COLUMNS - 1;
+/// The cells of a compact row: its first line in one, then the columns of
+/// the two lines under it.
+const ROW_CELLS: usize = 1 + 2 * ROW_COLUMNS;
+/// Gap between the two rows of favorite chips in a compact row.
+const CHIP_ROW_GAP: f32 = 2.0;
 
 /// Width of the filter field.
 const FILTER_WIDTH: f32 = 160.0;
@@ -266,7 +270,11 @@ impl App {
         self.handle_events();
         crate::ui::style::apply_theme(ui.ctx(), self.config.theme);
         // Taken before the command line sees the key, which keeps focus under the dialog.
-        let enter_confirms = self.confirm.is_some() && take_fresh_enter(ui);
+        let enter_confirms =
+            (self.confirm.is_some() || self.teach.is_some()) && take_fresh_enter(ui);
+        // The Enter that confirms a question does not run the teach box
+        // that follows it.
+        let enter_teaches = enter_confirms && self.teach.is_some();
         if let Some(folder) = self.take_picked_folder() {
             self.add_folder(&folder);
         }
@@ -315,6 +323,8 @@ impl App {
         self.run_ask_window(ui);
         // Over the repository view: a discard there asks here.
         self.confirm_dialog(ui, enter_confirms);
+        // After the question: an action that asks shows it second.
+        self.teach_dialog(ui, enter_teaches);
         self.text_menu_overlay(ui);
         settings::show(self, ui.ctx());
     }
@@ -341,8 +351,8 @@ impl App {
     }
 
     /// The filter field and, while it hides cards by its text, how many show;
-    /// left of it the sort button and the switch between cards and compact
-    /// rows. Drawn right to left.
+    /// left of it the sort button, the switch between cards and compact
+    /// rows, and the Autofetch switch. Drawn right to left.
     fn filter_field(&mut self, ui: &mut Ui) {
         if !self.filter.trim().is_empty() {
             let shown = self.shown_cards().len();
@@ -375,6 +385,14 @@ impl App {
         };
         if ui.button(label).on_hover_text(hint).clicked() {
             self.toggle_compact();
+        }
+        let autofetch = self.autofetch_label(std::time::Instant::now());
+        if ui
+            .button(autofetch)
+            .on_hover_text("Switch the automatic fetch of the shown repositories on or off")
+            .clicked()
+        {
+            self.toggle_autofetch();
         }
     }
 
@@ -671,11 +689,11 @@ impl App {
             });
     }
 
-    /// The board as compact rows, one repository each: the parts of a card
-    /// next to each other, every part a column as wide as its widest value
-    /// among the shown rows. The widths are the ones the last frame measured.
-    /// A board wider than the page moves the columns from the commit on to a
-    /// second line of each row; what is still too wide scrolls sideways.
+    /// The board as compact rows, one repository each, in three lines: the
+    /// name, path and branch first, then the parts of a card in columns as
+    /// wide as their widest value among the shown rows. The widths are the
+    /// ones the last frame measured. A row is as wide as the page and
+    /// never wider: the text at the end of a line is cut to fit.
     fn board_rows(&mut self, ui: &mut Ui, actions: &mut Vec<BoardAction>) {
         let marked_shown = self.marked_repos();
         let kawaii = self.is_kawaii();
@@ -683,7 +701,7 @@ impl App {
         let pad = 2.0 * (ROW_MARGIN + MARKED_STROKE);
         let room = ui.available_width() - ui.spacing().scroll.allocated_width() - pad;
         let columns = Columns::new(&self.gui.columns, ui.spacing().item_spacing.x, room);
-        let mut widths = vec![0.0_f32; ROW_COLUMNS];
+        let mut widths = vec![0.0_f32; FIXED_COLUMNS];
         let mut rows: Vec<RowPlace> = Vec::new();
         egui::ScrollArea::both()
             .auto_shrink([false, false])
@@ -692,8 +710,11 @@ impl App {
                 for card in self.shown_cards() {
                     let view = self.card_view(card, &marked_shown);
                     let row = view.show_row(ui, &columns, actions);
-                    for (widest, natural) in widths.iter_mut().zip(&row.natural) {
-                        *widest = widest.max(natural.ceil());
+                    for (column, widest) in widths.iter_mut().enumerate() {
+                        for line in 1..3 {
+                            let natural = row.natural.get(cell_of(line, column)).copied();
+                            *widest = widest.max(natural.unwrap_or(0.0).ceil());
+                        }
                     }
                     rows.push(RowPlace {
                         path: card.path.clone(),
@@ -704,7 +725,7 @@ impl App {
                 }
                 if kawaii {
                     let troupe = &self.critters;
-                    let stands = row_stands(&rows, columns.wrap);
+                    let stands = row_stands(&rows);
                     // In a row every critter of it has a place of its own.
                     let stand = |index: usize, row: &Path| {
                         let home = &troupe.critters.get(index)?.home;
@@ -755,7 +776,7 @@ impl App {
                 }
                 BoardAction::Button(i, p) => self.run_button(i, &p),
                 BoardAction::Terminal(p) => self.open_terminal(&p),
-                BoardAction::Run(p, command) => self.start_run(&command, vec![p]),
+                BoardAction::Run(p, command) => self.run_entry(&command, p),
                 BoardAction::AddToFavorite(i, p) => {
                     let targets = self.menu_targets(&p);
                     self.add_to_favorite(i, &targets);
@@ -963,8 +984,47 @@ impl App {
         }
     }
 
+    /// The teach box: the git commands the action runs, each with what it
+    /// does, and Run and Cancel. `enter` runs, like a click on Run.
+    fn teach_dialog(&mut self, ui: &Ui, enter: bool) {
+        let Some(ask) = &self.teach else {
+            return;
+        };
+        let names: Vec<String> = ask.repos.iter().map(|p| title(p)).collect();
+        let mut decision = None;
+        egui::Modal::new(egui::Id::unique("teach-box")).show(ui.ctx(), |ui| {
+            ui.set_max_width(640.0);
+            ui.heading(ask.lesson.title());
+            ui.weak("Teach mode: the git commands this runs, once for each action.");
+            ui.add_space(6.0);
+            for (line, what) in &ask.commands {
+                ui.label(RichText::new(line).monospace().strong());
+                ui.label(what);
+                ui.add_space(4.0);
+            }
+            ui.weak(names.join(", "));
+            ui.horizontal(|ui| {
+                if ui.button("Run").clicked() || enter {
+                    decision = Some(true);
+                }
+                if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    decision = Some(false);
+                }
+            });
+        });
+        match decision {
+            Some(true) => self.teach_run(),
+            Some(false) => self.cancel_teach(),
+            None => {}
+        }
+    }
+
     /// `enter` confirms, like a click on Run.
     fn confirm_dialog(&mut self, ui: &Ui, enter: bool) {
+        // A teach box that is open is answered first.
+        if self.teach.is_some() {
+            return;
+        }
         let Some(pending) = &self.confirm else {
             return;
         };
@@ -1120,21 +1180,34 @@ fn confetti(ui: &Ui, bursts: &[(PathBuf, f64)], clock: f64, places: &[(PathBuf, 
     }
 }
 
-/// What a column of a compact row is to a critter.
-fn ground(column: usize) -> critters::Ground {
-    match column {
-        // Name, branch, state and sync.
-        0 | BRANCH_COLUMN | 4 | 5 => critters::Ground::Kept,
-        // Commit and remote.
-        6 | 7 => critters::Ground::Cover,
+/// What a cell of a compact row is to a critter.
+fn ground(cell: usize) -> critters::Ground {
+    match cell {
+        // Name, path and branch, status and sync.
+        0 | 3 | 4 => critters::Ground::Kept,
+        // Tag and remote, commit or fetch error.
+        5 | 10 => critters::Ground::Cover,
         _ => critters::Ground::Plain,
     }
 }
 
+/// The cell of a compact row at `column` of `line`; the first line is one
+/// cell.
+fn cell_of(line: usize, column: usize) -> usize {
+    match line {
+        0 => 0,
+        _ => 1 + (line - 1) * ROW_COLUMNS + column,
+    }
+}
+
+/// The cells of each line of a compact row.
+fn row_lines() -> [std::ops::Range<usize>; 3] {
+    [0..1, 1..1 + ROW_COLUMNS, 1 + ROW_COLUMNS..ROW_CELLS]
+}
+
 /// Where critters may stand in each of the compact `rows`, the best place
-/// first: the feet, on the bottom of the row's line. `wrap` when the columns
-/// from the commit on are on a second line.
-fn row_stands(rows: &[RowPlace], wrap: bool) -> Vec<(PathBuf, Vec<egui::Pos2>)> {
+/// first: the feet, on the bottom of a line of the row.
+fn row_stands(rows: &[RowPlace]) -> Vec<(PathBuf, Vec<egui::Pos2>)> {
     let mut above: Vec<critters::Cell> = Vec::new();
     let mut stands = Vec::new();
     for row in rows {
@@ -1143,28 +1216,22 @@ fn row_stands(rows: &[RowPlace], wrap: bool) -> Vec<(PathBuf, Vec<egui::Pos2>)> 
             .iter()
             .zip(&row.used)
             .enumerate()
-            .map(|(column, (rect, used))| critters::Cell {
-                ground: ground(column),
+            .map(|(cell, (rect, used))| critters::Cell {
+                ground: ground(cell),
                 left: rect.left(),
                 width: rect.width(),
                 used: *used,
             })
             .collect();
-        let first = if wrap {
-            WRAP_COLUMN.min(cells.len())
-        } else {
-            cells.len()
-        };
-        let (upper, lower) = cells.split_at(first);
-        let lines: Vec<&[critters::Cell]> = [upper, lower]
+        let lines: Vec<&[critters::Cell]> = row_lines()
             .into_iter()
-            .filter(|line| !line.is_empty())
+            .filter_map(|line| cells.get(line))
             .collect();
         let feet = critters::spots(&lines, &above, 2.0 * critter::HALF_WIDTH)
             .iter()
             .filter_map(|spot| {
-                let column = if spot.line == 0 { 0 } else { first };
-                Some(egui::pos2(spot.x, row.cells.get(column)?.bottom()))
+                let first = row_lines().get(spot.line)?.start;
+                Some(egui::pos2(spot.x, row.cells.get(first)?.bottom()))
             })
             .collect();
         stands.push((row.path.clone(), feet));
@@ -1499,31 +1566,27 @@ const GREYED: f32 = 0.55;
 
 /// Where the columns of the compact board are.
 struct Columns {
-    /// The widest value of each column in the last frame.
+    /// The widest value of each fixed column in the last frame.
     widths: Vec<f32>,
     /// Gap between two columns.
     spacing: f32,
-    /// The columns from the commit on are on a second line of each row.
-    wrap: bool,
-    /// Width of a row's content when the page is wider than its columns.
+    /// Width of a row's content.
     room: f32,
 }
 
 impl Columns {
     /// The columns with these `widths` in rows that have `room` on the page.
     fn new(widths: &[f32], spacing: f32, room: f32) -> Self {
-        let all = column_offset(widths, spacing, false, widths.len());
         Self {
             widths: widths.to_vec(),
             spacing,
-            wrap: all - spacing > room,
-            room,
+            room: room.max(0.0),
         }
     }
 
     /// How far right of the row's left edge column `index` starts.
     fn offset(&self, index: usize) -> f32 {
-        column_offset(&self.widths, self.spacing, self.wrap, index)
+        column_offset(&self.widths, self.spacing, index)
     }
 
     fn width(&self, index: usize) -> f32 {
@@ -1532,23 +1595,14 @@ impl Columns {
 }
 
 /// How far right of its row's left edge column `index` starts: after the
-/// columns before it on its line, a column without any value taking no room.
-/// The second line of a wrapped row starts under the branch.
-fn column_offset(widths: &[f32], spacing: f32, wrap: bool, index: usize) -> f32 {
-    let span = |from: usize, to: usize| -> f32 {
-        widths
-            .iter()
-            .take(to)
-            .skip(from)
-            .filter(|width| **width > 0.0)
-            .map(|width| width + spacing)
-            .sum()
-    };
-    if wrap && index >= WRAP_COLUMN {
-        span(0, BRANCH_COLUMN) + span(WRAP_COLUMN, index)
-    } else {
-        span(0, index)
-    }
+/// columns before it, a column without any value taking no room.
+fn column_offset(widths: &[f32], spacing: f32, index: usize) -> f32 {
+    widths
+        .iter()
+        .take(index)
+        .filter(|width| **width > 0.0)
+        .map(|width| width + spacing)
+        .sum()
 }
 
 /// Whether the columns measured in this frame are not the ones the rows
@@ -1566,14 +1620,16 @@ fn widths_changed(drawn: &[f32], measured: &[f32]) -> bool {
 /// What drawing a compact row found out.
 struct Row {
     rect: egui::Rect,
-    /// Its columns, each as wide as the column is.
+    /// Its cells line by line, each as wide as its column is.
     cells: Vec<egui::Rect>,
-    /// How wide the value of each column is in this row.
+    /// How wide the value of each cell is in this row.
     natural: Vec<f32>,
 }
 
-/// Draws the card as a compact row: its parts next to each other, each at
-/// the place of its column.
+/// Draws the card as a compact row of three lines, at least a button high
+/// each: the first one free text, the two others in columns. The fixed
+/// columns have all the room their value wants, the last one of a line and
+/// the first line end at the row's right edge; nothing is drawn past it.
 fn row_frame(
     ui: &mut Ui,
     frame: egui::Frame,
@@ -1584,46 +1640,59 @@ fn row_frame(
     anchors: &mut Vec<egui::Response>,
 ) {
     frame.show(ui, |ui| {
-        ui.set_min_width(columns.room.max(0.0));
         let left = ui.cursor().left();
-        let first_line = if columns.wrap {
-            WRAP_COLUMN
-        } else {
-            ROW_COLUMNS
-        };
-        for line in [0..first_line, first_line..ROW_COLUMNS] {
-            if line.is_empty() {
-                continue;
-            }
-            ui.horizontal(|ui| {
-                for index in line {
-                    // The cell has all the room it wants, so its width is
-                    // the width of its value and not of the column.
-                    let mut room = ui.available_rect_before_wrap();
-                    if !columns.widths.is_empty() {
-                        // Before anything was measured the cells follow
-                        // each other as they come.
-                        room.min.x = left + columns.offset(index);
-                    }
-                    room.max.x = f32::INFINITY;
-                    let cell = egui::UiBuilder::new().max_rect(room);
-                    let drawn = ui
-                        .scope_builder(cell, |ui| row_cell(ui, index, content, actions, anchors))
-                        .response
-                        .rect;
-                    let width = drawn.width().max(columns.width(index));
-                    row.natural.push(drawn.width());
-                    row.cells.push(egui::Rect::from_x_y_ranges(
-                        room.min.x..=room.min.x + width,
-                        room.y_range(),
-                    ));
+        let right = left + columns.room;
+        let height = ui.spacing().interact_size.y;
+        let bounds = egui::Rect::from_x_y_ranges(left..=right, ui.clip_rect().y_range());
+        for (line, cells) in row_lines().into_iter().enumerate() {
+            let top = ui.cursor().top();
+            let mut bottom = top + height;
+            let mut spans = Vec::new();
+            // Before anything was measured, and in the frame a value grew,
+            // a cell starts after the one before it.
+            let mut after = left;
+            for (column, cell) in cells.enumerate() {
+                let fixed = line > 0 && column < FIXED_COLUMNS;
+                let from = if line == 0 {
+                    left
+                } else {
+                    (left + columns.offset(column)).max(after).min(right)
+                };
+                let to = if fixed { f32::INFINITY } else { right };
+                let room = egui::Rect::from_x_y_ranges(from..=to, top..=top + height);
+                let builder = egui::UiBuilder::new()
+                    .max_rect(room)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center));
+                let mut part = ui.new_child(builder);
+                part.shrink_clip_rect(bounds);
+                if !fixed {
+                    part.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
                 }
-            });
+                row_cell(&mut part, cell, content, actions, anchors);
+                let drawn = part.min_rect();
+                bottom = bottom.max(drawn.bottom());
+                let end = if fixed {
+                    from + drawn.width().max(columns.width(column))
+                } else {
+                    right
+                };
+                row.natural.push(drawn.width().min(end - from));
+                spans.push(from..=end);
+                if drawn.width() > 0.0 {
+                    after = drawn.right() + columns.spacing;
+                }
+            }
+            for span in spans {
+                row.cells
+                    .push(egui::Rect::from_x_y_ranges(span, top..=bottom));
+            }
+            let whole = egui::Rect::from_x_y_ranges(left..=right, top..=bottom);
+            ui.advance_cursor_after_rect(whole);
         }
     });
 }
 
-/// The part of the card that column `index` of a compact row shows.
+/// The part of the card that cell `index` of a compact row shows.
 fn row_cell(
     ui: &mut Ui,
     index: usize,
@@ -1638,34 +1707,76 @@ fn row_cell(
         chips,
     } = *content;
     let snap = card.snapshot();
-    if snap.is_none() && index >= BRANCH_COLUMN {
+    if index == 0 {
+        first_line(ui, card, actions, anchors);
+        return;
+    }
+    if snap.is_none() {
         ui.multiply_opacity(GREYED);
     }
+    // The first half of the buttons, rounded up, is on the second line.
+    let half = buttons.len().div_ceil(2);
     match (index, snap) {
-        (0, _) => anchors.push(name_part(ui, card, actions)),
-        (1, _) => anchors.push(path_part(ui, card, actions)),
-        (2, _) => {
-            if let Some(snap) = snapshot_or_why_not(ui, card) {
-                branch_part(ui, &card.path, snap, actions);
-            }
+        (1, _) => some_buttons(ui, card, buttons, 0..half, actions),
+        (2, _) => favorite_rows(ui, chips, actions, anchors),
+        (3, Some(snap)) => tree_part(ui, snap),
+        (4, Some(snap)) => sync_part(ui, &card.path, snap, actions),
+        (5, Some(snap)) => {
+            // The tag line leaves room for the remote.
+            let tags = egui::vec2(ui.available_width() / 2.0, ui.available_height());
+            ui.allocate_ui(tags, |ui| tag_line(ui, &card.path, snap, actions));
+            remote_lines(ui, &card.path, snap, actions);
         }
-        (3, Some(snap)) => tag_line(ui, &card.path, snap, actions),
-        (4, Some(snap)) => tree_part(ui, snap),
-        (5, Some(snap)) => sync_part(ui, &card.path, snap, actions),
-        (6, Some(snap)) => commit_part(ui, snap, actions),
-        (7, Some(snap)) => remote_lines(ui, &card.path, snap, actions),
-        (8, _) => {
-            favorite_chips(ui, chips, actions, anchors);
-            service_chips(ui, &card.chips, actions);
-        }
-        (9, _) => fetch_error_part(ui, card, actions),
-        (10, _) => last_result(ui, card, busy),
-        (11, _) => {
-            card_buttons(ui, card, buttons, actions);
+        (6, _) => {
+            some_buttons(ui, card, buttons, half..buttons.len(), actions);
             terminal_button(ui, card, actions);
         }
+        (7, _) => service_chips(ui, &card.chips, actions),
+        (8, _) => last_result(ui, card, busy),
+        (10, _) if card.fetch_error.is_some() => fetch_error_part(ui, card, actions),
+        (10, Some(snap)) => commit_part(ui, snap, actions),
         _ => {}
     }
+}
+
+/// The first line of a compact row: name, path and branch.
+fn first_line(
+    ui: &mut Ui,
+    card: &Card,
+    actions: &mut Vec<BoardAction>,
+    anchors: &mut Vec<egui::Response>,
+) {
+    anchors.push(name_part(ui, card, actions));
+    anchors.push(path_part(ui, card, actions));
+    ui.scope(|ui| {
+        if card.snapshot().is_none() {
+            ui.multiply_opacity(GREYED);
+        }
+        if let Some(snap) = snapshot_or_why_not(ui, card) {
+            branch_part(ui, &card.path, snap, actions);
+        }
+    });
+}
+
+/// The chips of the card's favorites in two thin rows, the first half
+/// (rounded up) on top.
+fn favorite_rows(
+    ui: &mut Ui,
+    chips: &[Chip],
+    actions: &mut Vec<BoardAction>,
+    anchors: &mut Vec<egui::Response>,
+) {
+    if chips.is_empty() {
+        return;
+    }
+    let (top, bottom) = chips.split_at(chips.len().div_ceil(2));
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = CHIP_ROW_GAP;
+        for chips in [top, bottom].into_iter().filter(|chips| !chips.is_empty()) {
+            let line = egui::Layout::left_to_right(egui::Align::Min);
+            ui.with_layout(line, |ui| favorite_chips(ui, chips, actions, anchors));
+        }
+    });
 }
 
 /// The folder name of the card; a click copies it, the tooltip is the path.
@@ -1765,8 +1876,20 @@ pub(super) fn card_buttons(
     buttons: &[crate::domain::config::ButtonDef],
     actions: &mut Vec<BoardAction>,
 ) {
+    some_buttons(ui, card, buttons, 0..buttons.len(), actions);
+}
+
+/// The buttons at `range` of all `buttons` of a card.
+fn some_buttons(
+    ui: &mut Ui,
+    card: &Card,
+    buttons: &[crate::domain::config::ButtonDef],
+    range: std::ops::Range<usize>,
+    actions: &mut Vec<BoardAction>,
+) {
     let greyed = card.snapshot().is_none();
-    for (i, b) in buttons.iter().enumerate() {
+    let (skip, take) = (range.start, range.end);
+    for (i, b) in buttons.iter().enumerate().take(take).skip(skip) {
         if ui
             .add_enabled(!greyed, egui::Button::new(&b.label))
             .on_hover_text(display(&b.args))
@@ -2348,25 +2471,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn columns_follow_each_other_and_a_wrapped_row_goes_on_under_the_branch() {
-        // Name, path, branch, tag, status, sync, then the ones that wrap.
-        let widths = [50.0, 0.0, 80.0, 40.0, 30.0, 60.0, 200.0, 100.0];
-        let offset = |wrap, index| column_offset(&widths, 8.0, wrap, index);
-        assert_eq!(offset(false, 0), 0.0);
-        // The empty path column takes no room.
-        assert_eq!(offset(false, BRANCH_COLUMN), 58.0);
-        assert_eq!(offset(false, 3), 146.0);
-        assert_eq!(offset(false, WRAP_COLUMN), 300.0);
-        assert_eq!(offset(false, 7), 508.0);
-        // Wrapped: the leading columns stay, the commit starts under the branch.
-        assert_eq!(offset(true, 3), 146.0);
-        assert_eq!(offset(true, WRAP_COLUMN), offset(true, BRANCH_COLUMN));
-        assert_eq!(offset(true, 7), 266.0);
+    fn columns_follow_each_other_and_an_empty_one_takes_no_room() {
+        // Buttons, chips, status, sync; the free text comes after them.
+        let widths = [120.0, 0.0, 80.0, 40.0];
+        let offset = |index| column_offset(&widths, 8.0, index);
+        assert_eq!(offset(0), 0.0);
+        assert_eq!(offset(1), 128.0);
+        // The empty chips column takes no room.
+        assert_eq!(offset(2), 128.0);
+        assert_eq!(offset(3), 216.0);
+        assert_eq!(offset(FIXED_COLUMNS), 264.0);
+        assert_eq!(Columns::new(&widths, 8.0, -5.0).room, 0.0);
+    }
 
-        // All columns and the gaps between them are 608 wide.
-        assert!(!Columns::new(&widths, 8.0, 608.0).wrap);
-        assert!(Columns::new(&widths, 8.0, 607.0).wrap);
-        assert!(!Columns::new(&[], 8.0, 100.0).wrap, "nothing measured yet");
+    #[test]
+    fn a_compact_row_is_one_cell_then_two_lines_of_columns() {
+        assert_eq!(cell_of(0, 3), 0);
+        assert_eq!(cell_of(1, 0), 1);
+        assert_eq!(cell_of(1, FIXED_COLUMNS), 5);
+        assert_eq!(cell_of(2, 0), 6);
+        assert_eq!(cell_of(2, FIXED_COLUMNS), ROW_CELLS - 1);
+        let lines = row_lines();
+        assert_eq!(
+            lines.iter().map(|line| line.len()).sum::<usize>(),
+            ROW_CELLS
+        );
+        assert_eq!(lines[1].start, cell_of(1, 0));
+        assert_eq!(lines[2].start, cell_of(2, 0));
     }
 
     #[test]

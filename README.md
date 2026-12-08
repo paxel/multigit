@@ -65,21 +65,33 @@ Cards are sorted by folder name. The **Sort** button in the toolbar opens the
 list of sort keys: name, path, branch, tag, dirty first, behind first, ahead
 first. Cards without a branch or tag come last, equal cards are in name
 order, and a card moves as soon as its status changes. The status of every card refreshes every
-10 seconds; a background `git fetch --all --prune` runs every minute so the
-unpulled count stays current. A repository with a running command is skipped by
+10 seconds; every 2 minutes a background `git fetch --prune` of the upstream
+remote keeps the unpulled count current, in the repositories the board shows
+whose branch has an upstream. A repository with a running command is skipped by
 both until the command is done, and is refreshed right after it.
 
+The **Autofetch** button next to **Rows** switches the background fetch off
+(`Autofetch: off`) and on again; the choice is saved. All fetches together,
+the ones you start included (fetch, pull, push, `ls-remote`, clone), are
+capped at 120 an hour: when the cap is reached the background fetch pauses
+for 15 minutes, a toast says so and the button counts down
+(`Autofetch: paused 12 min`). Your own commands still run during the pause.
+Both numbers are in Settings.
+
 The **Rows** button next to **Sort** shows the board as compact rows instead
-of cards, and **Cards** switches back. A row is one repository, as wide as the
-window, with everything its card shows side by side: name, path, branch, tag,
-working tree, unpushed and unpulled commits, commit, remote, chips, fetch
-error, last result and the buttons. Each of these is a column as wide as its
-widest value among the shown rows, so they line up from row to row. When the
-window is too narrow for a row, the columns from the commit on move to a
-second line that starts under the branch; what is still too wide scrolls
-sideways. A row does everything its card does: click to mark, double click to
-open, right-click menus, texts that copy, buttons and chips. The choice is
-saved, and the window opens the way it was left.
+of cards, and **Cards** switches back. A row is one repository in three lines,
+as wide as the window and never wider. The first line is the name, path and
+branch. The second has the first half of the buttons, the favorite chips in
+two thin rows, the working tree, the unpushed and unpulled commits, then tag
+and remote. The third has the rest of the buttons and the terminal button, the
+PR and CI chips, the last result, then the commit, or the fetch error in its
+place. The buttons, chips, status and sync are columns as wide as their
+widest value among the shown rows, so they line up from row to row; the text
+at the end of a line is cut with "…" when it does not fit, its hover shows it
+all and a click still copies it all. A row does everything its card does:
+click to mark, double click to open, right-click menus, texts that copy,
+buttons and chips. The choice is saved, and the window opens the way it was
+left.
 
 The filter field at the right end of the toolbar shows only the cards whose
 folder name contains the typed text (case ignored), and how many those are.
@@ -213,6 +225,39 @@ leaves the rebase stopped, to be continued or aborted as below. On the
 newest commit it is a plain amend. It is left out while nothing is staged
 and on a merge commit; the first commit of the repository has it;
 otherwise it is offered when Reword is.
+
+**Remove from commit** takes files or lines out of a commit of the Commits
+tab ([mgit-1064](https://github.com/paxel/multigit/issues/147)). Each file
+and folder row of the picked commit has a small **remove** button next to
+**edit**: it takes the file, or all the commit's files in the folder, out of
+the commit. In an unfolded diff a click picks a `+` or `-` line and
+Shift+click the lines up to it (a click on the one picked line lets it go);
+**Remove from commit** on the file's row takes the picked lines out. The
+commit is rewritten without them, and they come back into the working tree
+as a change that is not committed (a file the commit added comes back as a
+new file, staged when the commit was an older one). It is refused with
+"foo.rs has uncommitted changes; commit or stash them first." when a file
+it touches has uncommitted changes; changes in other files do not stop it
+and do not go into the commit. It is refused too when it would take out all
+the commit changed (drop the commit instead), and git refuses it when the
+lines were changed again by a later commit. On the newest commit it is an
+amend, and what is staged elsewhere stays staged; on an older one the
+commits that follow are rebased as after **Amend with staged**, uncommitted
+changes put aside and brought back (a staged change to a file git knows
+comes back unstaged), the removed change among them, also when a conflict
+stops the rebase. When the commit is already on the upstream branch a
+question comes first and says that this needs a force push. It is offered
+on every commit but merges, the first commit of the repository included,
+while Reword is.
+
+**Amend into…** next to **Commit** over the Files tab starts from the
+changes: it switches to the Commits tab, which says "Pick the commit to
+amend into — Esc cancels", and a click on a commit puts what is staged into
+it, as **Amend with staged** does, the question about a commit already on
+the upstream branch included. A merge commit cannot be picked; the first
+commit of the repository can. Esc cancels. With nothing staged it first
+asks "Nothing staged. Stage all changes and amend?": **Run** stages everything
+(`git add -A`) and the picking starts, Cancel stages nothing.
 
 While the repository is in a rebase, merge, revert, cherry-pick or `git am`
 that stopped on a conflict, whoever started it, the heading of the view says
@@ -424,7 +469,7 @@ message saying so.
 ### Add only folders you trust
 
 multigit runs git in every repository on the board by itself: a status query
-every 10 seconds and a fetch every minute. A repository's own `.git/config` and
+every 10 seconds and a fetch every 2 minutes. A repository's own `.git/config` and
 `.git/hooks` can name programs that git runs. A cloned repository does not
 bring those along, but a folder that arrives with its `.git` directory does (an
 unpacked archive, a USB stick, a shared folder), and **+** on a folder such as
@@ -464,7 +509,7 @@ working tree, unpushed (`↑`) and unpulled (`↓`) commits and the last
 command's result. A `!` before the name is a failed fetch. Under the table
 the selected row shows everything its card shows in the window, the PR and
 CI chips after the remote; the row's menu (`x`) copies their links. Statuses
-refresh and fetches run as in the window. No sounds and no music play in
+refresh and fetches run as in the window; Autofetch is a line in Settings. No sounds and no music play in
 the terminal.
 
 Plain keys act on the board; `?` shows them all:
@@ -560,6 +605,14 @@ is a plain fixup; not on a merge commit or on top of one, and not on the
 first commit of the repository.
 `M` on a commit of the Commits tab amends it with what is staged, as in the
 window; not on a merge commit, and with nothing staged it only says so.
+In the right pane of a commit of the Commits tab (Tab gives it the keys)
+`x` on a file or folder row removes it from the commit, as **remove** does
+in the window; on a `+` or `-` line Shift+Up and Shift+Down pick the lines
+the cursor goes over, and `x` removes the picked lines, or the line under
+the cursor when it is not picked; a plain arrow lets the picked lines go.
+`a` in the Files tab is **Amend into…** of the window: the Commits tab waits
+for the commit, its heading says so, Enter (or a click) on a commit picks
+it, a merge is dimmed and cannot be picked, and Esc cancels.
 While a rebase, merge, revert, cherry-pick or `git am` is stopped, the line
 on top says so and `C` continues it, `S` skips the commit (not in a merge)
 and `X` aborts it after asking; `d` and the right click on a file in
@@ -578,7 +631,7 @@ that does what the key does. The tab names pick their tab and `[ back` and
 `] forward` step; on the line above them are `r refresh`, `f fetch`,
 `u pull` and `U push`, `m buttons`, the switch between
 tree and flat (`` ` flat `` or `` ` tree ``, what a click gives), `c commit`
-in the Files tab, `C continue`, `S skip` and `X abort` while an operation is
+and `a amend into` in the Files tab, `C continue`, `S skip` and `X abort` while an operation is
 stopped, `Esc close`, Tab and `y copy` (with the keys in the
 right side Tab and Esc give them back, and say so). In the right side of a
 picked commit a click on a file unfolds what the commit did to it and gives
@@ -672,13 +725,25 @@ In the terminal multigit writes no menu entry and no icon. With `RUST_LOG` set, 
 
 ## Settings and files
 
-**Settings** in the toolbar changes the fetch interval, the number of parallel
+**Settings** in the toolbar changes the fetch interval, the fetch cap per
+hour and the pause when it is reached, the number of parallel
 git processes, the folder scan depth, the terminal command, the editor
 command, how often the PR and CI chips are read and for which services,
 the theme (System,
 Light, Dark or Kawaii), Tab's
 single-match behaviour, and the card buttons (add, remove, reorder, or pick a
 preset).
+
+With **Teach mode** switched on (off at first; in the terminal it is a row
+of Settings), a built-in action, a button or menu entry such as Fetch, Pull,
+Push, Stage, Commit, Reword, Drop, Amend into…, Remove from commit or Reset,
+first opens a box that lists the git commands it runs, each with a sentence
+on what it does, with **Run** and **Cancel**. An action that asks something
+first (a hard reset, the force push of a pushed commit, "Stage all?") asks
+it, and the teach box follows. Each action shows its box once, after Run;
+Cancel shows it again next time. What was seen is saved in the config, and
+**Show all again** shows every box once more. Card buttons and typed command
+lines run without a box.
 
 With **Sounds** switched on (it is off at first, in every theme), multigit
 beeps when a remote commit appears on a card (its unpulled count goes up) and
@@ -715,7 +780,7 @@ banjo, a fiddle, a washtub bass, a stomping foot and a washboard, and a jaw
 harp in the breaks) and trip-hop lofi (a theremin that slides from note to
 note over a slow heavy beat, a sub bass and dark keys with an echo, on a
 crackling record; by chance up to three bombs fall far away during a song,
-very quiet and all echo, and now and then something calls out there). Each theme has five
+very quiet and all echo, and now and then something calls out there). Each theme has ten
 songs of about a minute, which vary a little every time they play. A song
 has two themes of four notes: most of its parts are made from the first, two
 or three from the second, with melody, chords and bass. Each of the five
@@ -723,7 +788,9 @@ themes also has a motto, one phrase of two bars that is always the same notes
 in the key of the song: it comes in about every second song, where the melody
 rests or at the song's end, played by the lead, the long instrument or the
 bass, and always in one of the theme's long breaks. Between songs come short
-and long breaks between them. After each song chance decides: three times in
+and long breaks between them; a song does not fade out, and through a break
+between two songs of one theme the drums and bass keep the beat at the next
+song's tempo, so the music never pauses. After each song chance decides: three times in
 four the music stays in the theme, one time in four a longer break leads
 into another theme: a radio being tuned, a tape that stops, a modem
 dialling in, or a record that is scratched before the needle drops on the
@@ -800,7 +867,7 @@ To build the bundle yourself:
 
 ```sh
 cargo build --release
-packaging/macos/bundle.sh target/release/multigit 0.8.0 .
+packaging/macos/bundle.sh target/release/multigit 0.9.0 .
 ```
 
 ### Scoop (Windows x86_64)

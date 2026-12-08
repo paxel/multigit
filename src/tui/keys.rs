@@ -47,6 +47,14 @@ pub fn on_key(app: &mut App, key: KeyEvent) {
             return;
         }
     }
+    if app.teach.is_some() {
+        match key.code {
+            KeyCode::Enter => app.teach_run(),
+            KeyCode::Esc => app.cancel_teach(),
+            _ => {}
+        }
+        return;
+    }
     if app.confirm.is_some() {
         match key.code {
             KeyCode::Enter => app.confirm_run(),
@@ -273,7 +281,7 @@ fn page(app: &App) -> isize {
 /// A mouse event.
 pub fn on_mouse(app: &mut App, mouse: MouseEvent) {
     // In the order of `on_key`: what has the keys takes the mouse.
-    if app.gui.help || app.confirm.is_some() || app.commit_dialog.is_some() {
+    if app.gui.help || app.teach.is_some() || app.confirm.is_some() || app.commit_dialog.is_some() {
         dialog_mouse(app, mouse);
         return;
     }
@@ -329,10 +337,26 @@ pub fn on_mouse(app: &mut App, mouse: MouseEvent) {
         return;
     }
     if app.repo_view.is_some() {
-        if let MouseEventKind::Down(button) = mouse.kind
-            && board_click(app, button, mouse.column, mouse.row)
-        {
-            return;
+        if let MouseEventKind::Down(button) = mouse.kind {
+            // Only the view's top takes keys by a click. With the keys in
+            // the pane such a click takes them back first, as Tab does, and
+            // then acts; its Tab and Esc do no more than that.
+            let targets = match button {
+                MouseButton::Left => app.gui.targets.as_slice(),
+                MouseButton::Right => app.gui.right_targets.as_slice(),
+                MouseButton::Middle => &[],
+            };
+            if app.gui.pane_focus
+                && let Some(keys) = target_at(targets, mouse.column, mouse.row)
+            {
+                app.gui.pane_focus = false;
+                if keys == [plain(KeyCode::Tab)] || keys == [plain(KeyCode::Esc)] {
+                    return;
+                }
+            }
+            if board_click(app, button, mouse.column, mouse.row) {
+                return;
+            }
         }
         let kind = match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => super::repo::MouseAt::Click,

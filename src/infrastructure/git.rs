@@ -128,47 +128,64 @@ impl GitRunner {
         Self::output(cmd)
     }
 
-    /// The background fetch: what `git fetch --all --prune` does, without the
-    /// programs a repository's config can make a fetch run (see
-    /// [`BACKGROUND_FETCH_CONFIG`], and `remote.<name>.uploadpack`). It runs
-    /// every minute without the user doing anything, so a prepared repository
-    /// folder must not get its commands executed through it. A fetch the user
-    /// starts goes through [`Self::run`] and keeps hooks and the rest.
+    /// The background fetch: `git fetch --prune` of the upstream remote of
+    /// the checked-out branch, without the programs a repository's config
+    /// can make a fetch run (see [`BACKGROUND_FETCH_CONFIG`], and
+    /// `remote.<name>.uploadpack`). It runs again and again without the user
+    /// doing anything, so a prepared repository folder must not get its
+    /// commands executed through it. A fetch the user starts goes through
+    /// [`Self::run`] and keeps hooks and the rest.
     ///
-    /// Each remote is fetched on its own: `--upload-pack`, which overrides the
-    /// configured program, does not reach the per-remote fetches of `--all`.
-    /// An SSH remote keeps its `uploadpack`: there it names a program on the
+    /// A detached HEAD, a branch without upstream, an upstream on the
+    /// repository itself and a remote that `fetch --all` skips fetch nothing
+    /// and succeed. `--upload-pack` overrides the configured program; an SSH
+    /// remote keeps its `uploadpack`: there it names a program on the
     /// server, which may need it to find git.
-    /// Like `--all`, a failing remote does not stop the others; the result is
-    /// the first failure, or the last fetch.
     #[tracing::instrument(skip_all, fields(dir = %dir.display()))]
     pub fn background_fetch(&self, dir: &Path) -> io::Result<ProcessOutput> {
-        let ssh = self.batch_ssh_command(dir);
-        let mut last = ProcessOutput {
+        let nothing = ProcessOutput {
             exit_code: Some(0),
             stdout: String::new(),
             stderr: String::new(),
         };
-        let mut failed = None;
-        for remote in self.remotes_to_fetch(dir)? {
-            let mut cmd = self.command(dir);
-            if let Some(ssh) = &ssh {
-                cmd.env("GIT_SSH_COMMAND", ssh);
-            }
-            for setting in BACKGROUND_FETCH_CONFIG {
-                cmd.args(["-c", setting]);
-            }
-            cmd.args(["fetch", "--prune"]);
-            if !self.is_ssh_remote(dir, &remote) {
-                cmd.arg("--upload-pack=git-upload-pack");
-            }
-            cmd.arg("--").arg(&remote);
-            last = Self::output(cmd)?;
-            if !last.success() && failed.is_none() {
-                failed = Some(last.clone());
-            }
+        let Some(remote) = self.upstream_remote(dir)? else {
+            return Ok(nothing);
+        };
+        if !self.remotes_to_fetch(dir)?.contains(&remote) {
+            return Ok(nothing);
         }
-        Ok(failed.unwrap_or(last))
+        let mut cmd = self.command(dir);
+        if let Some(ssh) = self.batch_ssh_command(dir) {
+            cmd.env("GIT_SSH_COMMAND", ssh);
+        }
+        for setting in BACKGROUND_FETCH_CONFIG {
+            cmd.args(["-c", setting]);
+        }
+        cmd.args(["fetch", "--prune"]);
+        if !self.is_ssh_remote(dir, &remote) {
+            cmd.arg("--upload-pack=git-upload-pack");
+        }
+        cmd.arg("--").arg(&remote);
+        Self::output(cmd)
+    }
+
+    /// The remote the checked-out branch pulls from; `None` on a detached
+    /// HEAD, without upstream, or with one on the repository itself (`.`).
+    fn upstream_remote(&self, dir: &Path) -> io::Result<Option<String>> {
+        let out = self.query(
+            dir,
+            &[
+                "for-each-ref",
+                "--format=%(HEAD)%(upstream:remotename)",
+                "refs/heads",
+            ],
+        )?;
+        Ok(out
+            .stdout
+            .lines()
+            .find_map(|line| line.strip_prefix('*'))
+            .filter(|remote| !remote.is_empty() && *remote != ".")
+            .map(str::to_owned))
     }
 
     /// Whether `remote` is reached over SSH, judged by the URL git really uses
@@ -506,6 +523,198 @@ mod tests {
         assert_eq!(files_of("HEAD~1^2"), "x.txt\n");
     }
 
+    /// A repository for taking things out of commits: the first commit
+    /// writes a.txt and r.txt, the second changes a.txt and adds n.txt and
+    /// gone.txt, the third deletes gone.txt, the newest adds c.txt and
+    /// e.txt. A staged new file, a staged change and an unstaged one in
+    /// other files lie around.
+    fn take_out_repo() -> TestRepo {
+        let repo = TestRepo::new();
+        repo.write("r.txt", "r\n");
+        repo.git(&["add", "r.txt"]);
+        repo.commit("a.txt", "1\n2\n3\n4\n5\n6\n7\n8\n9\n");
+        repo.write("a.txt", "1\nTWO\n3\n4\n5\n6\n7\n8\n9\nten\n");
+        repo.write("n.txt", "n1\nn2\n");
+        repo.write("gone.txt", "g1\ng2\ng3\n");
+        repo.git(&["add", "a.txt", "n.txt", "gone.txt"]);
+        repo.git(&["commit", "-q", "-m", "second"]);
+        repo.git(&["rm", "-q", "gone.txt"]);
+        repo.git(&["commit", "-q", "-m", "third"]);
+        repo.write("e.txt", "e\n");
+        repo.git(&["add", "e.txt"]);
+        repo.commit("c.txt", "c\n");
+        repo.write("s.txt", "s\n");
+        repo.write("e.txt", "e\nstaged\n");
+        repo.git(&["add", "s.txt", "e.txt"]);
+        repo.write("c.txt", "c\nmore\n");
+        repo
+    }
+
+    #[test]
+    fn files_and_lines_are_taken_out_of_a_commit_and_stay_in_the_working_tree() {
+        use crate::domain::patch::{changed_lines, lines_patch};
+        use crate::domain::rewrite::{take_out_diff_args, take_out_steps};
+        let repo = take_out_repo();
+        let runner = isolated_runner();
+        let file = repo.path().with_file_name("take-out.patch");
+        let patch = file.to_string_lossy().into_owned();
+        let hash_of = |rev: &str| repo.git(&["rev-parse", rev]).trim().to_owned();
+        let subjects = || repo.git(&["log", "--format=%s"]);
+        let files_of = |rev: &str| {
+            repo.git(&[
+                "-c",
+                "log.showRoot=true",
+                "show",
+                "--format=",
+                "--name-only",
+                rev,
+            ])
+        };
+        let status = || repo.git(&["status", "--porcelain"]);
+        let read = |name: &str| std::fs::read_to_string(repo.path().join(name)).unwrap();
+        let run_all = |steps: Vec<Vec<String>>| {
+            for step in steps {
+                let out = runner.run(repo.path(), &step).unwrap();
+                assert!(out.success(), "{step:?}: {out:?}");
+            }
+        };
+        let diff_of = |hash: &str, path: &str| {
+            repo.git(&[
+                "-c",
+                "log.showRoot=true",
+                "show",
+                "--format=",
+                "--patch",
+                "--no-renames",
+                hash,
+                "--",
+                path,
+            ])
+        };
+
+        // The query must not leave the first commit's files out.
+        repo.git(&["config", "log.showRoot", "false"]);
+
+        // A whole file the older commit added: out of it, and back as a
+        // staged new file; the other files keep their changes, the staged
+        // new one staged, the staged change unstaged, as the rebase's put
+        // aside brings them back.
+        let second = hash_of("HEAD~2");
+        let mut steps = vec![take_out_diff_args(&second, &patch, &["n.txt"])];
+        steps.extend(take_out_steps(&second, &patch, &["n.txt"], false, false));
+        run_all(steps);
+        assert_eq!(subjects(), "c.txt\nthird\nsecond\na.txt\n");
+        assert_eq!(files_of("HEAD~2"), "a.txt\ngone.txt\n");
+        assert_eq!(read("n.txt"), "n1\nn2\n");
+        assert_eq!(status(), " M c.txt\n M e.txt\nA  n.txt\nA  s.txt\n");
+        assert_eq!(read("e.txt"), "e\nstaged\n");
+        assert_eq!(files_of("HEAD"), "c.txt\ne.txt\n");
+        assert_eq!(repo.git(&["stash", "list"]), "");
+        assert!(!repo.path().join(".git/rebase-merge").exists());
+        repo.git(&["rm", "-q", "-f", "n.txt"]);
+
+        // One added line of a.txt, picked in the diff: the commit keeps
+        // the other changes, the line comes back unstaged.
+        let second = hash_of("HEAD~2");
+        let diff = diff_of(&second, "a.txt");
+        let changed = changed_lines(&diff);
+        let ten = changed
+            .iter()
+            .copied()
+            .find(|&at| diff.lines().nth(at) == Some("+ten"))
+            .unwrap();
+        let text = lines_patch("a.txt", &diff, &[ten].into()).unwrap();
+        std::fs::write(&file, text).unwrap();
+        run_all(take_out_steps(&second, &patch, &["a.txt"], false, false));
+        assert_eq!(
+            repo.git(&["show", "HEAD~2:a.txt"]),
+            "1\nTWO\n3\n4\n5\n6\n7\n8\n9\n"
+        );
+        assert_eq!(read("a.txt"), "1\nTWO\n3\n4\n5\n6\n7\n8\n9\nten\n");
+        assert_eq!(status(), " M a.txt\n M c.txt\n M e.txt\nA  s.txt\n");
+        repo.git(&["checkout", "--", "a.txt"]);
+
+        // Some lines of the file the third commit deleted: they stay in
+        // the commit's tree before it, the third deletes what is left.
+        let third = hash_of("HEAD~1");
+        let diff = diff_of(&third, "gone.txt");
+        let g2 = diff.lines().position(|l| l == "-g2").unwrap();
+        let text = lines_patch("gone.txt", &diff, &[g2].into()).unwrap();
+        std::fs::write(&file, text).unwrap();
+        run_all(take_out_steps(&third, &patch, &["gone.txt"], false, false));
+        assert_eq!(repo.git(&["show", "HEAD~1:gone.txt"]), "g2\n");
+        assert_eq!(repo.git(&["show", "HEAD~2:gone.txt"]), "g1\ng2\ng3\n");
+        assert!(!repo.path().join("gone.txt").exists());
+        assert_eq!(status(), " M c.txt\n M e.txt\n D gone.txt\nA  s.txt\n");
+        repo.git(&["checkout", "--", "gone.txt"]);
+
+        // The first commit of the repository: a line out of it.
+        let root = hash_of("HEAD~3");
+        let diff = diff_of(&root, "a.txt");
+        let nine = diff.lines().position(|l| l == "+9").unwrap();
+        let text = lines_patch("a.txt", &diff, &[nine].into()).unwrap();
+        std::fs::write(&file, text).unwrap();
+        run_all(take_out_steps(&root, &patch, &["a.txt"], false, true));
+        assert_eq!(
+            repo.git(&["show", "HEAD~3:a.txt"]),
+            "1\n2\n3\n4\n5\n6\n7\n8\n"
+        );
+        assert_eq!(read("a.txt"), "1\nTWO\n3\n4\n5\n6\n7\n8\n9\n");
+        assert_eq!(subjects(), "c.txt\nthird\nsecond\na.txt\n");
+        repo.git(&["checkout", "--", "a.txt"]);
+
+        // A whole file out of the first commit.
+        let root = hash_of("HEAD~3");
+        let mut steps = vec![take_out_diff_args(&root, &patch, &["r.txt"])];
+        steps.extend(take_out_steps(&root, &patch, &["r.txt"], false, true));
+        run_all(steps);
+        assert_eq!(files_of("HEAD~3"), "a.txt\n");
+        assert_eq!(read("r.txt"), "r\n");
+        assert_eq!(status(), " M c.txt\n M e.txt\nA  r.txt\nA  s.txt\n");
+        repo.git(&["rm", "-q", "-f", "r.txt"]);
+
+        // The newest commit is amended, and keeps its message.
+        let newest = hash_of("HEAD");
+        let mut steps = vec![take_out_diff_args(&newest, &patch, &["c.txt"])];
+        steps.extend(take_out_steps(&newest, &patch, &["c.txt"], true, false));
+        // c.txt has a change that is not committed: that is refused first.
+        let out = runner.run(repo.path(), &steps[0]).unwrap();
+        assert!(out.success(), "{out:?}");
+        let out = runner.run(repo.path(), &steps[1]).unwrap();
+        assert!(!out.success(), "{out:?}");
+        repo.git(&["checkout", "--", "c.txt"]);
+        // What is staged in other files stays staged.
+        repo.git(&["add", "e.txt"]);
+        run_all(steps);
+        assert_eq!(subjects(), "c.txt\nthird\nsecond\na.txt\n");
+        assert_eq!(files_of("HEAD"), "e.txt\n");
+        assert_eq!(status(), "M  e.txt\nA  s.txt\n?? c.txt\n");
+        assert_eq!(read("c.txt"), "c\n");
+    }
+
+    #[test]
+    fn a_line_that_was_changed_since_is_not_taken_out_and_nothing_changes() {
+        use crate::domain::patch::lines_patch;
+        use crate::domain::rewrite::take_out_steps;
+        let repo = take_out_repo();
+        repo.git(&["reset", "-q"]);
+        std::fs::remove_file(repo.path().join("s.txt")).unwrap();
+        repo.git(&["checkout", "--", "c.txt", "e.txt"]);
+        // The newest commit changes the line the second added.
+        repo.commit("a.txt", "1\nTWO\n3\n4\n5\n6\n7\n8\n9\nTEN\n");
+        let second = repo.git(&["rev-parse", "HEAD~3"]).trim().to_owned();
+        let head = repo.git(&["rev-parse", "HEAD"]);
+        let diff = repo.git(&["show", "--format=", "--patch", &second, "--", "a.txt"]);
+        let ten = diff.lines().position(|l| l == "+ten").unwrap();
+        let file = repo.path().with_file_name("take-out.patch");
+        std::fs::write(&file, lines_patch("a.txt", &diff, &[ten].into()).unwrap()).unwrap();
+        let steps = take_out_steps(&second, &file.to_string_lossy(), &["a.txt"], false, false);
+        let out = isolated_runner().run(repo.path(), &steps[0]).unwrap();
+        assert!(!out.success(), "{out:?}");
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    }
+
     #[test]
     fn ssh_command_gets_batch_mode() {
         let repo = TestRepo::new();
@@ -663,37 +872,45 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn background_fetch_covers_every_remote_but_the_skipped_ones() {
+    fn background_fetch_takes_only_the_upstream_remote() {
         let (remote, pusher, clone) = remote_pusher_and_clone();
         let url = remote.path().to_string_lossy().into_owned();
         clone.git(&["remote", "add", "second", &url]);
-        clone.git(&["remote", "add", "skipped", &url]);
-        clone.git(&["config", "remote.skipped.skipFetchAll", "yes"]);
-        clone.git(&["remote", "add", "old-skip", &url]);
-        clone.git(&["config", "remote.old-skip.skipDefaultUpdate", "true"]);
         let head = advance(&pusher, "two.txt");
 
         let out = isolated_runner().background_fetch(clone.path()).unwrap();
         assert!(out.success(), "{out:?}");
-        for name in ["origin", "second"] {
-            let fetched = clone.git(&["rev-parse", &format!("{name}/main")]);
-            assert_eq!(fetched.trim(), head, "{name}");
-        }
-        for name in ["skipped", "old-skip"] {
-            let refs = clone.git(&["for-each-ref", &format!("refs/remotes/{name}")]);
-            assert_eq!(refs, "", "{name} was fetched");
-        }
+        assert_eq!(clone.git(&["rev-parse", "origin/main"]).trim(), head);
+        let refs = clone.git(&["for-each-ref", "refs/remotes/second"]);
+        assert_eq!(refs, "", "a remote that is no upstream was fetched");
+
+        // An upstream remote that `fetch --all` skips stays skipped.
+        clone.git(&["config", "remote.origin.skipFetchAll", "yes"]);
+        advance(&pusher, "three.txt");
+        assert!(
+            isolated_runner()
+                .background_fetch(clone.path())
+                .unwrap()
+                .success()
+        );
+        assert_eq!(clone.git(&["rev-parse", "origin/main"]).trim(), head);
     }
 
     #[cfg(unix)]
     #[test]
-    fn background_fetch_without_remotes_succeeds_and_a_failure_is_reported() {
+    fn background_fetch_without_upstream_succeeds_and_a_failure_is_reported() {
         let repo = TestRepo::new();
         repo.commit("a.txt", "a");
         let runner = isolated_runner();
         assert!(runner.background_fetch(repo.path()).unwrap().success());
 
         repo.git(&["remote", "add", "gone", "/does/not/exist.git"]);
+        assert!(
+            runner.background_fetch(repo.path()).unwrap().success(),
+            "a remote that is no upstream is not fetched"
+        );
+        repo.git(&["config", "branch.main.remote", "gone"]);
+        repo.git(&["config", "branch.main.merge", "refs/heads/main"]);
         let out = runner.background_fetch(repo.path()).unwrap();
         assert!(!out.success());
         assert!(!out.stderr.is_empty());
@@ -701,14 +918,20 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn background_fetch_continues_after_a_failing_remote() {
+    fn background_fetch_skips_a_detached_head_and_a_local_upstream() {
         let (_remote, pusher, clone) = remote_pusher_and_clone();
-        // Sorts before `origin`, so it is fetched (and fails) first.
-        clone.git(&["remote", "add", "broken", "/does/not/exist.git"]);
-        let head = advance(&pusher, "two.txt");
+        let before = clone.git(&["rev-parse", "origin/main"]);
+        advance(&pusher, "two.txt");
+
+        clone.git(&["checkout", "-q", "--detach"]);
         let out = isolated_runner().background_fetch(clone.path()).unwrap();
-        assert!(!out.success(), "the failure is the result");
-        assert_eq!(clone.git(&["rev-parse", "origin/main"]).trim(), head);
+        assert!(out.success(), "{out:?}");
+        assert_eq!(clone.git(&["rev-parse", "origin/main"]), before);
+
+        clone.git(&["checkout", "-q", "-b", "topic", "--track", "main"]);
+        let out = isolated_runner().background_fetch(clone.path()).unwrap();
+        assert!(out.success(), "{out:?}");
+        assert_eq!(clone.git(&["rev-parse", "origin/main"]), before);
     }
 
     #[cfg(unix)]
@@ -725,6 +948,8 @@ mod tests {
             &format!("ext::{}", script.display()),
         ]);
         clone.git(&["config", "protocol.ext.allow", "always"]);
+        // The branch pulls from it, so the background fetch takes it.
+        clone.git(&["config", "branch.main.remote", "evil"]);
 
         // The repository's own config allows it: a user fetch runs the command.
         fetch_as_user(&clone);

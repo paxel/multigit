@@ -1687,6 +1687,24 @@ fn settings_rows_step_within_their_ranges() {
     assert_eq!(app.config.fetch_interval_secs, before + 10);
     press(&mut app, KeyCode::Char('h'));
     assert_eq!(app.config.fetch_interval_secs, before);
+    settings_to(&mut app, Row::Autofetch);
+    assert!(shown(&screen(&mut app, 100, 40), "[x] Autofetch"));
+    press(&mut app, KeyCode::Enter);
+    assert!(!app.config.autofetch);
+    assert!(shown(&screen(&mut app, 100, 40), "[ ] Autofetch"));
+    settings_to(&mut app, Row::FetchCap);
+    press(&mut app, KeyCode::Right);
+    assert_eq!(app.config.fetch_cap_per_hour, 130);
+    app.config.fetch_cap_per_hour = 10;
+    press(&mut app, KeyCode::Left);
+    assert_eq!(app.config.fetch_cap_per_hour, 10, "not below 10");
+    settings_to(&mut app, Row::FetchPause);
+    assert!(shown(&screen(&mut app, 100, 40), "15 min"));
+    app.config.fetch_pause_mins = 1;
+    press(&mut app, KeyCode::Left);
+    assert_eq!(app.config.fetch_pause_mins, 1, "not below a minute");
+    press(&mut app, KeyCode::Right);
+    assert_eq!(app.config.fetch_pause_mins, 2);
     settings_to(&mut app, Row::ScanDepth);
     app.config.scan_depth = 1;
     press(&mut app, KeyCode::Left);
@@ -2994,6 +3012,47 @@ fn the_repository_view_takes_clicks_on_its_head_and_tab_lines() {
 }
 
 #[test]
+fn the_commits_tab_names_the_rewrite_keys_and_takes_their_clicks() {
+    let (mut app, _backend) = dirty_view();
+    let rewrites = ["W reword", "D drop", "F fixup"];
+    let lines = screen(&mut app, 100, 30);
+    for key in rewrites {
+        assert!(!shown(&lines, key), "only the Commits tab names {key}");
+    }
+    press(&mut app, KeyCode::Char('2'));
+    // They come last: a narrow line cuts them first.
+    let lines = screen(&mut app, 120, 30);
+    let at = |label: &str| column_of(&lines[0], label);
+    assert!(at("y copy") < at("W reword"));
+    assert!(at("W reword") < at("D drop"));
+    assert!(at("D drop") < at("F fixup"));
+    // A click on a key is the key: W opens the commit box on the commit.
+    click(&mut app, at("W reword") + 1, 0);
+    crate::app::tests::settle(&mut app, |a| a.commit_dialog.is_some());
+    let lines = screen(&mut app, 100, 30);
+    assert!(shown(&lines, " Reword aaaabbb "));
+}
+
+#[test]
+fn a_click_on_the_repository_views_top_takes_the_keys_back_from_the_pane() {
+    use crate::domain::details::RepoTab;
+    let (mut app, _) = dirty_view();
+    let tab = |app: &App| app.repo_view.as_ref().unwrap().tab;
+    press(&mut app, KeyCode::Char('1'));
+    click_label(&mut app, "Tab pane");
+    assert!(app.gui.pane_focus);
+    click_label(&mut app, " 2 Commits ");
+    assert!(!app.gui.pane_focus, "the list has the keys again");
+    assert_eq!(tab(&app), RepoTab::Commits);
+    click_label(&mut app, "Tab pane");
+    assert!(app.gui.pane_focus);
+    let tree = app.repo_view.as_ref().unwrap().tree;
+    click_label(&mut app, if tree { "` flat" } else { "` tree" });
+    assert!(!app.gui.pane_focus);
+    assert_eq!(app.repo_view.as_ref().unwrap().tree, !tree);
+}
+
+#[test]
 fn the_wheel_scrolls_what_lies_under_it_and_reads_the_history_on() {
     let backend = Arc::new(FakeBackend::default());
     *backend.details.lock().unwrap() = Some(Default::default());
@@ -3730,6 +3789,192 @@ fn shift_w_rewords_and_shift_d_drops_the_commit_of_the_row_after_asking() {
 }
 
 #[test]
+fn a_in_the_files_tab_picks_the_commit_to_amend_into() {
+    use crate::domain::details::{RepoTab, parse_log};
+    use crate::domain::staging::FileState;
+    let (mut app, backend) = repo_app();
+    if let Some(details) = backend.details.lock().unwrap().as_mut() {
+        details.commits = parse_log(
+            "aaaabbbb\taaaabbb\tAda Lovelace\t1700000000\t2023-11-14 22:13\t\tFix the thing\tccccdddd\n\
+             ccccdddd\tccccddd\tAda Lovelace\t1600000000\t2020-09-13 12:26\t\tMerge side\teeee0000 ffff1111\n\
+             eeee0000\teeee000\tAda Lovelace\t1500000000\t2017-07-14 02:40\t\tOlder one\t99990000\n\
+             99990000\t9999000\tAda Lovelace\t1400000000\t2014-05-13 16:53\t\tFirst\t\n",
+        );
+    }
+    let snap = snapshot(Counts::default(), Upstream::None, &["main"]);
+    let on_main = |app: &mut App| {
+        *backend.snapshot.lock().unwrap() = Some(snap.clone());
+        app.cards[0].probe = Some(Ok(snap.clone()));
+    };
+    let ran = |at: usize| backend.runs.lock().unwrap()[at].1.join(" ");
+    let heading = "Pick the commit to amend into: Enter picks, Esc cancels";
+    on_main(&mut app);
+    open_view(&mut app);
+    press(&mut app, KeyCode::Char('1'));
+    assert!(shown(&screen(&mut app, 200, 30), "a amend into"));
+
+    // Nothing staged: it asks first; Enter stages everything and the
+    // Commits tab waits for the commit.
+    press(&mut app, KeyCode::Char('a'));
+    let (_, question) = app.confirm.clone().expect("the question").ask.unwrap();
+    assert_eq!(question, "Nothing staged. Stage all changes and amend?");
+    press(&mut app, KeyCode::Enter);
+    assert!(app.amend_picking());
+    assert_eq!(app.repo_view.as_ref().unwrap().tab, RepoTab::Commits);
+    settle_runs(&mut app, &backend, 1);
+    assert_eq!(ran(0), "add --all");
+    let lines = screen(&mut app, 200, 30);
+    assert!(shown(&lines, heading));
+    assert!(shown(&lines, "Esc cancel"));
+
+    // What git staged is read.
+    if let Some(details) = backend.details.lock().unwrap().as_mut() {
+        details.states.insert(
+            "src/main.rs".into(),
+            FileState {
+                index: 'M',
+                worktree: '.',
+            },
+        );
+    }
+    app.refresh_repo_view();
+    crate::app::tests::settle(
+        &mut app,
+        |a| matches!(&a.repo_view.as_ref().unwrap().details, Some(Ok(d)) if !d.states.is_empty()),
+    );
+    on_main(&mut app);
+
+    // Enter on a merge does nothing; Esc cancels and the view stays.
+    put_cursor(&mut app, "Merge side");
+    press(&mut app, KeyCode::Enter);
+    assert!(app.amend_picking());
+    press(&mut app, KeyCode::Esc);
+    assert!(!app.amend_picking());
+    assert!(app.repo_view.is_some());
+    assert!(!shown(&screen(&mut app, 200, 30), heading));
+
+    // Enter on the first commit of the repository amends it.
+    press(&mut app, KeyCode::Char('1'));
+    press(&mut app, KeyCode::Char('a'));
+    assert!(app.confirm.is_none());
+    assert!(app.amend_picking());
+    put_cursor(&mut app, "First");
+    press(&mut app, KeyCode::Enter);
+    assert!(!app.amend_picking());
+    settle_runs(&mut app, &backend, 3);
+    assert_eq!(ran(1), "commit --message fixup! 99990000");
+    assert_eq!(
+        ran(2),
+        "-c sequence.editor=true rebase -i --autosquash --autostash --rebase-merges --root"
+    );
+
+    // A click on a commit picks it too.
+    on_main(&mut app);
+    press(&mut app, KeyCode::Char('1'));
+    press(&mut app, KeyCode::Char('a'));
+    screen(&mut app, 120, 30);
+    let list = app.gui.list_area;
+    let row = u16::try_from(row_of(&app, "Older one")).unwrap();
+    click(&mut app, list.x + 1, list.y + row);
+    assert!(!app.amend_picking());
+    settle_runs(&mut app, &backend, 5);
+    assert_eq!(ran(3), "commit --message fixup! eeee0000");
+}
+
+#[test]
+fn x_in_the_commit_pane_removes_the_file_or_the_lines_picked_with_shift_arrows() {
+    let (mut app, backend) = repo_app();
+    // What the card reads again after a command.
+    *backend.snapshot.lock().unwrap() =
+        Some(snapshot(Counts::default(), Upstream::None, &["main"]));
+    app.config.file_tree = false;
+    open_view(&mut app);
+    press(&mut app, KeyCode::Enter);
+    settle_diff(&mut app);
+    let pane_row = |app: &App, text: &str| {
+        super::repo::pane_rows(app.repo_view.as_ref().unwrap())
+            .iter()
+            .position(|row| row.line.to_string().contains(text))
+            .unwrap()
+    };
+    let picked = |app: &App| {
+        app.repo_view
+            .as_ref()
+            .unwrap()
+            .picked_lines
+            .as_ref()
+            .map(|p| p.lines.len())
+    };
+    let ran = |at: usize| backend.runs.lock().unwrap()[at].1.join(" ");
+    let shift = |app: &mut App, code: KeyCode| {
+        on_event(app, Event::Key(KeyEvent::new(code, KeyModifiers::SHIFT)));
+    };
+    press(&mut app, KeyCode::Tab);
+    let lines = screen(&mut app, 250, 34);
+    assert!(shown(&lines, "x remove from commit"), "{lines:#?}");
+
+    // src/main.rs has uncommitted changes: refused.
+    app.gui.pane_cursor = pane_row(&app, "M src/main.rs");
+    press(&mut app, KeyCode::Char('x'));
+    assert_eq!(
+        app.toasts.last().map(|t| t.text.as_str()),
+        Some("src/main.rs has uncommitted changes; commit or stash them first.")
+    );
+    assert!(backend.runs.lock().unwrap().is_empty());
+
+    // docs/new.md has none: out of the newest commit, by an amend.
+    app.gui.pane_cursor = pane_row(&app, "A docs/new.md");
+    press(&mut app, KeyCode::Char('x'));
+    settle_runs(&mut app, &backend, 4);
+    assert!(
+        ran(0).starts_with("-c log.showRoot=true --literal-pathspecs show "),
+        "{}",
+        ran(0)
+    );
+    assert!(ran(0).ends_with(" -- docs/new.md"), "{}", ran(0));
+    assert!(
+        ran(2).starts_with("--literal-pathspecs commit --amend"),
+        "{}",
+        ran(2)
+    );
+
+    // Lines: Shift and an arrow pick them, a plain arrow lets them go.
+    if let Some(details) = backend.details.lock().unwrap().as_mut() {
+        details.files.clear();
+    }
+    app.refresh_repo_view();
+    crate::app::tests::settle(
+        &mut app,
+        |app| matches!(&app.repo_view.as_ref().unwrap().details, Some(Ok(d)) if d.files.is_empty()),
+    );
+    settle_diff(&mut app);
+    app.gui.pane_cursor = pane_row(&app, "M src/main.rs");
+    press(&mut app, KeyCode::Enter);
+    crate::app::tests::settle(&mut app, |app| {
+        app.repo_view
+            .as_ref()
+            .is_some_and(|v| v.unfolded.values().any(Option::is_some))
+    });
+    app.gui.pane_cursor = pane_row(&app, "-before");
+    shift(&mut app, KeyCode::Down);
+    assert_eq!(picked(&app), Some(2));
+    assert_eq!(app.gui.pane_cursor, pane_row(&app, "+after in src/main.rs"));
+    shift(&mut app, KeyCode::Up);
+    assert_eq!(picked(&app), Some(1));
+    press(&mut app, KeyCode::Down);
+    assert_eq!(picked(&app), None);
+    // x on a line that is not picked takes that line alone.
+    app.gui.pane_cursor = pane_row(&app, "-before");
+    press(&mut app, KeyCode::Char('x'));
+    settle_runs(&mut app, &backend, 7);
+    assert!(
+        ran(4).starts_with("apply --whitespace=nowarn --index -R "),
+        "{}",
+        ran(4)
+    );
+}
+
+#[test]
 fn shift_m_amends_the_commit_of_the_row_with_what_is_staged() {
     use super::state::Mode;
     use crate::domain::details::{parse_log, parse_reflog};
@@ -4246,7 +4491,7 @@ fn the_wheel_moves_the_settings_cursor_and_not_the_board() {
     let selected = app.gui.selected.clone();
     assert_eq!(settings_at(&app), Row::FetchInterval);
     wheel(&mut app, true, 5, 5);
-    assert_eq!(settings_at(&app), Row::Theme);
+    assert_eq!(settings_at(&app), Row::FetchPause);
     wheel(&mut app, false, 5, 5);
     assert_eq!(settings_at(&app), Row::FetchInterval);
     assert_eq!(app.gui.selected, selected);
@@ -5015,4 +5260,49 @@ fn n_and_u_mark_and_filter_new_and_gone_rows_and_m_runs_publish_and_back_to_main
     }
     assert_eq!(app.log.len(), runs);
     assert_eq!(count(), 2);
+}
+
+#[test]
+fn the_teach_box_shows_what_runs_and_settings_switch_it_on_and_show_all_again() {
+    use super::settings::Row;
+    let backend = Arc::new(FakeBackend::default());
+    let mut app = app_on_front::<Tui>(backend.clone(), Arc::new(FakeDesktop::default()), None);
+    app.cards
+        .push(card("alpha", Counts::default(), Upstream::None));
+
+    // Settings switch teach mode on.
+    press(&mut app, KeyCode::Char('S'));
+    let lines = screen(&mut app, 100, 40);
+    assert!(shown(&lines, "[ ] Teach mode"));
+    settings_to(&mut app, Row::Teach);
+    press(&mut app, KeyCode::Enter);
+    assert!(app.config.teach);
+    press(&mut app, KeyCode::Esc);
+
+    // A switch from the card's menu shows its teach box; Esc cancels.
+    let repo = PathBuf::from("/repos/alpha");
+    app.run_entry("switch main", repo.clone());
+    let lines = screen(&mut app, 100, 30);
+    assert!(shown(&lines, " Switch to a branch "));
+    assert!(shown(&lines, "git switch main"));
+    assert!(shown(&lines, "Switches to the branch"));
+    nothing_reaches_the_board(&mut app);
+    press(&mut app, KeyCode::Esc);
+    assert!(app.teach.is_none());
+    assert!(backend.runs.lock().unwrap().is_empty());
+
+    // Enter runs, and the action is seen.
+    app.run_entry("switch main", repo.clone());
+    click_label(&mut app, "Enter runs");
+    assert!(app.teach.is_none());
+    crate::app::tests::settle(&mut app, |_| backend.runs.lock().unwrap().len() == 1);
+    assert!(app.config.taught.contains("switch"));
+
+    // Show all again in Settings.
+    press(&mut app, KeyCode::Char('S'));
+    let lines = screen(&mut app, 100, 40);
+    assert!(shown(&lines, "Show all again (1 seen)"));
+    settings_to(&mut app, Row::TeachAgain);
+    press(&mut app, KeyCode::Enter);
+    assert!(app.config.taught.is_empty());
 }

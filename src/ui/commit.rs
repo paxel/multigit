@@ -44,6 +44,8 @@ impl App {
             return;
         };
         let (mut send, mut cancel) = (false, false);
+        // The teach box over the dialog has the keys.
+        let teaching = self.teach.is_some();
         egui::Modal::new(egui::Id::unique("commit-dialog")).show(ui.ctx(), |ui| {
             ui.set_width(600.0);
             ui.heading(dialog.title());
@@ -64,7 +66,7 @@ impl App {
                 .desired_width(f32::INFINITY)
                 .layouter(&mut layouter)
                 .show(ui);
-            if dialog.running.is_none() && !output.response.has_focus() && !send {
+            if dialog.running.is_none() && !teaching && !output.response.has_focus() && !send {
                 output.response.request_focus();
                 // The cursor after what was written in, the ticket key.
                 let id = egui::Id::unique("commit-text");
@@ -109,10 +111,13 @@ impl App {
                     ui.spinner();
                 }
             });
-            if ui.input(|i| i.key_pressed(Key::Escape)) {
+            if !teaching && ui.input(|i| i.key_pressed(Key::Escape)) {
                 cancel = true;
             }
         });
+        if teaching {
+            return;
+        }
         if send {
             self.send_commit();
         } else if cancel {

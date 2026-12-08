@@ -136,6 +136,9 @@ pub struct PendingRun {
     pub ask: Option<(String, String)>,
     /// The commit dialog opens when it is confirmed.
     pub commit_after: bool,
+    /// The Commits tab waits for the commit to amend into when it is
+    /// confirmed.
+    pub pick_after: bool,
 }
 
 /// What follows when a run started from the repository view ends.
@@ -332,6 +335,9 @@ pub struct RepoView {
     /// The commit that waits to be melded into its parent, by its hash,
     /// until git said what the question about the message needs.
     pub meld_wanted: Option<String>,
+    /// "Amend into…": the Commits tab waits for the commit that takes
+    /// what is staged.
+    pub amend_picking: bool,
 }
 
 impl RepoView {
@@ -1066,6 +1072,7 @@ impl<G: Default> App<G> {
             amend_wanted: false,
             rewrite_wanted: None,
             meld_wanted: None,
+            amend_picking: false,
         });
         self.engine.load_details(repo.to_path_buf(), 0);
     }
@@ -1185,6 +1192,8 @@ impl<G: Default> App<G> {
         view.selected = held.clone();
         view.amend_wanted = false;
         view.rewrite_wanted = None;
+        // Picking the commit to amend into is done in the Commits tab.
+        view.amend_picking &= tab == RepoTab::Commits;
         view.diff = None;
         view.unfolded.clear();
         view.commit_closed.clear();
@@ -1420,6 +1429,7 @@ impl<G: Default> App<G> {
                 repos: vec![repo.to_path_buf()],
                 ask: Some((STASH_AND_CHECK_OUT.to_owned(), stash_question(&why))),
                 commit_after: false,
+                pick_after: false,
             });
         }
         // The same offer on the way back to main, which says itself when
@@ -1444,6 +1454,7 @@ impl<G: Default> App<G> {
                 repos: vec![repo.to_path_buf()],
                 ask: Some((STASH_AND_CHECK_OUT.to_owned(), stash_question(why))),
                 commit_after: false,
+                pick_after: false,
             });
         }
         // The numbers Pull went by were old: the upstream moved meanwhile.
@@ -1854,6 +1865,7 @@ impl<G: Default> App<G> {
                     repos,
                     ask: None,
                     commit_after: false,
+                    pick_after: false,
                 });
             }
             return;
@@ -1872,6 +1884,7 @@ impl<G: Default> App<G> {
             repos,
             ask: None,
             commit_after: false,
+            pick_after: false,
         };
         if destructive {
             self.confirm = Some(pending);
@@ -1900,6 +1913,9 @@ impl<G: Default> App<G> {
         if run.commit_after {
             self.open_commit_dialog();
         }
+        if run.pick_after {
+            self.pick_amend_target();
+        }
         id
     }
 
@@ -1918,6 +1934,7 @@ impl<G: Default> App<G> {
             repos: vec![repo],
             ask: None,
             commit_after: false,
+            pick_after: false,
         })
     }
 
@@ -2059,6 +2076,7 @@ impl<G: Default> App<G> {
                     repos: vec![repo],
                     ask: Some(force_push_question(&branch, &upstream, behind)),
                     commit_after: false,
+                    pick_after: false,
                 });
             }
             Push::Publish(remote) => {
@@ -2133,6 +2151,7 @@ impl<G: Default> App<G> {
                 format!("Nothing is staged. Stage {files} (git add -A) and commit?"),
             )),
             commit_after: true,
+            pick_after: false,
         });
     }
 
@@ -2347,6 +2366,7 @@ impl<G: Default> App<G> {
                 repos: vec![view.repo.clone()],
                 ask: Some((act.label().to_owned(), question)),
                 commit_after: false,
+                pick_after: false,
             });
             return;
         }
@@ -2462,6 +2482,7 @@ impl<G: Default> App<G> {
                 repos: vec![view.repo.clone()],
                 ask: Some(("Drop stash".to_owned(), question)),
                 commit_after: false,
+                pick_after: false,
             });
             return;
         }
@@ -2504,6 +2525,7 @@ impl<G: Default> App<G> {
                 repos: vec![view.repo.clone()],
                 ask: Some(hard_reset_question(hash, files)),
                 commit_after: false,
+                pick_after: false,
             });
             return;
         }
@@ -2661,6 +2683,7 @@ impl<G: Default> App<G> {
                     repos: vec![repo],
                     ask: Some(drop_question(&hash, &subject, warning.as_deref())),
                     commit_after: false,
+                    pick_after: false,
                 });
             }
             RewriteAct::AmendStaged => {
@@ -2676,6 +2699,7 @@ impl<G: Default> App<G> {
                             repos: vec![repo],
                             ask: Some(amend_staged_question(&hash, &warning)),
                             commit_after: false,
+                            pick_after: false,
                         });
                     }
                     None => {
@@ -2683,6 +2707,90 @@ impl<G: Default> App<G> {
                     }
                 }
             }
+        }
+    }
+
+    /// "Amend into…" in the Files tab: the Commits tab waits for the
+    /// commit that takes what is staged. With nothing staged it first
+    /// offers to stage everything; the picking starts once that is
+    /// confirmed.
+    pub fn start_amend_into(&mut self) {
+        let Some(view) = &self.repo_view else {
+            return;
+        };
+        let Some(Ok(details)) = &view.details else {
+            return;
+        };
+        if !self.can_reset() {
+            self.toast(
+                "Cannot amend: no branch is checked out, or a rebase or merge is in progress",
+            );
+            return;
+        }
+        if details.states.values().any(|s| s.staged()) {
+            self.pick_amend_target();
+            return;
+        }
+        if details.files.is_empty() {
+            self.toast("Nothing to amend: the working tree is clean");
+            return;
+        }
+        self.confirm = Some(PendingRun {
+            command: "add --all".to_owned(),
+            job: Job::Steps(vec![vec!["add".to_owned(), "--all".to_owned()]]),
+            repos: vec![view.repo.clone()],
+            ask: Some((
+                "Nothing staged".to_owned(),
+                "Nothing staged. Stage all changes and amend?".to_owned(),
+            )),
+            commit_after: false,
+            pick_after: true,
+        });
+    }
+
+    /// The Commits tab is shown and waits for the commit to amend into.
+    fn pick_amend_target(&mut self) {
+        self.switch_repo_tab(RepoTab::Commits);
+        if let Some(view) = &mut self.repo_view {
+            view.amend_picking = true;
+        }
+    }
+
+    /// Whether the Commits tab waits for the commit to amend into.
+    pub fn amend_picking(&self) -> bool {
+        self.repo_view.as_ref().is_some_and(|v| v.amend_picking)
+    }
+
+    /// Whether the commit `hash` can be picked to amend into: the Commits
+    /// tab waits for one, the branch can be rewritten and the commit is no
+    /// merge. The first commit of the repository can be picked.
+    pub fn can_pick_amend_into(&self, hash: &str) -> bool {
+        self.amend_picking() && self.can_rewrite_commit(RewriteAct::Reword, hash)
+    }
+
+    /// The commit `hash` is picked to amend into: what is staged goes into
+    /// it as "Amend with staged" does, a commit on the upstream branch
+    /// asking first. A commit that cannot be picked, a merge, changes
+    /// nothing; while what was staged is not read yet the picking goes on.
+    pub fn pick_amend_into(&mut self, hash: &str) {
+        if !self.can_pick_amend_into(hash) {
+            return;
+        }
+        if !self.can_rewrite_commit(RewriteAct::AmendStaged, hash) {
+            self.toast("Nothing is staged yet");
+            return;
+        }
+        if let Some(view) = &mut self.repo_view {
+            view.amend_picking = false;
+        }
+        self.start_rewrite(RewriteAct::AmendStaged, hash);
+    }
+
+    /// Esc while the Commits tab waits for the commit to amend into:
+    /// nothing is amended.
+    pub fn cancel_amend_pick(&mut self) {
+        if let Some(view) = &mut self.repo_view {
+            view.amend_picking = false;
         }
     }
 
@@ -2846,6 +2954,7 @@ impl<G: Default> App<G> {
                 repos: vec![view.repo.clone()],
                 ask: abort_question(state),
                 commit_after: false,
+                pick_after: false,
             });
             return;
         }
@@ -5815,6 +5924,140 @@ pub(crate) mod tests {
         app.start_rewrite(AmendStaged, "abab0000");
         assert!(!waits(&app));
         assert_eq!(runs().len(), 7);
+    }
+
+    #[test]
+    fn amend_into_waits_for_a_picked_commit_and_stages_all_first_when_asked() {
+        use crate::domain::details::{ChangeKind, RepoTab, parse_log};
+        use crate::domain::staging::FileState;
+        let backend = Arc::new(FakeBackend::default());
+        let lists = |index| Details {
+            commits: parse_log(
+                "aaaa1111\taaaa111\tAda\t4\tthen\t\tNewest\tbbbb2222\n\
+                 bbbb2222\tbbbb222\tAda\t3\tthen\t\tMerge side\tcccc3333 eeee5555\n\
+                 cccc3333\tcccc333\tAda\t2\tthen\t\tOlder one\tdddd4444\n\
+                 dddd4444\tdddd444\tAda\t1\tthen\t\tFirst\t\n",
+            ),
+            files: vec![FileChange {
+                path: "a.rs".into(),
+                kind: ChangeKind::Modified,
+            }],
+            states: [(
+                "a.rs".to_owned(),
+                FileState {
+                    index,
+                    worktree: 'M',
+                },
+            )]
+            .into(),
+            ..Details::default()
+        };
+        *backend.details.lock().unwrap() = Some(lists('.'));
+        let mut app = app_with(backend.clone(), None);
+        app.cards = vec![Card::new(PathBuf::from("/x/a"))];
+        let on_main = snapshot(Counts::default(), Upstream::None, &["main"]);
+        let read_as = |app: &mut App| {
+            *backend.snapshot.lock().unwrap() = Some(on_main.clone());
+            app.cards[0].probe = Some(Ok(on_main.clone()));
+        };
+        let runs = || -> Vec<Vec<String>> {
+            let runs = backend.runs.lock().unwrap();
+            runs.iter().map(|r| r.1.clone()).collect()
+        };
+        let tab = |app: &App| app.repo_view.as_ref().unwrap().tab;
+        app.open_repo_view(Path::new("/x/a"));
+        settle(&mut app, |a| {
+            a.repo_view.as_ref().unwrap().details.is_some()
+        });
+        app.switch_repo_tab(RepoTab::Files);
+
+        // Nothing staged: it asks first, and No cancels.
+        read_as(&mut app);
+        app.start_amend_into();
+        let pending = app.confirm.clone().expect("the question");
+        assert_eq!(
+            pending.ask.unwrap(),
+            (
+                "Nothing staged".to_owned(),
+                "Nothing staged. Stage all changes and amend?".to_owned()
+            )
+        );
+        app.cancel_run();
+        assert!(!app.amend_picking());
+        assert_eq!(tab(&app), RepoTab::Files);
+        assert!(runs().is_empty());
+
+        // Yes stages everything and the Commits tab waits for the commit.
+        app.start_amend_into();
+        app.confirm_run();
+        assert!(app.amend_picking());
+        assert_eq!(tab(&app), RepoTab::Commits);
+        settle(&mut app, |_| !backend.runs.lock().unwrap().is_empty());
+        assert_eq!(runs()[0], ["add", "--all"]);
+
+        // While what was staged is not read yet, a pick only says so.
+        read_as(&mut app);
+        app.refresh_repo_view();
+        settle(&mut app, |a| {
+            a.repo_view.as_ref().unwrap().details.is_some()
+        });
+        app.pick_amend_into("cccc3333");
+        assert!(app.amend_picking());
+        assert_eq!(runs().len(), 1);
+
+        *backend.details.lock().unwrap() = Some(lists('M'));
+        app.refresh_repo_view();
+        settle(
+            &mut app,
+            |a| matches!(&a.repo_view.as_ref().unwrap().details, Some(Ok(d)) if d.states["a.rs"].staged()),
+        );
+        read_as(&mut app);
+
+        // A merge cannot be picked; the picking goes on.
+        assert!(!app.can_pick_amend_into("bbbb2222"));
+        app.pick_amend_into("bbbb2222");
+        assert!(app.amend_picking());
+        assert!(app.repo_view.as_ref().unwrap().rewrite_wanted.is_none());
+
+        // Esc cancels: a pick then does nothing.
+        app.cancel_amend_pick();
+        assert!(!app.amend_picking());
+        assert!(!app.can_pick_amend_into("cccc3333"));
+        app.pick_amend_into("cccc3333");
+        assert!(app.repo_view.as_ref().unwrap().rewrite_wanted.is_none());
+
+        // With something staged the picking starts at once; another tab
+        // ends it.
+        app.switch_repo_tab(RepoTab::Files);
+        app.start_amend_into();
+        assert!(app.confirm.is_none());
+        assert!(app.amend_picking());
+        assert_eq!(tab(&app), RepoTab::Commits);
+        app.switch_repo_tab(RepoTab::Files);
+        assert!(!app.amend_picking());
+
+        // The first commit of the repository can be picked: what is
+        // staged goes into it, rebased from the root.
+        app.start_amend_into();
+        assert!(app.can_pick_amend_into("dddd4444"));
+        app.pick_amend_into("dddd4444");
+        assert!(!app.amend_picking());
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 3);
+        let ran = runs();
+        assert_eq!(ran[1], ["commit", "--message", "fixup! dddd4444"]);
+        assert_eq!(
+            ran[2],
+            [
+                "-c",
+                "sequence.editor=true",
+                "rebase",
+                "-i",
+                "--autosquash",
+                "--autostash",
+                "--rebase-merges",
+                "--root",
+            ]
+        );
     }
 
     #[test]

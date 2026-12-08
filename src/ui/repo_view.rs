@@ -39,6 +39,12 @@ enum Act {
     Commit,
     /// Amend the newest commit.
     Amend,
+    /// "Amend into…": wait for the commit that takes what is staged.
+    AmendInto,
+    /// Amend what is staged into this picked commit.
+    PickAmend(String),
+    /// Esc while the commit to amend into is picked.
+    CancelPick,
     /// Ask for the message of a stash of the file or folder at this path.
     StartStash(String),
     /// Edit the file at this path in the working tree.
@@ -231,7 +237,11 @@ impl App {
                 || self.commit_dialog.is_some()
                 || self.stash_prompt.is_some();
             if !over && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                act = Some(Act::Close);
+                act = Some(if view.amend_picking {
+                    Act::CancelPick
+                } else {
+                    Act::Close
+                });
             }
         });
         match act {
@@ -246,6 +256,9 @@ impl App {
             Some(Act::Tree) => self.toggle_file_tree(),
             Some(Act::Commit) => self.start_commit(),
             Some(Act::Amend) => self.start_amend(),
+            Some(Act::AmendInto) => self.start_amend_into(),
+            Some(Act::PickAmend(hash)) => self.pick_amend_into(&hash),
+            Some(Act::CancelPick) => self.cancel_amend_pick(),
             Some(Act::StartStash(path)) => self.start_stash(&path),
             Some(Act::Edit(path)) => self.edit_file(&path),
             Some(Act::Checkout(way)) => self.check_out(way),
@@ -452,6 +465,12 @@ fn file_list(
                 .on_hover_text("Commit what is staged (lazygit: c)");
             if commit.clicked() {
                 *act = Some(Act::Commit);
+            }
+            let amend = ui
+                .button("Amend into\u{2026}")
+                .on_hover_text("Put what is staged into a commit you pick in the Commits tab");
+            if amend.clicked() {
+                *act = Some(Act::AmendInto);
             }
             tree_toggle(ui, view, act);
         });
@@ -732,6 +751,19 @@ fn commit_row(
                 hover.push('\n');
                 hover.push_str(COMMIT_MENU_HINT);
             }
+            // Picking the commit to amend into: a click picks it, a merge
+            // cannot be picked, and no menu opens.
+            if view.amend_picking {
+                let entry = egui::Button::selectable(false, text).truncate();
+                let shown = ui
+                    .add_enabled(!commit.merge, entry)
+                    .on_hover_text("Amend what is staged into this commit")
+                    .on_disabled_hover_text("A merge cannot be amended into");
+                if shown.clicked() {
+                    *act = Some(Act::PickAmend(commit.hash.clone()));
+                }
+                return;
+            }
             let target = DiffTarget::Commit(commit.hash.clone());
             let shown = row(ui, view, target, text, &hover, act);
             shown.context_menu(|ui| {
@@ -831,6 +863,12 @@ fn commit_list(
     reset: bool,
     act: &mut Option<Act>,
 ) {
+    if view.amend_picking {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            "Pick the commit to amend into \u{2014} Esc cancels",
+        );
+    }
     list(ui, "Commits", RepoTab::Commits, |ui| {
         if details.commits.is_empty() {
             ui.weak("no commits yet");

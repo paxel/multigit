@@ -3789,6 +3789,99 @@ fn shift_w_rewords_and_shift_d_drops_the_commit_of_the_row_after_asking() {
 }
 
 #[test]
+fn a_in_the_files_tab_picks_the_commit_to_amend_into() {
+    use crate::domain::details::{RepoTab, parse_log};
+    use crate::domain::staging::FileState;
+    let (mut app, backend) = repo_app();
+    if let Some(details) = backend.details.lock().unwrap().as_mut() {
+        details.commits = parse_log(
+            "aaaabbbb\taaaabbb\tAda Lovelace\t1700000000\t2023-11-14 22:13\t\tFix the thing\tccccdddd\n\
+             ccccdddd\tccccddd\tAda Lovelace\t1600000000\t2020-09-13 12:26\t\tMerge side\teeee0000 ffff1111\n\
+             eeee0000\teeee000\tAda Lovelace\t1500000000\t2017-07-14 02:40\t\tOlder one\t99990000\n\
+             99990000\t9999000\tAda Lovelace\t1400000000\t2014-05-13 16:53\t\tFirst\t\n",
+        );
+    }
+    let snap = snapshot(Counts::default(), Upstream::None, &["main"]);
+    let on_main = |app: &mut App| {
+        *backend.snapshot.lock().unwrap() = Some(snap.clone());
+        app.cards[0].probe = Some(Ok(snap.clone()));
+    };
+    let ran = |at: usize| backend.runs.lock().unwrap()[at].1.join(" ");
+    let heading = "Pick the commit to amend into: Enter picks, Esc cancels";
+    on_main(&mut app);
+    open_view(&mut app);
+    press(&mut app, KeyCode::Char('1'));
+    assert!(shown(&screen(&mut app, 200, 30), "a amend into"));
+
+    // Nothing staged: it asks first; Enter stages everything and the
+    // Commits tab waits for the commit.
+    press(&mut app, KeyCode::Char('a'));
+    let (_, question) = app.confirm.clone().expect("the question").ask.unwrap();
+    assert_eq!(question, "Nothing staged. Stage all changes and amend?");
+    press(&mut app, KeyCode::Enter);
+    assert!(app.amend_picking());
+    assert_eq!(app.repo_view.as_ref().unwrap().tab, RepoTab::Commits);
+    settle_runs(&mut app, &backend, 1);
+    assert_eq!(ran(0), "add --all");
+    let lines = screen(&mut app, 200, 30);
+    assert!(shown(&lines, heading));
+    assert!(shown(&lines, "Esc cancel"));
+
+    // What git staged is read.
+    if let Some(details) = backend.details.lock().unwrap().as_mut() {
+        details.states.insert(
+            "src/main.rs".into(),
+            FileState {
+                index: 'M',
+                worktree: '.',
+            },
+        );
+    }
+    app.refresh_repo_view();
+    crate::app::tests::settle(
+        &mut app,
+        |a| matches!(&a.repo_view.as_ref().unwrap().details, Some(Ok(d)) if !d.states.is_empty()),
+    );
+    on_main(&mut app);
+
+    // Enter on a merge does nothing; Esc cancels and the view stays.
+    put_cursor(&mut app, "Merge side");
+    press(&mut app, KeyCode::Enter);
+    assert!(app.amend_picking());
+    press(&mut app, KeyCode::Esc);
+    assert!(!app.amend_picking());
+    assert!(app.repo_view.is_some());
+    assert!(!shown(&screen(&mut app, 200, 30), heading));
+
+    // Enter on the first commit of the repository amends it.
+    press(&mut app, KeyCode::Char('1'));
+    press(&mut app, KeyCode::Char('a'));
+    assert!(app.confirm.is_none());
+    assert!(app.amend_picking());
+    put_cursor(&mut app, "First");
+    press(&mut app, KeyCode::Enter);
+    assert!(!app.amend_picking());
+    settle_runs(&mut app, &backend, 3);
+    assert_eq!(ran(1), "commit --message fixup! 99990000");
+    assert_eq!(
+        ran(2),
+        "-c sequence.editor=true rebase -i --autosquash --autostash --rebase-merges --root"
+    );
+
+    // A click on a commit picks it too.
+    on_main(&mut app);
+    press(&mut app, KeyCode::Char('1'));
+    press(&mut app, KeyCode::Char('a'));
+    screen(&mut app, 120, 30);
+    let list = app.gui.list_area;
+    let row = u16::try_from(row_of(&app, "Older one")).unwrap();
+    click(&mut app, list.x + 1, list.y + row);
+    assert!(!app.amend_picking());
+    settle_runs(&mut app, &backend, 5);
+    assert_eq!(ran(3), "commit --message fixup! eeee0000");
+}
+
+#[test]
 fn shift_m_amends_the_commit_of_the_row_with_what_is_staged() {
     use super::state::Mode;
     use crate::domain::details::{parse_log, parse_reflog};

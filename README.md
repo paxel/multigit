@@ -226,6 +226,15 @@ newest commit it is a plain amend. It is left out while nothing is staged
 and on a merge commit; the first commit of the repository has it;
 otherwise it is offered when Reword is.
 
+**Amend into…** next to **Commit** over the Files tab starts from the
+changes: it switches to the Commits tab, which says "Pick the commit to
+amend into — Esc cancels", and a click on a commit puts what is staged into
+it, as **Amend with staged** does, the question about a commit already on
+the upstream branch included. A merge commit cannot be picked; the first
+commit of the repository can. Esc cancels. With nothing staged it first
+asks "Nothing staged. Stage all changes and amend?": **Run** stages everything
+(`git add -A`) and the picking starts, Cancel stages nothing.
+
 While the repository is in a rebase, merge, revert, cherry-pick or `git am`
 that stopped on a conflict, whoever started it, the heading of the view says
 so (`rebase stopped`) and offers **Continue**, **Skip** (not for a merge)
@@ -572,6 +581,9 @@ is a plain fixup; not on a merge commit or on top of one, and not on the
 first commit of the repository.
 `M` on a commit of the Commits tab amends it with what is staged, as in the
 window; not on a merge commit, and with nothing staged it only says so.
+`a` in the Files tab is **Amend into…** of the window: the Commits tab waits
+for the commit, its heading says so, Enter (or a click) on a commit picks
+it, a merge is dimmed and cannot be picked, and Esc cancels.
 While a rebase, merge, revert, cherry-pick or `git am` is stopped, the line
 on top says so and `C` continues it, `S` skips the commit (not in a merge)
 and `X` aborts it after asking; `d` and the right click on a file in
@@ -590,7 +602,7 @@ that does what the key does. The tab names pick their tab and `[ back` and
 `] forward` step; on the line above them are `r refresh`, `f fetch`,
 `u pull` and `U push`, `m buttons`, the switch between
 tree and flat (`` ` flat `` or `` ` tree ``, what a click gives), `c commit`
-in the Files tab, `C continue`, `S skip` and `X abort` while an operation is
+and `a amend into` in the Files tab, `C continue`, `S skip` and `X abort` while an operation is
 stopped, `Esc close`, Tab and `y copy` (with the keys in the
 right side Tab and Esc give them back, and say so). In the right side of a
 picked commit a click on a file unfolds what the commit did to it and gives

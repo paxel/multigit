@@ -3125,6 +3125,78 @@ fn amend_with_staged_in_the_menu_of_a_commit_runs_and_asks_for_a_pushed_one() {
 }
 
 #[test]
+fn amend_into_picks_the_commit_in_the_commits_tab_and_esc_cancels() {
+    use crate::domain::details::{Details, RepoTab, parse_log};
+    use crate::domain::staging::FileState;
+    let backend = Arc::new(FakeBackend::default());
+    let staged = FileState {
+        index: 'M',
+        worktree: '.',
+    };
+    *backend.details.lock().unwrap() = Some(Details {
+        commits: parse_log(
+            "aaaabbbb\taaaabbb\tAda Lovelace\t1700000000\t2023-11-14 22:13\t\tFix the thing\tccccdddd\n\
+             ccccdddd\tccccddd\tAda Lovelace\t1600000000\t2020-09-13 12:26\t\tMerge side\teeee0000 ffff1111\n\
+             eeee0000\teeee000\tAda Lovelace\t1500000000\t2017-07-14 02:40\t\tOlder one\t99990000\n\
+             99990000\t9999000\tAda Lovelace\t1400000000\t2014-05-13 16:53\t\tFirst\t\n",
+        ),
+        states: [("src/a.rs".to_owned(), staged)].into(),
+        ..Details::default()
+    });
+    let mut h = harness(marked_app(backend.clone(), &[]));
+    h.run();
+    view_open(&mut h);
+    h.state_mut().switch_repo_tab(RepoTab::Files);
+    h.run();
+    // The window fetches in the background too: that is not what was
+    // clicked.
+    let clicked = || -> Vec<String> {
+        let runs = backend.runs.lock().unwrap();
+        runs.iter()
+            .map(|run| run.1.join(" "))
+            .filter(|line| !line.starts_with("fetch"))
+            .collect()
+    };
+    let banner = "Pick the commit to amend into \u{2014} Esc cancels";
+
+    // The button next to Commit switches to the Commits tab, which waits.
+    button(&h, "Amend into\u{2026}").click();
+    h.run();
+    assert!(h.state().amend_picking());
+    assert_eq!(h.state().repo_view.as_ref().unwrap().tab, RepoTab::Commits);
+    h.get_by_label(banner);
+
+    // A merge cannot be picked.
+    h.get_by_label("AL ccccddd Merge side").click();
+    h.run();
+    assert!(h.state().amend_picking());
+
+    // Esc cancels, and leaves the view open.
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(!h.state().amend_picking());
+    assert!(h.state().repo_view.is_some());
+    assert!(h.query_by_label(banner).is_none());
+
+    // A click on the first commit of the repository amends it.
+    h.state_mut().switch_repo_tab(RepoTab::Files);
+    h.run();
+    button(&h, "Amend into\u{2026}").click();
+    h.run();
+    h.get_by_label("AL 9999000 First").click();
+    h.run();
+    assert!(!h.state().amend_picking());
+    settle(&mut h, |_| clicked().len() >= 2);
+    h.run();
+    let ran = clicked();
+    assert_eq!(ran[0], "commit --message fixup! 99990000");
+    assert_eq!(
+        ran[1],
+        "-c sequence.editor=true rebase -i --autosquash --autostash --rebase-merges --root"
+    );
+}
+
+#[test]
 fn fixup_into_parent_in_the_menu_of_a_commit_asks_for_the_message_and_melds() {
     use crate::domain::details::{Details, RepoTab, parse_log};
     let backend = Arc::new(FakeBackend::default());

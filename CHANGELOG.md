@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [0.9.0]
 
+### Added
+- **Amend into…** next to **Commit** in the Changed files panel puts what is staged into an older commit you then pick in the Commits tab (merges cannot be picked, the first commit can; Esc cancels), after offering to stage everything when nothing is staged; in the terminal `a` in the Files tab does the same, Enter picks and Esc cancels ([mgit-1063](https://github.com/paxel/multigit/issues/146)).
+
 ### Changed
 - The background fetch runs every 2 minutes and only for the shown repositories' upstream remotes, at most 120 fetches an hour (then it pauses for 15 minutes), and the **Autofetch** button (terminal: Settings) switches it off ([mgit-1060](https://github.com/paxel/multigit/issues/143)).
 - Each compact row takes exactly 3 lines: name, path and branch first, then the buttons split over two lines, the favorites in two thin rows with the PR and CI chips under them, status and last result, sync, and tag, remote and commit at the end; the columns line up over all rows, and text that does not fit is cut with "…" (hover shows it all, a click copies it all), so a long branch no longer pushes the buttons out of the window ([mgit-1061](https://github.com/paxel/multigit/issues/144)).

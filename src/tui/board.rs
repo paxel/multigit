@@ -49,6 +49,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("  space / d", "Files: stage or unstage / discard"),
     ("  e", "edit the file in $EDITOR (in the pane too)"),
     ("  c", "Files: commit what is staged (Ctrl+S sends)"),
+    ("  a", "Files: amend what is staged into a commit you pick"),
     ("  A", "Commits: amend the newest commit"),
     ("  V", "Commits: revert the commit"),
     ("  W / D", "Commits: reword / drop the commit"),

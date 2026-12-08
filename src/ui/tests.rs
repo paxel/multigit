@@ -3093,7 +3093,10 @@ fn picked_lines_and_files_are_removed_from_a_commit_by_their_buttons() {
     h.run();
     settle(&mut h, |_| clicked().len() == 7);
     let ran = clicked();
-    assert!(ran[3].starts_with("--literal-pathspecs show "), "{ran:?}");
+    assert!(
+        ran[3].starts_with("-c log.showRoot=true --literal-pathspecs show "),
+        "{ran:?}"
+    );
     assert!(ran[3].ends_with(" aaaabbbb -- docs/new.md"), "{ran:?}");
 }
 

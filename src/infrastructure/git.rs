@@ -524,11 +524,14 @@ mod tests {
     }
 
     /// A repository for taking things out of commits: the first commit
-    /// writes a.txt, the second changes it and adds n.txt and gone.txt,
-    /// the third deletes gone.txt, the newest adds c.txt and e.txt. A
-    /// staged file and an unstaged change in other files lie around.
+    /// writes a.txt and r.txt, the second changes a.txt and adds n.txt and
+    /// gone.txt, the third deletes gone.txt, the newest adds c.txt and
+    /// e.txt. A staged new file, a staged change and an unstaged one in
+    /// other files lie around.
     fn take_out_repo() -> TestRepo {
         let repo = TestRepo::new();
+        repo.write("r.txt", "r\n");
+        repo.git(&["add", "r.txt"]);
         repo.commit("a.txt", "1\n2\n3\n4\n5\n6\n7\n8\n9\n");
         repo.write("a.txt", "1\nTWO\n3\n4\n5\n6\n7\n8\n9\nten\n");
         repo.write("n.txt", "n1\nn2\n");
@@ -541,7 +544,8 @@ mod tests {
         repo.git(&["add", "e.txt"]);
         repo.commit("c.txt", "c\n");
         repo.write("s.txt", "s\n");
-        repo.git(&["add", "s.txt"]);
+        repo.write("e.txt", "e\nstaged\n");
+        repo.git(&["add", "s.txt", "e.txt"]);
         repo.write("c.txt", "c\nmore\n");
         repo
     }
@@ -556,7 +560,16 @@ mod tests {
         let patch = file.to_string_lossy().into_owned();
         let hash_of = |rev: &str| repo.git(&["rev-parse", rev]).trim().to_owned();
         let subjects = || repo.git(&["log", "--format=%s"]);
-        let files_of = |rev: &str| repo.git(&["show", "--format=", "--name-only", rev]);
+        let files_of = |rev: &str| {
+            repo.git(&[
+                "-c",
+                "log.showRoot=true",
+                "show",
+                "--format=",
+                "--name-only",
+                rev,
+            ])
+        };
         let status = || repo.git(&["status", "--porcelain"]);
         let read = |name: &str| std::fs::read_to_string(repo.path().join(name)).unwrap();
         let run_all = |steps: Vec<Vec<String>>| {
@@ -567,6 +580,8 @@ mod tests {
         };
         let diff_of = |hash: &str, path: &str| {
             repo.git(&[
+                "-c",
+                "log.showRoot=true",
                 "show",
                 "--format=",
                 "--patch",
@@ -577,9 +592,13 @@ mod tests {
             ])
         };
 
+        // The query must not leave the first commit's files out.
+        repo.git(&["config", "log.showRoot", "false"]);
+
         // A whole file the older commit added: out of it, and back as a
-        // file git does not know; the staged and the unstaged other files
-        // are as they were.
+        // staged new file; the other files keep their changes, the staged
+        // new one staged, the staged change unstaged, as the rebase's put
+        // aside brings them back.
         let second = hash_of("HEAD~2");
         let mut steps = vec![take_out_diff_args(&second, &patch, &["n.txt"])];
         steps.extend(take_out_steps(&second, &patch, &["n.txt"], false, false));
@@ -587,11 +606,12 @@ mod tests {
         assert_eq!(subjects(), "c.txt\nthird\nsecond\na.txt\n");
         assert_eq!(files_of("HEAD~2"), "a.txt\ngone.txt\n");
         assert_eq!(read("n.txt"), "n1\nn2\n");
-        assert_eq!(status(), " M c.txt\nA  s.txt\n?? n.txt\n");
+        assert_eq!(status(), " M c.txt\n M e.txt\nA  n.txt\nA  s.txt\n");
+        assert_eq!(read("e.txt"), "e\nstaged\n");
         assert_eq!(files_of("HEAD"), "c.txt\ne.txt\n");
         assert_eq!(repo.git(&["stash", "list"]), "");
         assert!(!repo.path().join(".git/rebase-merge").exists());
-        std::fs::remove_file(repo.path().join("n.txt")).unwrap();
+        repo.git(&["rm", "-q", "-f", "n.txt"]);
 
         // One added line of a.txt, picked in the diff: the commit keeps
         // the other changes, the line comes back unstaged.
@@ -611,7 +631,7 @@ mod tests {
             "1\nTWO\n3\n4\n5\n6\n7\n8\n9\n"
         );
         assert_eq!(read("a.txt"), "1\nTWO\n3\n4\n5\n6\n7\n8\n9\nten\n");
-        assert_eq!(status(), " M a.txt\n M c.txt\nA  s.txt\n");
+        assert_eq!(status(), " M a.txt\n M c.txt\n M e.txt\nA  s.txt\n");
         repo.git(&["checkout", "--", "a.txt"]);
 
         // Some lines of the file the third commit deleted: they stay in
@@ -625,7 +645,7 @@ mod tests {
         assert_eq!(repo.git(&["show", "HEAD~1:gone.txt"]), "g2\n");
         assert_eq!(repo.git(&["show", "HEAD~2:gone.txt"]), "g1\ng2\ng3\n");
         assert!(!repo.path().join("gone.txt").exists());
-        assert_eq!(status(), " M c.txt\n D gone.txt\nA  s.txt\n");
+        assert_eq!(status(), " M c.txt\n M e.txt\n D gone.txt\nA  s.txt\n");
         repo.git(&["checkout", "--", "gone.txt"]);
 
         // The first commit of the repository: a line out of it.
@@ -643,6 +663,16 @@ mod tests {
         assert_eq!(subjects(), "c.txt\nthird\nsecond\na.txt\n");
         repo.git(&["checkout", "--", "a.txt"]);
 
+        // A whole file out of the first commit.
+        let root = hash_of("HEAD~3");
+        let mut steps = vec![take_out_diff_args(&root, &patch, &["r.txt"])];
+        steps.extend(take_out_steps(&root, &patch, &["r.txt"], false, true));
+        run_all(steps);
+        assert_eq!(files_of("HEAD~3"), "a.txt\n");
+        assert_eq!(read("r.txt"), "r\n");
+        assert_eq!(status(), " M c.txt\n M e.txt\nA  r.txt\nA  s.txt\n");
+        repo.git(&["rm", "-q", "-f", "r.txt"]);
+
         // The newest commit is amended, and keeps its message.
         let newest = hash_of("HEAD");
         let mut steps = vec![take_out_diff_args(&newest, &patch, &["c.txt"])];
@@ -653,10 +683,12 @@ mod tests {
         let out = runner.run(repo.path(), &steps[1]).unwrap();
         assert!(!out.success(), "{out:?}");
         repo.git(&["checkout", "--", "c.txt"]);
+        // What is staged in other files stays staged.
+        repo.git(&["add", "e.txt"]);
         run_all(steps);
         assert_eq!(subjects(), "c.txt\nthird\nsecond\na.txt\n");
         assert_eq!(files_of("HEAD"), "e.txt\n");
-        assert_eq!(status(), "A  s.txt\n?? c.txt\n");
+        assert_eq!(status(), "M  e.txt\nA  s.txt\n?? c.txt\n");
         assert_eq!(read("c.txt"), "c\n");
     }
 
@@ -667,7 +699,7 @@ mod tests {
         let repo = take_out_repo();
         repo.git(&["reset", "-q"]);
         std::fs::remove_file(repo.path().join("s.txt")).unwrap();
-        repo.git(&["checkout", "--", "c.txt"]);
+        repo.git(&["checkout", "--", "c.txt", "e.txt"]);
         // The newest commit changes the line the second added.
         repo.commit("a.txt", "1\nTWO\n3\n4\n5\n6\n7\n8\n9\nTEN\n");
         let second = repo.git(&["rev-parse", "HEAD~3"]).trim().to_owned();

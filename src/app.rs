@@ -6347,7 +6347,7 @@ pub(crate) mod tests {
         app.pick_line("src/main.rs", 4, true);
         app.take_out_lines();
         settle(&mut app, |_| backend.runs.lock().unwrap().len() == 14);
-        assert_eq!(runs()[9][1], "show");
+        assert_eq!(runs()[9][3], "show");
 
         // The newest commit is amended.
         read_as(&mut app);
@@ -6376,7 +6376,7 @@ pub(crate) mod tests {
         assert_eq!(runs().len(), 18, "nothing ran yet");
         app.confirm_run();
         settle(&mut app, |_| backend.runs.lock().unwrap().len() == 23);
-        assert_eq!(runs()[21].last().map(String::as_str), Some("--root"));
+        assert_eq!(runs()[22].last().map(String::as_str), Some("--root"));
     }
 
     #[test]

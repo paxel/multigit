@@ -3927,7 +3927,7 @@ fn x_in_the_commit_pane_removes_the_file_or_the_lines_picked_with_shift_arrows()
     press(&mut app, KeyCode::Char('x'));
     settle_runs(&mut app, &backend, 4);
     assert!(
-        ran(0).starts_with("--literal-pathspecs show "),
+        ran(0).starts_with("-c log.showRoot=true --literal-pathspecs show "),
         "{}",
         ran(0)
     );

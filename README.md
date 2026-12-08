@@ -235,14 +235,17 @@ Shift+click the lines up to it (a click on the one picked line lets it go);
 **Remove from commit** on the file's row takes the picked lines out. The
 commit is rewritten without them, and they come back into the working tree
 as a change that is not committed (a file the commit added comes back as a
-file git does not track). It is refused with "foo.rs has uncommitted
-changes; commit or stash them first." when a file it touches has
-uncommitted changes; changes in other files do not stop it, and what is
-staged there stays staged. It is refused too when it would take out all
+new file, staged when the commit was an older one). It is refused with
+"foo.rs has uncommitted changes; commit or stash them first." when a file
+it touches has uncommitted changes; changes in other files do not stop it
+and do not go into the commit. It is refused too when it would take out all
 the commit changed (drop the commit instead), and git refuses it when the
 lines were changed again by a later commit. On the newest commit it is an
-amend; on an older one the commits that follow are rebased as after
-**Amend with staged**. When the commit is already on the upstream branch a
+amend, and what is staged elsewhere stays staged; on an older one the
+commits that follow are rebased as after **Amend with staged**, uncommitted
+changes put aside and brought back (a staged change to a file git knows
+comes back unstaged), the removed change among them, also when a conflict
+stops the rebase. When the commit is already on the upstream branch a
 question comes first and says that this needs a force push. It is offered
 on every commit but merges, the first commit of the repository included,
 while Reword is.

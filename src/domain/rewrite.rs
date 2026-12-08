@@ -170,9 +170,12 @@ pub fn uncommitted_note(path: &str) -> String {
 /// files at `paths` to the patch `file`, as [`take_out_steps`] applies
 /// it: with fixed file name prefixes, binary files too, and none of the
 /// programs or settings a repository can make a diff use. The first
-/// commit of the repository is diffed against nothing.
+/// commit of the repository is diffed against nothing, also where
+/// `log.showRoot` is off.
 pub fn take_out_diff_args(hash: &str, file: &str, paths: &[&str]) -> Vec<String> {
     let mut args = [
+        "-c",
+        "log.showRoot=true",
         "--literal-pathspecs",
         "show",
         "--no-show-signature",
@@ -199,13 +202,15 @@ pub fn take_out_diff_args(hash: &str, file: &str, paths: &[&str]) -> Vec<String>
 /// The git commands that take the patch in `file`, a part of the commit
 /// `hash` that touches the files at `paths`, out of the commit, and leave
 /// it in the working tree as a change that is not committed. The files
-/// have no uncommitted changes, and what is staged in other files stays
-/// staged: the patch is taken back from those files alone, and only they
-/// are committed. The `newest` commit is amended. For an older one a
-/// commit takes the patch back, a rebase that needs no editor folds it
-/// into the commit (`root`: the first of the repository), and then the
-/// patch is put back in the working tree: before the rebase a file the
-/// commit added would stand in its way.
+/// have no uncommitted changes, and what is staged in other files does not
+/// go into the commit: the patch is taken back from those files alone, and
+/// only they are committed. The `newest` commit is amended, and the patch
+/// put back in the working tree. For an older one a commit takes the patch
+/// back, the patch is put back in the working tree and staged, and a
+/// rebase that needs no editor folds the commit in (`root`: the first of
+/// the repository). The rebase puts uncommitted changes aside and brings
+/// them back, the patch among them, also when it stops; staged, a file the
+/// commit added is put aside too and does not stand in its way.
 pub fn take_out_steps(
     hash: &str,
     file: &str,
@@ -213,10 +218,13 @@ pub fn take_out_steps(
     newest: bool,
     root: bool,
 ) -> Vec<Vec<String>> {
-    let apply = |reverse: bool| {
+    let apply = |index: bool, reverse: bool| {
         let mut args = vec!["apply".to_owned(), "--whitespace=nowarn".to_owned()];
+        if index {
+            args.push("--index".to_owned());
+        }
         if reverse {
-            args.extend(["--index".to_owned(), "-R".to_owned()]);
+            args.push("-R".to_owned());
         }
         args.push(file.to_owned());
         args
@@ -231,12 +239,15 @@ pub fn take_out_steps(
     }
     commit.extend(["--only".to_owned(), "--".to_owned()]);
     commit.extend(paths.iter().map(|p| (*p).to_owned()));
-    let mut steps = vec![apply(true), commit];
-    if !newest {
-        steps.push(fold_args(hash, root));
+    if newest {
+        return vec![apply(true, true), commit, apply(false, false)];
     }
-    steps.push(apply(false));
-    steps
+    vec![
+        apply(true, true),
+        commit,
+        apply(true, false),
+        fold_args(hash, root),
+    ]
 }
 
 /// The heading and the question before `what` is taken out of the commit
@@ -703,6 +714,8 @@ mod tests {
         assert_eq!(
             take_out_diff_args("abc1234def", "/tmp/p.patch", &["a.txt", ":odd*"]),
             [
+                "-c",
+                "log.showRoot=true",
                 "--literal-pathspecs",
                 "show",
                 "--no-show-signature",
@@ -732,6 +745,7 @@ mod tests {
             "/tmp/p.patch",
         ];
         let again = ["apply", "--whitespace=nowarn", "/tmp/p.patch"];
+        let staged = ["apply", "--whitespace=nowarn", "--index", "/tmp/p.patch"];
         // The newest commit is amended with just these files.
         let steps = take_out_steps("abc1234def", "/tmp/p.patch", &["a.txt"], true, false);
         assert_eq!(steps.len(), 3);
@@ -749,8 +763,8 @@ mod tests {
             ]
         );
         assert_eq!(steps[2], again);
-        // An older one gets a commit that names it, folded in by a rebase;
-        // the patch goes back after it.
+        // An older one gets a commit that names it, the patch goes back
+        // staged, and a rebase folds the commit in.
         let steps = take_out_steps(
             "abc1234def",
             "/tmp/p.patch",
@@ -773,11 +787,11 @@ mod tests {
                 "b.txt"
             ]
         );
-        assert_eq!(steps[2], amend_staged_steps("abc1234def", false, false)[1]);
-        assert_eq!(steps[3], again);
+        assert_eq!(steps[2], staged);
+        assert_eq!(steps[3], amend_staged_steps("abc1234def", false, false)[1]);
         // The first commit of the repository: the rebase starts at the root.
         let steps = take_out_steps("abc1234def", "/tmp/p.patch", &["a.txt"], false, true);
-        assert_eq!(steps[2].last().map(String::as_str), Some("--root"));
+        assert_eq!(steps[3].last().map(String::as_str), Some("--root"));
     }
 
     #[test]

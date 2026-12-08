@@ -3012,6 +3012,25 @@ fn the_repository_view_takes_clicks_on_its_head_and_tab_lines() {
 }
 
 #[test]
+fn a_click_on_the_repository_views_top_takes_the_keys_back_from_the_pane() {
+    use crate::domain::details::RepoTab;
+    let (mut app, _) = dirty_view();
+    let tab = |app: &App| app.repo_view.as_ref().unwrap().tab;
+    press(&mut app, KeyCode::Char('1'));
+    click_label(&mut app, "Tab pane");
+    assert!(app.gui.pane_focus);
+    click_label(&mut app, " 2 Commits ");
+    assert!(!app.gui.pane_focus, "the list has the keys again");
+    assert_eq!(tab(&app), RepoTab::Commits);
+    click_label(&mut app, "Tab pane");
+    assert!(app.gui.pane_focus);
+    let tree = app.repo_view.as_ref().unwrap().tree;
+    click_label(&mut app, if tree { "` flat" } else { "` tree" });
+    assert!(!app.gui.pane_focus);
+    assert_eq!(app.repo_view.as_ref().unwrap().tree, !tree);
+}
+
+#[test]
 fn the_wheel_scrolls_what_lies_under_it_and_reads_the_history_on() {
     let backend = Arc::new(FakeBackend::default());
     *backend.details.lock().unwrap() = Some(Default::default());

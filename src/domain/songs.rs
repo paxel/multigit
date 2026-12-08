@@ -788,8 +788,11 @@ impl Link {
                 sounds,
                 UNDER_BREAK,
             );
-            let low = kit.bass.play(a.saturating_sub(24), 2.5 * beat);
-            add(&mut mix, start, &low, 0.3);
+            // The climb brings a bass of its own that climbs with it.
+            if self != Link::Climb {
+                let low = kit.bass.play(a.saturating_sub(24), 2.5 * beat);
+                add(&mut mix, start, &low, 0.3);
+            }
         }
         // The motto, from `from` beats on, when this is the style's break
         // for it.

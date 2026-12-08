@@ -800,7 +800,7 @@ To build the bundle yourself:
 
 ```sh
 cargo build --release
-packaging/macos/bundle.sh target/release/multigit 0.8.0 .
+packaging/macos/bundle.sh target/release/multigit 0.9.0 .
 ```
 
 ### Scoop (Windows x86_64)

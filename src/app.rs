@@ -1,6 +1,10 @@
 //! Board state and the actions a front end triggers on it: no drawing and
 //! no toolkit here. The egui window and the terminal both drive an [`App`].
 
+mod branches;
+
+pub use branches::{BranchPick, BranchesView, NamePrompt};
+
 use crate::application::desktop::Desktop;
 use crate::application::engine::{Backend, Engine, Event, FETCH_ARGS, Notify, ProbeCause};
 use crate::application::music::Music;
@@ -176,6 +180,9 @@ enum AfterRun {
     /// The way back to main: when local changes stopped the switch, the
     /// offer to stash them and go.
     Back(BackToMain),
+    /// The same; when git refused to delete this local branch because it
+    /// is not merged, the offer to delete it anyway.
+    Delete(String),
 }
 
 /// A question whose every answer is a git command in one repository: how
@@ -380,6 +387,8 @@ pub struct RepoView {
     pub graph_open: HashSet<String>,
     /// The graph draws the old remote branches too.
     pub with_old: bool,
+    /// The Branches tab.
+    pub branches: BranchesView,
     /// The history goes on after the commits the list holds.
     pub more_commits: bool,
     /// The next page of commits is being read.
@@ -408,7 +417,11 @@ impl RepoView {
             (DiffTarget::Commit(hash), Some(Ok(graph))) => graph.holds(hash),
             _ => false,
         };
-        listed || drawn
+        let branched = match target {
+            DiffTarget::Commit(hash) => self.branches.holds(hash),
+            _ => false,
+        };
+        listed || drawn || branched
     }
 
     /// Take off the picks that what was read no longer has, in the shown
@@ -710,6 +723,8 @@ pub struct App<G = ()> {
     pub run_ask: Option<RunAsk>,
     /// The window's question for the message of a stash.
     pub stash_prompt: Option<StashPrompt>,
+    /// The window's question for a branch's new name or a new remote.
+    pub name_prompt: Option<NamePrompt>,
     /// The board picks the repositories a commit goes to.
     pub apply: Option<ApplyMode>,
     pub settings_open: bool,
@@ -800,6 +815,7 @@ impl<G: Default> App<G> {
             meld: None,
             run_ask: None,
             stash_prompt: None,
+            name_prompt: None,
             apply: None,
             settings_open: false,
             settings_page: SettingsPage::default(),
@@ -1132,6 +1148,7 @@ impl<G: Default> App<G> {
             graph: None,
             graph_open: HashSet::new(),
             with_old: false,
+            branches: BranchesView::default(),
             more_commits: true,
             loading_commits: false,
             diff: None,
@@ -1161,6 +1178,9 @@ impl<G: Default> App<G> {
             self.engine.load_details(view.repo.clone(), commits);
             if view.graph.is_some() || view.tab == RepoTab::Graph {
                 self.engine.load_graph(view.repo.clone(), view.with_old);
+            }
+            if view.branches.data.is_some() || view.tab == RepoTab::Branches {
+                self.engine.load_branches(view.repo.clone());
             }
         }
     }
@@ -1254,6 +1274,9 @@ impl<G: Default> App<G> {
         view.tab = tab;
         if tab == RepoTab::Graph && view.graph.is_none() {
             self.engine.load_graph(view.repo.clone(), view.with_old);
+        }
+        if tab == RepoTab::Branches && view.branches.data.is_none() {
+            self.engine.load_branches(view.repo.clone());
         }
         view.selected = held.clone();
         view.amend_wanted = false;
@@ -1529,6 +1552,9 @@ impl<G: Default> App<G> {
                 pick_after: false,
                 lesson: Some(Lesson::StashAndCheckout),
             });
+        }
+        if let AfterRun::Delete(name) = &after {
+            self.after_delete(name, error.as_deref());
         }
         // The numbers Pull went by were old: the upstream moved meanwhile.
         if after == AfterRun::Pull
@@ -3814,6 +3840,10 @@ impl<G: Default> App<G> {
                 more,
             } => self.commits_loaded(&repo, skip, result, more),
             Event::Graph { repo, result } => self.graph_loaded(&repo, result),
+            Event::Branches { repo, result } => self.branches_loaded(&repo, result),
+            Event::BranchLog { repo, name, result } => {
+                self.branch_log_loaded(&repo, &name, result);
+            }
             Event::Diff {
                 repo,
                 target,
@@ -4093,6 +4123,11 @@ pub(crate) mod tests {
         pub chip_reads: Mutex<Vec<ChipQuery>>,
         /// The commits that are on the upstream branch, by hash.
         pub pushed: Mutex<Vec<String>>,
+        /// What the Branches tab gets; an error while `None`.
+        pub branches: Mutex<Option<crate::domain::branches::BranchesData>>,
+        /// The branches whose history was read, in order. Each history is
+        /// one commit, whose hash is the branch's name.
+        pub branch_logs: Mutex<Vec<String>>,
     }
 
     pub fn snapshot(counts: Counts, upstream: Upstream, branches: &[&str]) -> Snapshot {
@@ -4258,6 +4293,26 @@ pub(crate) mod tests {
                 details.commits = (0..count).map(fake_commit).collect();
             }
             details.ok_or_else(|| "not a git repository".to_owned())
+        }
+        fn branches(&self, _dir: &Path) -> Result<crate::domain::branches::BranchesData, String> {
+            self.branches
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or_else(|| "no branches".to_owned())
+        }
+        fn branch_log(
+            &self,
+            _dir: &Path,
+            name: &str,
+        ) -> Result<Vec<crate::domain::graph::GraphCommit>, String> {
+            self.branch_logs.lock().unwrap().push(name.to_owned());
+            Ok(vec![crate::domain::graph::GraphCommit {
+                hash: name.to_owned(),
+                parents: vec![],
+                author: "Ada".into(),
+                subject: format!("tip of {name}"),
+            }])
         }
         fn graph(&self, _dir: &Path, with_old: bool) -> Result<GraphData, String> {
             *self.graphs_read.lock().unwrap() += 1;
@@ -7263,6 +7318,128 @@ pub(crate) mod tests {
             result: Err("other".into()),
         });
         assert!(matches!(view(&app).graph, Some(Ok(_))));
+    }
+
+    /// The Branches tab's data of a clone on `main` with a `topic` branch
+    /// that tracks `origin/topic`, and `origin/done` that nobody tracks.
+    pub fn branches_data() -> crate::domain::branches::BranchesData {
+        use crate::domain::branches::{Read, parse_branch_refs};
+        let refs = "refs/heads/main\tm\t300\torigin/main\t\t\n\
+refs/heads/topic\tt\t200\torigin/topic\tbehind 2\t\n\
+refs/remotes/origin/HEAD\tm\t300\t\t\trefs/remotes/origin/main\n\
+refs/remotes/origin/main\tm\t300\t\t\t\n\
+refs/remotes/origin/topic\tt2\t250\t\t\t\n\
+refs/remotes/origin/done\td\t100\t\t\t\n";
+        parse_branch_refs(&Read {
+            refs,
+            remotes: "origin\n",
+            merged: &["refs/remotes/origin/done".to_owned()]
+                .into_iter()
+                .collect(),
+            current: Some("main"),
+        })
+    }
+
+    #[test]
+    fn the_branches_tab_reads_its_branches_and_the_picked_one_s_commits() {
+        use crate::domain::branches::BranchAct;
+        let backend = Arc::new(FakeBackend::default());
+        *backend.details.lock().unwrap() = Some(Details::default());
+        *backend.branches.lock().unwrap() = Some(branches_data());
+        let mut app = app_with(backend.clone(), None);
+        let view = |app: &App| app.repo_view.clone().unwrap();
+        app.open_repo_view(Path::new("/x/a"));
+        settle(&mut app, |a| view(a).details.is_some());
+        assert_eq!(view(&app).branches.data, None, "nobody looked yet");
+        app.switch_repo_tab(RepoTab::Branches);
+        settle(&mut app, |a| matches!(view(a).branches.log, Some(Ok(_))));
+        // The checked-out branch and the remote of its upstream come first.
+        assert_eq!(
+            view(&app).branches.pick,
+            Some(BranchPick::Local("main".into()))
+        );
+        assert_eq!(view(&app).branches.remote.as_deref(), Some("origin"));
+        app.pick_branch(BranchPick::Remote("origin/done".into()));
+        settle(&mut app, |a| matches!(view(a).branches.log, Some(Ok(_))));
+        assert_eq!(
+            *backend.branch_logs.lock().unwrap(),
+            ["main", "origin/done"]
+        );
+        // A commit of the middle column takes the right column's place
+        // until Esc, and outlives a reload.
+        app.select_in_repo_view(DiffTarget::Commit("origin/done".into()));
+        assert!(app.branch_commit_shown());
+        app.refresh_repo_view();
+        settle(&mut app, |_| backend.branch_logs.lock().unwrap().len() == 3);
+        app.handle_events();
+        assert!(app.branch_commit_shown());
+        app.close_branch_commit();
+        assert!(!app.branch_commit_shown());
+
+        // The menus' entries run their git commands in the repository.
+        app.branch_act(BranchAct::FastForward("topic".into()));
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 1);
+        app.branch_act(BranchAct::Merge("origin/done".into()));
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 2);
+        app.branch_act(BranchAct::RebaseOntoMain);
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 4);
+        let runs: Vec<String> = backend
+            .runs
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, args)| args.join(" "))
+            .collect();
+        assert_eq!(
+            runs,
+            [
+                "fetch origin topic:topic",
+                "merge --no-edit origin/done",
+                "fetch origin",
+                "rebase --rebase-merges --autostash origin/main"
+            ]
+        );
+        // Deleting on the remote asks first; so does renaming there too.
+        app.branch_act(BranchAct::DeleteRemote("origin/done".into()));
+        let (_, question) = app.confirm.clone().unwrap().ask.unwrap();
+        assert!(question.contains("done on origin"), "{question}");
+        app.cancel_run();
+        app.branch_act(BranchAct::Rename("topic".into()));
+        assert!(matches!(
+            &app.name_prompt,
+            Some(NamePrompt::Rename { upstream: Some(up), .. }) if up == "origin/topic"
+        ));
+        app.rename_branch("topic", "bad name", true);
+        assert!(app.toasts.iter().any(|t| t.text == "A name has no spaces"));
+        app.rename_branch("topic", "feature", true);
+        let steps = match app.confirm.clone().unwrap().job {
+            Job::Steps(steps) => steps,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(steps.len(), 3);
+        assert_eq!(
+            steps[2].join(" "),
+            ["push", "origin", "--delete", "topic"].join(" ")
+        );
+        app.cancel_run();
+        // A branch git does not delete because it is not merged is offered
+        // to be deleted anyway.
+        app.after_delete(
+            "topic",
+            Some("error: the branch 'topic' is not fully merged"),
+        );
+        assert_eq!(app.confirm.clone().unwrap().command, "branch -D topic");
+        app.cancel_run();
+        app.after_delete("topic", Some("error: something else"));
+        assert!(app.confirm.is_none());
+        // A new remote is shown once it is added.
+        app.start_add_remote();
+        app.add_remote("up", "");
+        assert!(app.toasts.iter().any(|t| t.text == "The URL is empty"));
+        app.add_remote("up", "https://example.com/r.git");
+        assert_eq!(view(&app).branches.remote.as_deref(), Some("up"));
+        app.remove_remote("up");
+        assert_eq!(app.confirm.clone().unwrap().command, "remote remove up");
     }
 
     /// An app with sounds on, one card, and what its fake player was given.

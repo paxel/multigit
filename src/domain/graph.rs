@@ -324,6 +324,16 @@ pub fn graph_rows(
     fold(rows, unfolded)
 }
 
+/// The rows of a history with every commit a row of its own: nothing is
+/// folded.
+pub fn unfolded_rows(
+    commits: &[GraphCommit],
+    labels: &HashMap<String, Vec<Label>>,
+) -> Vec<GraphRow> {
+    let all: HashSet<String> = commits.iter().map(|c| c.hash.clone()).collect();
+    graph_rows(commits, labels, &all)
+}
+
 /// The first lane nothing waits in; a new one when all are taken.
 fn free(lanes: &mut Vec<Option<&str>>) -> usize {
     match lanes.iter().position(Option::is_none) {

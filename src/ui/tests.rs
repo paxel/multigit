@@ -1266,6 +1266,7 @@ fn repo_view_app() -> Harness<'static, App> {
         cut: false,
     });
     // Frames close enough together for two clicks to be a double click.
+    *backend.branches.lock().unwrap() = Some(crate::app::tests::branches_data());
     let mut h = harness_stepping(marked_app(backend, &[]), 0.05);
     h.run();
     h
@@ -4401,4 +4402,61 @@ fn one_enter_answers_the_question_and_the_teach_box_waits_for_its_own() {
     key(&mut h, Key::Enter);
     assert!(h.state().teach.is_none());
     settle(&mut h, |_| !backend.runs.lock().unwrap().is_empty());
+}
+
+#[test]
+fn the_branches_tab_shows_local_branches_commits_and_remote_branches() {
+    let mut h = repo_view_app();
+    h.state_mut().open_repo_view(std::path::Path::new("/repo"));
+    settle(&mut h, |a| a.repo_view.as_ref().unwrap().details.is_some());
+    h.run();
+    h.get_by_label("Branches").click();
+    h.run();
+    settle(&mut h, |a| {
+        matches!(a.repo_view.as_ref().unwrap().branches.log, Some(Ok(_)))
+    });
+    h.run();
+    h.get_by_label("Local branches");
+    h.get_by_label("Commits of main");
+    // The main branch is there twice: here and on origin.
+    assert_eq!(h.get_all_by_label("\u{26a0} main").count(), 2);
+    h.get_by_label("topic \u{2b07}2");
+    h.get_by_label("tip of main");
+    h.get_by_label("Remote: origin");
+    // The columns lie side by side: local, commits, remote.
+    let local = h.get_by_label("Local branches").rect();
+    let commits = h.get_by_label("Commits of main").rect();
+    let remote = h.get_by_label("Remote: origin").rect();
+    assert!(local.left() < commits.left() && commits.left() < remote.left());
+
+    // A remote branch shows its commits in the middle.
+    h.get_by_label("\u{267b} done").click();
+    h.run();
+    settle(&mut h, |a| {
+        matches!(a.repo_view.as_ref().unwrap().branches.log, Some(Ok(_)))
+    });
+    h.run();
+    h.get_by_label("Commits of origin/done");
+    // A commit takes the right column's place; Esc brings it back.
+    h.get_by_label("tip of origin/done").click();
+    h.run();
+    h.get_by_label("Back to origin");
+    assert!(h.query_by_label("\u{267b} done").is_none());
+    h.key_press(Key::Escape);
+    h.run();
+    h.get_by_label("\u{267b} done");
+    assert!(
+        h.state().repo_view.is_some(),
+        "Esc only took the commit away"
+    );
+
+    // A right click on a branch opens its menu.
+    h.get_by_label("topic \u{2b07}2").click_secondary();
+    h.run();
+    h.get_by_label("Fast-forward");
+    h.get_by_label("Merge topic into current");
+    h.get_by_label("Rename\u{2026}").click();
+    h.run();
+    h.get_by_label("Rename topic");
+    h.get_by_label("The remote branch origin/topic keeps its old name.");
 }

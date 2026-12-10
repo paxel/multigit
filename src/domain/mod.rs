@@ -4,6 +4,7 @@ pub mod about;
 pub mod audio;
 pub mod back;
 pub mod board;
+pub mod branches;
 pub mod checkout;
 pub mod command;
 pub mod commit_message;

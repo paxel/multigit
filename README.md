@@ -110,7 +110,7 @@ greyed out, and comes back by itself when the folder returns.
 ## Looking into a repository
 
 A double click on a card, or **Open** in its right-click menu, opens a
-view of that repository over the board. It has five tabs, and
+view of that repository over the board. It has six tabs, and
 **Back** and **Forward** step through what was looked at:
 
 - **Files**, where the view opens when the repository has changes: the
@@ -127,6 +127,44 @@ view of that repository over the board. It has five tabs, and
   message that may stay empty, and **Edit** opens a file in the editor of
   the Settings (`{file}` in it stands for the file, else the file comes
   last), or without one in the system's program for it.
+- **Branches** ([mgit-1069](https://github.com/paxel/multigit/issues/153)),
+  in three columns. On the left the local branches, by name, the
+  checked-out one first (marked `(dirty)` while the working tree has
+  changes or an operation is stopped) and the others newest first. Each
+  shows lazygit's arrows for unpushed and unpulled commits (`⬆2⬇1`, or
+  `gone`) and is green with an upstream, blue when the same name is on more
+  than one remote, and red without upstream. `⚠` marks the main branch (the
+  default branch of the remote, what `origin/HEAD` names) and `♻` a branch
+  merged into it. In the middle the commits of the picked branch, each a
+  row with the graph's lanes in front; a click on one shows it in place of
+  the right column, and **Back to origin** or Esc brings that back. On the
+  right the remote branches of one remote, newest first, green when a
+  local branch tracks them and red when none does, with the same signs. Its
+  heading **Remote: origin** picks another remote, adds one (a name and a
+  URL) or removes one, after asking. A click on a branch on either side
+  shows its commits in the middle. Right-click menus:
+  - the checked-out branch: **Rebase onto main** (fetches that remote, then
+    `rebase --rebase-merges --autostash <remote>/main`) and **Push**;
+  - another local branch: **Fast-forward** to its upstream without
+    switching to it (`fetch <remote> <branch>:<branch>`), **Rebase current
+    onto** it, **Merge** it **into current** (`merge --no-edit`),
+    **Checkout**, **Delete** (`branch -d`; a branch git does not see as
+    merged is offered `branch -D` after asking);
+  - every local branch: **Set upstream…**, **Rename…** (a branch with an
+    upstream warns that the remote branch keeps its old name and offers to
+    rename it there too: push the new name with its upstream, then delete
+    the old one, after asking) and **Copy name**;
+  - a remote branch: **Checkout** (its local branch, or a new one that
+    tracks it), **Pull --ff-only** (fast-forwards its local branch, without
+    switching to it when that is not the checked-out one), **Pull --rebase**
+    (when the checked-out branch tracks it), **Merge into current**,
+    **Rebase current onto** it, **Set as upstream of current**, **Delete on
+    the remote…** (`push <remote> --delete`, after asking) and **Copy
+    name**.
+
+  The entries that change the checked-out branch are offered while a
+  branch is checked out and no operation is stopped; a rebase or merge
+  that stops on a conflict is continued or aborted as below.
 - **Commits**, where it opens when the repository is clean: the history of
   the current branch, a row for each commit with the author's initials, the
   short hash, the tags on it, the title and the age. It reads on when scrolled to its end. A
@@ -572,11 +610,17 @@ over SSH. Terminals that do not support it copy nothing; in tmux it takes
 `set-clipboard on`.
 
 The repository view fills the terminal: the list on the left, what is
-picked in it on the right. `1` to `5` pick the tabs Files, Commits,
-Graph, Stash and Reflog, `[` and `]` are Back and Forward, `j`/`k` and Enter (or a click) move
+picked in it on the right. `1` to `6` pick the tabs Files, Branches,
+Commits, Graph, Stash and Reflog, `[` and `]` are Back and Forward, `j`/`k` and Enter (or a click) move
 and pick, `J`/`K` and PgDn/PgUp scroll the right side, `r` reads the
 repository again, `y` copies all of the right side, and Esc or `q` closes
-it. `f` fetches, `u` pulls and `U` pushes, as **Fetch**, **Pull** and
+it. The Branches tab has its three columns side by side: Tab and Shift+Tab
+go from one to the next, `j`/`k` move in the one that has the keys, Enter
+shows the branch's commits or the commit, Space (or a right click) opens
+the row's menu as in the window, `o` (or a click on the remote's name)
+lists the remotes to pick, add (`name URL` in one line) or remove, and Esc
+takes a shown commit away before it closes the view. The arrows there are
+`↑` and `↓`. `f` fetches, `u` pulls and `U` pushes, as **Fetch**, **Pull** and
 **Push** do in the window: the questions are menus, and `U push` reads
 `U force push` on a branch that has parted from its upstream. `m` (or a
 click on `m buttons` in the line on top) lists the card

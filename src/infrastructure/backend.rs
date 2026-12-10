@@ -2,8 +2,9 @@
 
 use crate::application::engine::Backend;
 use crate::domain::back::BackToMain;
+use crate::domain::branches::BranchesData;
 use crate::domain::details::{Details, DiffTarget, LOG_PAGE, LogEntry};
-use crate::domain::graph::GraphData;
+use crate::domain::graph::{GraphCommit, GraphData};
 use crate::domain::output::ProcessOutput;
 use crate::domain::repo::{ProbeError, Snapshot};
 use crate::domain::rewrite::{MeldFacts, on_upstream_args};
@@ -140,6 +141,14 @@ impl Backend for GitBackend {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
         details::graph(&self.runner, dir, now, with_old)
+    }
+
+    fn branches(&self, dir: &Path) -> Result<BranchesData, String> {
+        details::branches(&self.runner, dir)
+    }
+
+    fn branch_log(&self, dir: &Path, name: &str) -> Result<Vec<GraphCommit>, String> {
+        details::branch_log(&self.runner, dir, name)
     }
 
     fn diff(&self, dir: &Path, target: &DiffTarget) -> Result<String, String> {

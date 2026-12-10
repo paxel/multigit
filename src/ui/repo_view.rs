@@ -1,8 +1,11 @@
-//! The read-only view of one repository, over the board: three tabs
-//! (Files, Commits, Graph), a list on the left and what is picked in it on
+//! The read-only view of one repository, over the board: its tabs
+//! (Files, Branches, Commits, Graph, Stash, Reflog), a list on the left and what is picked in it on
 //! the right, and Back and Forward through what was looked at.
 
-use crate::app::{CommitRow, commit_rows};
+mod branches;
+
+use crate::app::{BranchPick, CommitRow, commit_rows};
+use crate::domain::branches::BranchAct;
 use crate::domain::checkout::{Checkout, checkouts};
 use crate::domain::details::{
     ChangeKind, Details, DiffTarget, LineKind, LogEntry, RepoTab, author_hue, file_lines,
@@ -96,6 +99,18 @@ enum Act {
     Select(DiffTarget),
     /// Put this text on the clipboard; the click was there.
     Copy(String, egui::Pos2),
+    /// What a branch's menu entry says.
+    Branch(BranchAct),
+    /// Show the commits of this branch in the Branches tab.
+    PickBranch(BranchPick),
+    /// Show the branches of this remote.
+    PickRemote(String),
+    /// Ask for the name and URL of a new remote.
+    AddRemote,
+    /// Remove this remote, after asking.
+    RemoveRemote(String),
+    /// The remote branches again in place of the picked commit.
+    CloseBranchCommit,
 }
 
 impl App {
@@ -205,13 +220,18 @@ impl App {
                 Some(Err(error)) => {
                     ui.colored_label(ui.visuals().error_fg_color, error);
                 }
+                Some(Ok(_)) if view.tab == RepoTab::Branches => {
+                    self.branches_tab(ui, view, &mut act);
+                }
                 Some(Ok(details)) => {
                     // Each tab has a width of its own, kept while the app
                     // runs; the graph needs room for lanes, names and titles.
                     let width = match view.tab {
-                        RepoTab::Files | RepoTab::Commits | RepoTab::Stash | RepoTab::Reflog => {
-                            LIST_WIDTH
-                        }
+                        RepoTab::Files
+                        | RepoTab::Branches
+                        | RepoTab::Commits
+                        | RepoTab::Stash
+                        | RepoTab::Reflog => LIST_WIDTH,
                         RepoTab::Graph => (ui.available_width() * GRAPH_SHARE).max(LIST_WIDTH),
                     };
                     egui::Panel::left(egui::Id::unique(("repo-view-lists", view.tab)))
@@ -224,6 +244,8 @@ impl App {
                             ui.take_available_width();
                             match view.tab {
                                 RepoTab::Files => file_list(ui, details, view, state, &mut act),
+                                // Drawn by itself above.
+                                RepoTab::Branches => {}
                                 RepoTab::Commits => {
                                     commit_list(ui, details, view, amendable, reset, &mut act);
                                 }
@@ -250,10 +272,13 @@ impl App {
                 || self.meld.is_some()
                 || self.run_ask.is_some()
                 || self.commit_dialog.is_some()
-                || self.stash_prompt.is_some();
+                || self.stash_prompt.is_some()
+                || self.name_prompt.is_some();
             if !over && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 act = Some(if view.amend_picking {
                     Act::CancelPick
+                } else if self.branch_commit_shown() {
+                    Act::CloseBranchCommit
                 } else {
                     Act::Close
                 });
@@ -299,11 +324,18 @@ impl App {
             Some(Act::Old) => self.show_old_branches(),
             Some(Act::Select(target)) => self.select_in_repo_view(target),
             Some(Act::Copy(text, at)) => self.copy(ui, text, at),
+            Some(Act::Branch(branch_act)) => self.branch_act(branch_act),
+            Some(Act::PickBranch(pick)) => self.pick_branch(pick),
+            Some(Act::PickRemote(remote)) => self.pick_remote(&remote),
+            Some(Act::AddRemote) => self.start_add_remote(),
+            Some(Act::RemoveRemote(remote)) => self.remove_remote(&remote),
+            Some(Act::CloseBranchCommit) => self.close_branch_commit(),
             None => {}
         }
         self.meld_window(ui);
         self.commit_dialog_window(ui);
         self.stash_prompt_window(ui);
+        self.name_prompt_window(ui);
     }
 
     /// The question how to pull, or where to publish, when it is open:
@@ -1102,7 +1134,7 @@ fn diff_pane(ui: &mut Ui, view: &RepoView, take_out: bool, act: &mut Option<Act>
         (None, _) => {
             ui.weak(match view.tab {
                 RepoTab::Files => "Pick a file to see its changes.",
-                RepoTab::Commits | RepoTab::Graph => "Pick a commit to see it.",
+                RepoTab::Branches | RepoTab::Commits | RepoTab::Graph => "Pick a commit to see it.",
                 RepoTab::Stash => "Pick a stash to see it.",
                 RepoTab::Reflog => "Pick a step to see its commit.",
             });

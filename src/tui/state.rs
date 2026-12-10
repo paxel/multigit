@@ -76,6 +76,16 @@ pub struct Tui {
     pub pane_focus: bool,
     /// The right pane's cursor row while it has the keys.
     pub pane_cursor: usize,
+    /// The column of the Branches tab that has the keys.
+    pub branch_column: usize,
+    /// The cursor row of each column of the Branches tab.
+    pub branch_cursor: [usize; 3],
+    /// Each column of the Branches tab as last drawn, its frame left out.
+    pub branch_areas: [Rect; 3],
+    /// The first drawn row of each column of the Branches tab.
+    pub branch_tops: [usize; 3],
+    /// The remote's name over the right column of the Branches tab.
+    pub branch_heading: Rect,
     /// How far the key help is scrolled.
     pub help_scroll: usize,
     /// The Settings page's cursor row.
@@ -136,6 +146,11 @@ impl Default for Tui {
             last_click: None,
             pane_focus: false,
             pane_cursor: 0,
+            branch_column: 0,
+            branch_cursor: [0; 3],
+            branch_areas: [Rect::default(); 3],
+            branch_tops: [0; 3],
+            branch_heading: Rect::default(),
             help_scroll: 0,
             settings_cursor: 0,
             commit_cursor: 0,

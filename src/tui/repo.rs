@@ -507,6 +507,8 @@ pub fn rows(app: &App) -> Vec<ViewRow> {
         Some(Ok(details)) => details,
     };
     match view.tab {
+        // Its columns are drawn by themselves.
+        RepoTab::Branches => Vec::new(),
         RepoTab::Files => {
             if details.files.is_empty() {
                 return vec![ViewRow::note("none: the working tree is clean")];
@@ -632,7 +634,7 @@ fn pane_lines(view: &RepoView) -> Vec<PaneRow> {
         (None, _) => {
             let hint = match view.tab {
                 RepoTab::Files => "Pick a file to see its changes.",
-                RepoTab::Commits | RepoTab::Graph => "Pick a commit to see it.",
+                RepoTab::Branches | RepoTab::Commits | RepoTab::Graph => "Pick a commit to see it.",
                 RepoTab::Stash => "Pick a stash to see it.",
                 RepoTab::Reflog => "Pick a step to see its commit.",
             };
@@ -805,11 +807,24 @@ pub fn key(app: &mut App, key: KeyEvent) {
             _ => {}
         }
     }
+    if branches_tab(app) {
+        if !super::branches::key(app, key) {
+            list_key(app, key);
+        }
+        return;
+    }
     if app.gui.pane_focus {
         pane_key(app, key);
     } else {
         list_key(app, key);
     }
+}
+
+/// The Branches tab is shown: its columns take the keys and the mouse.
+fn branches_tab(app: &App) -> bool {
+    app.repo_view
+        .as_ref()
+        .is_some_and(|v| v.tab == RepoTab::Branches)
 }
 
 /// The Files tab is shown.
@@ -831,10 +846,11 @@ fn list_key(app: &mut App, key: KeyEvent) {
             app.gui.pane_focus = false;
         }
         KeyCode::Char('1') => app.switch_repo_tab(RepoTab::Files),
-        KeyCode::Char('2') => app.switch_repo_tab(RepoTab::Commits),
-        KeyCode::Char('3') => app.switch_repo_tab(RepoTab::Graph),
-        KeyCode::Char('4') => app.switch_repo_tab(RepoTab::Stash),
-        KeyCode::Char('5') => app.switch_repo_tab(RepoTab::Reflog),
+        KeyCode::Char('2') => app.switch_repo_tab(RepoTab::Branches),
+        KeyCode::Char('3') => app.switch_repo_tab(RepoTab::Commits),
+        KeyCode::Char('4') => app.switch_repo_tab(RepoTab::Graph),
+        KeyCode::Char('5') => app.switch_repo_tab(RepoTab::Stash),
+        KeyCode::Char('6') => app.switch_repo_tab(RepoTab::Reflog),
         KeyCode::Char('[') | KeyCode::Backspace => app.repo_view_back(),
         KeyCode::Char(']') => app.repo_view_forward(),
         KeyCode::Char('r') => app.refresh_repo_view_and_chips(),
@@ -1148,6 +1164,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         record(&mut app.gui, head, head_parts);
         record(&mut app.gui, tabs, tab_parts);
     }
+    if view.tab == RepoTab::Branches {
+        super::branches::draw(frame, app, body);
+        draw_toast(frame, app, status);
+        return;
+    }
     // The graph needs room for lanes, names and titles.
     let share = if view.tab == RepoTab::Graph { 60 } else { 40 };
     let [list_area, pane_area] = Layout::horizontal([
@@ -1267,6 +1288,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if live {
         record(&mut app.gui, inner, pane_parts);
     }
+    draw_toast(frame, app, status);
+}
+
+/// The newest toast on the last line.
+fn draw_toast(frame: &mut Frame, app: &App, status: ratatui::layout::Rect) {
     let toast = app
         .toasts
         .last()
@@ -1282,6 +1308,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 /// the wheel scrolls the list or the pane, whichever lies under the
 /// pointer.
 pub fn mouse(app: &mut App, column: u16, row: u16, kind: MouseAt) {
+    if branches_tab(app) && super::branches::mouse(app, column, row, kind) {
+        return;
+    }
     let area = app.gui.list_area;
     let in_list = area.contains((column, row).into());
     let in_pane = app.gui.pane_area.contains((column, row).into());

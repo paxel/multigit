@@ -36,7 +36,14 @@ pub const HELP: &[(&str, &str)] = &[
     ("g / G, Home / End", "first / last row"),
     ("space, click", "mark or unmark the row"),
     ("Enter, double click", "open the repository view"),
-    ("  1 .. 5", "tabs Files, Commits, Graph, Stash, Reflog"),
+    (
+        "  1 .. 6",
+        "tabs Files, Branches, Commits, Graph, Stash, Reflog",
+    ),
+    (
+        "  Tab / space / o",
+        "Branches: next column / the row's menu / the remotes",
+    ),
     ("  j / k, Enter", "move / pick or fold (a click too)"),
     ("  J / K, PgDn / PgUp", "scroll the right pane"),
     ("  [ / ]", "back / forward"),

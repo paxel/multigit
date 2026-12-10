@@ -336,6 +336,8 @@ pub struct BranchEntry {
 pub enum RepoTab {
     /// The local changes.
     Files,
+    /// The local branches, the commits of one, and the remote branches.
+    Branches,
     /// The history of the checked-out branch.
     Commits,
     /// All branches.
@@ -347,8 +349,9 @@ pub enum RepoTab {
 }
 
 impl RepoTab {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Files,
+        Self::Branches,
         Self::Commits,
         Self::Graph,
         Self::Stash,
@@ -359,6 +362,7 @@ impl RepoTab {
     pub fn label(self) -> &'static str {
         match self {
             Self::Files => "Files",
+            Self::Branches => "Branches",
             Self::Commits => "Commits",
             Self::Graph => "Graph",
             Self::Stash => "Stash",
@@ -1034,7 +1038,7 @@ mod tests {
     fn tabs_are_named_and_a_repository_opens_on_its_changes_or_its_history() {
         assert_eq!(
             RepoTab::ALL.map(RepoTab::label),
-            ["Files", "Commits", "Graph", "Stash", "Reflog"]
+            ["Files", "Branches", "Commits", "Graph", "Stash", "Reflog"]
         );
         assert_eq!(RepoTab::opening(true), RepoTab::Files);
         assert_eq!(RepoTab::opening(false), RepoTab::Commits);

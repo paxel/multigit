@@ -50,10 +50,20 @@ pub enum Lesson {
     Skip,
     Abort,
     Apply,
+    RebaseOntoMain,
+    Rebase,
+    Merge,
+    FastForward,
+    DeleteBranch,
+    ForceDeleteBranch,
+    DeleteRemoteBranch,
+    RenameBranch,
+    AddRemote,
+    RemoveRemote,
 }
 
 impl Lesson {
-    pub const ALL: [Self; 40] = [
+    pub const ALL: [Self; 50] = [
         Self::Fetch,
         Self::Pull,
         Self::PullRebase,
@@ -94,6 +104,16 @@ impl Lesson {
         Self::Skip,
         Self::Abort,
         Self::Apply,
+        Self::RebaseOntoMain,
+        Self::Rebase,
+        Self::Merge,
+        Self::FastForward,
+        Self::DeleteBranch,
+        Self::ForceDeleteBranch,
+        Self::DeleteRemoteBranch,
+        Self::RenameBranch,
+        Self::AddRemote,
+        Self::RemoveRemote,
     ];
 
     /// How the config names it among the seen ones.
@@ -139,6 +159,16 @@ impl Lesson {
             Self::Skip => "skip",
             Self::Abort => "abort",
             Self::Apply => "apply-to-repositories",
+            Self::RebaseOntoMain => "rebase-onto-main",
+            Self::Rebase => "rebase",
+            Self::Merge => "merge",
+            Self::FastForward => "fast-forward",
+            Self::DeleteBranch => "delete-branch",
+            Self::ForceDeleteBranch => "force-delete-branch",
+            Self::DeleteRemoteBranch => "delete-remote-branch",
+            Self::RenameBranch => "rename-branch",
+            Self::AddRemote => "add-remote",
+            Self::RemoveRemote => "remove-remote",
         }
     }
 
@@ -185,6 +215,16 @@ impl Lesson {
             Self::Skip => "Skip",
             Self::Abort => "Abort",
             Self::Apply => "Apply to repositories",
+            Self::RebaseOntoMain => "Rebase onto main",
+            Self::Rebase => "Rebase onto a branch",
+            Self::Merge => "Merge a branch",
+            Self::FastForward => "Fast-forward a branch",
+            Self::DeleteBranch => "Delete a branch",
+            Self::ForceDeleteBranch => "Delete a branch that is not merged",
+            Self::DeleteRemoteBranch => "Delete a branch on the remote",
+            Self::RenameBranch => "Rename a branch",
+            Self::AddRemote => "Add a remote",
+            Self::RemoveRemote => "Remove a remote",
         }
     }
 
@@ -242,8 +282,14 @@ pub fn explained(args: &[String]) -> Option<String> {
     let has = |flag: &str| rest.iter().any(|a| a == flag);
     let starts = |prefix: &str| rest.iter().any(|a| a.starts_with(prefix));
     let text = match sub.as_str() {
-        "fetch" => {
+        "fetch" if rest.iter().any(|a| a.contains(':')) => {
+            "Downloads the remote branch and moves the local branch forward to it without switching to it, only when that needs no merge."
+        }
+        "fetch" if has("--all") => {
             "Downloads the new commits and branches of every remote and removes the remote branches that are gone there; your own branches stay as they are."
+        }
+        "fetch" => {
+            "Downloads the new commits and branches of this remote; your own branches stay as they are."
         }
         "pull" if starts("--rebase") => {
             "Downloads the upstream branch and replays your own commits on top of it, merges kept; local changes are put aside and back."
@@ -254,9 +300,13 @@ pub fn explained(args: &[String]) -> Option<String> {
         "pull" => {
             "Downloads the upstream branch and moves your branch forward to it, only when that needs no merge."
         }
-        "push" if has("-u") => {
+        "push" if has("-u") && has("HEAD") => {
             "Pushes the checked-out branch to the remote under its name and makes that remote branch its upstream."
         }
+        "push" if has("-u") => {
+            "Pushes the branch to the remote under its name and makes that remote branch its upstream."
+        }
+        "push" if has("--delete") => "Deletes the branch or tag on the remote, for everybody.",
         "push" if has("--force-with-lease") => {
             "Replaces the upstream branch with yours, but only when it holds no commit you have not seen."
         }
@@ -276,8 +326,25 @@ pub fn explained(args: &[String]) -> Option<String> {
         "branch" if starts("--set-upstream-to") => {
             "Makes the branch track this remote branch: pull and push go there."
         }
-        "branch" if has("-d") => {
-            "Deletes the branch that was left, only when git sees it as merged."
+        "branch" if has("-d") => "Deletes the local branch, only when git sees it as merged.",
+        "branch" if has("-D") => {
+            "Deletes the local branch even though it is not merged; commits no other branch has can be gone."
+        }
+        "branch" if has("-m") => {
+            "Gives the local branch its new name; its upstream stays as it was."
+        }
+        "remote" => match rest.first().map(String::as_str) {
+            Some("add") => "Adds the remote under its name; a fetch then reads its branches.",
+            Some("remove") => {
+                "Removes the remote and its remote branches from this clone; the remote itself stays as it is."
+            }
+            _ => return None,
+        },
+        "merge" if has("--no-edit") => {
+            "Merges the branch into the checked-out one with git's message; a conflict stops it for you to solve."
+        }
+        "rebase" if has("--rebase-merges") && !has("--onto") && !has("--autosquash") => {
+            "Replays the commits of the checked-out branch on top of the branch, merges kept; local changes are put aside and back."
         }
         "add" if has("--all") => "Stages the changes of the files, new and deleted ones too.",
         "add" => "Stages the file, which marks its conflict as solved.",
@@ -438,6 +505,7 @@ pub fn back_steps(main: Option<&str>, back: &BackToMain) -> Vec<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::branches;
     use crate::domain::checkout::checkouts;
     use crate::domain::graph::{GraphRef, RefKind};
     use crate::domain::rewrite::{
@@ -540,6 +608,22 @@ mod tests {
             changes: LocalChanges::Stash,
         };
         all.extend(back_steps(Some("main"), &back));
+        let remotes = vec!["origin".to_owned()];
+        all.extend(branches::rebase_onto_main_steps("origin/main", &remotes));
+        all.extend(branches::rename_steps(&remotes, "a", "b", Some("origin/a")));
+        all.extend(branches::fast_forward_args(&remotes, "x", "origin/x"));
+        all.extend([
+            branches::merge_args("x"),
+            branches::switch_args("x"),
+            branches::track_args("origin/x"),
+            branches::delete_args("x", false),
+            branches::delete_args("x", true),
+            branches::delete_remote_args("origin", "x"),
+            branches::upstream_args(Some("x"), "origin/x"),
+            branches::pull_rebase_args(),
+            branches::add_remote_args("up", "https://example.com/r.git"),
+            branches::remove_remote_args("up"),
+        ]);
         all
     }
 

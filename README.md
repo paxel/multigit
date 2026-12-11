@@ -216,6 +216,19 @@ the branch back to where it was before a rewrite. It is offered while a
 branch is checked out and no rebase or merge is in progress; git's output is
 in the output panel.
 
+**Tags** ([mgit-1070](https://github.com/paxel/multigit/issues/154)) are set
+and deleted from the right-click menu of a commit in Commits, Graph and the
+Branches tab's middle column, and of a branch in the Branches tab (its
+newest commit). **Set tag…** asks for a name and a message: without a
+message the tag is lightweight (`tag <name> <commit>`), with one it is
+annotated (`tag -a <name> -m <message> <commit>`), and **Also push to
+origin** sends it there right away. For each tag of the commit the menu has
+**Push tag**, **Delete tag…** (here only), **Delete tag … on origin…**
+(`push origin --delete refs/tags/<name>`) and **Delete tag … here and on
+origin…**; every delete asks first. The remote is that of the checked-out
+branch's upstream, else `origin`, else the only one; without a remote only
+the local entries are offered.
+
 **Revert** in the right-click menu of a commit in the Commits tab adds a
 commit that undoes it, at once and with git's own message (`Revert "…"`).
 When the revert stops on a conflict it stays stopped, to be continued or
@@ -688,7 +701,12 @@ does, and on a commit of Commits that is no merge **Revert**, **Reword…**,
 **Drop…** and **Fixup into parent…**, as `V`, `W`, `D` and `F` do, and
 while something is staged **Amend with staged**, as `M` does;
 the menu of a Graph row has **Apply to repositories…** too, and all
-three have **Reset to here…**, as `R` does.
+three have **Reset to here…**, as `R` does. On a commit of Commits or
+Graph `T` (or **Tags…** in its menu) lists its tag entries as in the
+window; **Set tag…** takes the name and then the message in one line
+(`v1.2.0 First release`, or the name alone for a lightweight tag) and,
+with a remote, asks whether the tag goes there too. In the Branches tab
+the tag entries are in the menus of the branches and the commits.
 The wheel scrolls the list or the right side, whichever lies under the
 pointer, and at the end of the Commits list the history reads on. A click in
 the list gives the keys back to it.

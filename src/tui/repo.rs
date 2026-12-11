@@ -278,6 +278,20 @@ fn reset_commit(app: &App, row: &ViewRow) -> Option<String> {
     (listed && app.can_reset()).then(|| hash.clone())
 }
 
+/// The commit of a Commits or Graph row, which can be tagged.
+fn tag_commit(app: &App, row: &ViewRow) -> Option<String> {
+    let Pick::Select(DiffTarget::Commit(hash)) = &row.pick else {
+        return None;
+    };
+    let tab = app.repo_view.as_ref()?.tab;
+    matches!(tab, RepoTab::Commits | RepoTab::Graph).then(|| hash.clone())
+}
+
+/// "Tags…" in the menu of a commit: what `T` does.
+fn tags_item() -> Item {
+    Item::new("Tags\u{2026}", Action::Key(KeyCode::Char('T')))
+}
+
 /// "Reset to here…" in the menu of a commit: what `R` does.
 fn reset_item() -> Item {
     Item::new("Reset to here\u{2026}", Action::Key(KeyCode::Char('R')))
@@ -905,6 +919,13 @@ fn list_key(app: &mut App, key: KeyEvent) {
                 app.gui.mode = Mode::Menu(reset_menu(&hash));
             }
         }
+        KeyCode::Char('T') => {
+            if let Some(hash) = all.get(at).and_then(|row| tag_commit(app, row)) {
+                let short: String = hash.chars().take(10).collect();
+                let items = super::actions::tag_items(app, &hash);
+                app.gui.mode = Mode::Menu(Menu::new(format!("tags of {short}"), items));
+            }
+        }
         KeyCode::Char('V') => {
             if let Some(hash) = all.get(at).and_then(|row| revert_commit(app, row)) {
                 app.revert(&hash);
@@ -1353,6 +1374,7 @@ pub fn mouse(app: &mut App, column: u16, row: u16, kind: MouseAt) {
                 if reset_commit(app, entry).is_some() {
                     items.push(reset_item());
                 }
+                items.push(tags_item());
                 app.gui.mode = Mode::Menu(Menu::new("check out", items));
                 return;
             }
@@ -1373,7 +1395,11 @@ pub fn mouse(app: &mut App, column: u16, row: u16, kind: MouseAt) {
                     amend_staged: rewrite_commit(app, entry, RewriteAct::AmendStaged).is_some(),
                     reset: reset_commit(app, entry).is_some(),
                 };
-                app.gui.mode = Mode::Menu(commit_menu(&hash, offered));
+                let mut menu = commit_menu(&hash, offered);
+                if tag_commit(app, entry).is_some() {
+                    menu.items.push(tags_item());
+                }
+                app.gui.mode = Mode::Menu(menu);
                 return;
             }
             if files_tab(app)

@@ -60,10 +60,15 @@ pub enum Lesson {
     RenameBranch,
     AddRemote,
     RemoveRemote,
+    SetTag,
+    PushTag,
+    DeleteTag,
+    DeleteRemoteTag,
+    DeleteTagBoth,
 }
 
 impl Lesson {
-    pub const ALL: [Self; 50] = [
+    pub const ALL: [Self; 55] = [
         Self::Fetch,
         Self::Pull,
         Self::PullRebase,
@@ -114,6 +119,11 @@ impl Lesson {
         Self::RenameBranch,
         Self::AddRemote,
         Self::RemoveRemote,
+        Self::SetTag,
+        Self::PushTag,
+        Self::DeleteTag,
+        Self::DeleteRemoteTag,
+        Self::DeleteTagBoth,
     ];
 
     /// How the config names it among the seen ones.
@@ -169,6 +179,11 @@ impl Lesson {
             Self::RenameBranch => "rename-branch",
             Self::AddRemote => "add-remote",
             Self::RemoveRemote => "remove-remote",
+            Self::SetTag => "set-tag",
+            Self::PushTag => "push-tag",
+            Self::DeleteTag => "delete-tag",
+            Self::DeleteRemoteTag => "delete-remote-tag",
+            Self::DeleteTagBoth => "delete-tag-both",
         }
     }
 
@@ -225,6 +240,11 @@ impl Lesson {
             Self::RenameBranch => "Rename a branch",
             Self::AddRemote => "Add a remote",
             Self::RemoveRemote => "Remove a remote",
+            Self::SetTag => "Set a tag",
+            Self::PushTag => "Push a tag",
+            Self::DeleteTag => "Delete a tag",
+            Self::DeleteRemoteTag => "Delete a tag on the remote",
+            Self::DeleteTagBoth => "Delete a tag here and on the remote",
         }
     }
 
@@ -340,6 +360,9 @@ pub fn explained(args: &[String]) -> Option<String> {
             }
             _ => return None,
         },
+        "tag" if has("-d") => "Deletes the tag here; the remote keeps its own.",
+        "tag" if has("-a") => "Puts an annotated tag with the message on the commit.",
+        "tag" => "Puts a lightweight tag, a name and nothing more, on the commit.",
         "merge" if has("--no-edit") => {
             "Merges the branch into the checked-out one with git's message; a conflict stops it for you to solve."
         }
@@ -517,6 +540,7 @@ mod tests {
     use crate::domain::stopped::{Side, StopAct, take_steps};
     use crate::domain::switch::new_branch_command;
     use crate::domain::sync::{Reconcile, force_push_args, publish_args, push_args};
+    use crate::domain::tags;
     use std::collections::{BTreeMap, HashSet};
 
     fn words(line: &str) -> Vec<String> {
@@ -623,6 +647,11 @@ mod tests {
             branches::pull_rebase_args(),
             branches::add_remote_args("up", "https://example.com/r.git"),
             branches::remove_remote_args("up"),
+            tags::set_tag_args("v1", HASH, ""),
+            tags::set_tag_args("v1", HASH, "First"),
+            tags::push_tag_args("origin", "v1"),
+            tags::delete_tag_args("v1"),
+            tags::delete_remote_tag_args("origin", "v1"),
         ]);
         all
     }

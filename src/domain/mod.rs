@@ -33,4 +33,5 @@ pub mod stopped;
 pub mod switch;
 pub mod sync;
 pub mod system;
+pub mod tags;
 pub mod teach;

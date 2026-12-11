@@ -4460,3 +4460,26 @@ fn the_branches_tab_shows_local_branches_commits_and_remote_branches() {
     h.get_by_label("Rename topic");
     h.get_by_label("The remote branch origin/topic keeps its old name.");
 }
+
+#[test]
+fn a_commit_s_menu_sets_a_tag_lightweight_without_a_message() {
+    let mut h = repo_view_app();
+    view_open(&mut h);
+    h.get_by_label("AL aaaabbb Fix the thing").click_secondary();
+    h.run();
+    h.get_by_label("Set tag\u{2026}").click();
+    h.run();
+    h.get_by_label("Set tag on aaaabbb");
+    // No remote: nothing to push to.
+    assert!(h.query_by_label_contains("Also push to").is_none());
+    h.state_mut().tag_prompt.as_mut().unwrap().name = "v1".into();
+    h.run();
+    h.get_by_label("Set tag").click();
+    h.run();
+    assert!(h.state().tag_prompt.is_none());
+    settle(&mut h, |a| !a.log.is_empty());
+    assert_eq!(
+        h.state().log.last().map(|run| run.command.as_str()),
+        Some("tag v1 aaaabbbb")
+    );
+}

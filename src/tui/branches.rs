@@ -244,9 +244,28 @@ fn entries_menu(title: String, entries: Vec<BranchEntry>) -> Menu {
 /// The menu of a row, if it has one.
 fn menu_of(app: &App, target: &Target) -> Option<Menu> {
     match target {
-        Target::Local(name) => Some(entries_menu(name.clone(), app.local_branch_entries(name))),
-        Target::Remote(name) => Some(entries_menu(name.clone(), app.remote_branch_entries(name))),
-        Target::Commit(_) | Target::Nothing => None,
+        Target::Local(name) => {
+            let mut menu = entries_menu(name.clone(), app.local_branch_entries(name));
+            if let Some(branch) = app.branches_data().and_then(|d| d.local(name)) {
+                menu.items
+                    .extend(super::actions::tag_items(app, &branch.hash));
+            }
+            Some(menu)
+        }
+        Target::Remote(name) => {
+            let mut menu = entries_menu(name.clone(), app.remote_branch_entries(name));
+            if let Some(branch) = app.branches_data().and_then(|d| d.remote_branch(name)) {
+                menu.items
+                    .extend(super::actions::tag_items(app, &branch.hash));
+            }
+            Some(menu)
+        }
+        Target::Commit(hash) => {
+            let short: String = hash.chars().take(10).collect();
+            let items = super::actions::tag_items(app, hash);
+            Some(Menu::new(format!("tags of {short}"), items))
+        }
+        Target::Nothing => None,
     }
 }
 

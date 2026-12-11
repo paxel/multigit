@@ -18,6 +18,7 @@ use crate::domain::staging::{FileAct, FileState, Staged, StashAct, files_of, sta
 use crate::domain::status::RepoState;
 use crate::domain::stopped::{Side, StopAct, stop_acts, stopped_text};
 use crate::domain::sync::{Pull, Push};
+use crate::domain::tags::{TagAct, tag_entries};
 use crate::ui::app::{App, RepoView};
 use crate::ui::text_menu::{self, TextOf};
 use crate::ui::view::{BoardAction, card_buttons, ok_color};
@@ -111,6 +112,8 @@ enum Act {
     RemoveRemote(String),
     /// The remote branches again in place of the picked commit.
     CloseBranchCommit,
+    /// What a tag entry says.
+    Tag(TagAct),
 }
 
 impl App {
@@ -127,6 +130,8 @@ impl App {
             let amendable = self.amendable();
             let reset = self.can_reset();
             let state = self.view_state();
+            let tag_remote = self.view_tag_remote();
+            let tag_remote = tag_remote.as_deref();
             ui.horizontal(|ui| {
                 ui.heading(title(&view.repo));
                 ui.weak(view.repo.display().to_string());
@@ -247,9 +252,13 @@ impl App {
                                 // Drawn by itself above.
                                 RepoTab::Branches => {}
                                 RepoTab::Commits => {
-                                    commit_list(ui, details, view, amendable, reset, &mut act);
+                                    commit_list(
+                                        ui, details, view, amendable, reset, tag_remote, &mut act,
+                                    );
                                 }
-                                RepoTab::Graph => graph_list(ui, details, view, reset, &mut act),
+                                RepoTab::Graph => {
+                                    graph_list(ui, details, view, reset, tag_remote, &mut act);
+                                }
                                 RepoTab::Stash => stash_list(ui, details, view, &mut act),
                                 RepoTab::Reflog => {
                                     reflog_list(ui, details, view, reset, &mut act);
@@ -273,7 +282,8 @@ impl App {
                 || self.run_ask.is_some()
                 || self.commit_dialog.is_some()
                 || self.stash_prompt.is_some()
-                || self.name_prompt.is_some();
+                || self.name_prompt.is_some()
+                || self.tag_prompt.is_some();
             if !over && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 act = Some(if view.amend_picking {
                     Act::CancelPick
@@ -330,12 +340,14 @@ impl App {
             Some(Act::AddRemote) => self.start_add_remote(),
             Some(Act::RemoveRemote(remote)) => self.remove_remote(&remote),
             Some(Act::CloseBranchCommit) => self.close_branch_commit(),
+            Some(Act::Tag(tag_act)) => self.tag_act(tag_act),
             None => {}
         }
         self.meld_window(ui);
         self.commit_dialog_window(ui);
         self.stash_prompt_window(ui);
         self.name_prompt_window(ui);
+        self.tag_prompt_window(ui);
     }
 
     /// The question how to pull, or where to publish, when it is open:
@@ -763,8 +775,8 @@ fn commit_row(
     view: &RepoView,
     commit: &LogEntry,
     now: i64,
-    amend: bool,
-    reset: bool,
+    (amend, reset): (bool, bool),
+    tag_remote: Option<&str>,
     act: &mut Option<Act>,
 ) {
     // A row of its own height: a centered layout left to itself takes all
@@ -873,9 +885,21 @@ fn commit_row(
                 if reset {
                     reset_entries(ui, &commit.hash, act);
                 }
+                tag_menu(ui, &commit.hash, &commit.tags, tag_remote, act);
             });
         });
     });
+}
+
+/// The tag entries of a commit's menu: a new tag, and for each of its
+/// tags pushing and deleting it.
+fn tag_menu(ui: &mut Ui, hash: &str, tags: &[String], remote: Option<&str>, act: &mut Option<Act>) {
+    ui.separator();
+    for entry in tag_entries(hash, tags, remote) {
+        if ui.button(&entry.label).clicked() {
+            *act = Some(Act::Tag(entry.act));
+        }
+    }
 }
 
 /// "Apply to repositories…": the commit goes to the board, where the
@@ -911,6 +935,7 @@ fn commit_list(
     view: &RepoView,
     amendable: Option<&str>,
     reset: bool,
+    tag_remote: Option<&str>,
     act: &mut Option<Act>,
 ) {
     if view.amend_picking {
@@ -927,7 +952,7 @@ fn commit_list(
         let now = now();
         for commit in &details.commits {
             let amend = amendable == Some(commit.hash.as_str());
-            commit_row(ui, view, commit, now, amend, reset, act);
+            commit_row(ui, view, commit, now, (amend, reset), tag_remote, act);
         }
         if view.more_commits {
             let end = ui.weak("more commits are read\u{2026}");
@@ -993,7 +1018,14 @@ fn graph_lines(ui: &Ui, gutter: egui::Rect, entry: &GraphRow) {
 /// The Graph tab: all branches as a condensed graph. A click on a commit
 /// picks it for the right pane; a click on a folded run unfolds it. With
 /// `reset` the menu of a commit offers to reset the branch to it.
-fn graph_list(ui: &mut Ui, details: &Details, view: &RepoView, reset: bool, act: &mut Option<Act>) {
+fn graph_list(
+    ui: &mut Ui,
+    details: &Details,
+    view: &RepoView,
+    reset: bool,
+    tag_remote: Option<&str>,
+    act: &mut Option<Act>,
+) {
     let graph = match &view.graph {
         None => {
             ui.weak("loading");
@@ -1032,7 +1064,7 @@ fn graph_list(ui: &mut Ui, details: &Details, view: &RepoView, reset: bool, act:
                         let size = egui::vec2(lanes as f32 * LANE, pitch);
                         let (gutter, _) = ui.allocate_exact_size(size, egui::Sense::hover());
                         graph_lines(ui, gutter, entry);
-                        graph_row_text(ui, view, entry, &ways, reset, act);
+                        graph_row_text(ui, view, entry, &ways, (reset, tag_remote), act);
                     });
                 }
             });
@@ -1066,7 +1098,7 @@ fn graph_row_text(
     view: &RepoView,
     entry: &GraphRow,
     ways: &dyn Fn(&str) -> Vec<Checkout>,
-    reset: bool,
+    (reset, tag_remote): (bool, Option<&str>),
     act: &mut Option<Act>,
 ) {
     match &entry.kind {
@@ -1122,6 +1154,12 @@ fn graph_row_text(
                 if reset {
                     reset_entries(ui, hash, act);
                 }
+                let tags: Vec<String> = labels
+                    .iter()
+                    .filter(|l| l.kind == LabelKind::Tag)
+                    .map(|l| l.text.clone())
+                    .collect();
+                tag_menu(ui, hash, &tags, tag_remote, act);
             });
         }
     }

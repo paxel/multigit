@@ -3334,6 +3334,10 @@ fn a_right_click_on_a_commit_or_a_reflog_step_offers_what_its_keys_do() {
             offered.push("Reword\u{2026}");
         }
         offered.push("Reset to here\u{2026}");
+        // A commit of Commits has tags, a step of the Reflog does not.
+        if tab == '3' {
+            offered.push("Tags\u{2026}");
+        }
         assert_eq!(labels, offered);
         assert_eq!(
             app.repo_view.as_ref().unwrap().selected,
@@ -3385,8 +3389,12 @@ fn the_menu_of_a_graph_row_applies_its_commit_too() {
     };
     let labels: Vec<String> = menu.shown().iter().map(|i| i.label.clone()).collect();
     assert_eq!(
-        labels[labels.len() - 2..],
-        ["Apply to repositories\u{2026}", "Reset to here\u{2026}"]
+        labels[labels.len() - 3..],
+        [
+            "Apply to repositories\u{2026}",
+            "Reset to here\u{2026}",
+            "Tags\u{2026}"
+        ]
     );
     pick(&mut app, "Apply to repositories\u{2026}");
     assert!(app.repo_view.is_none());
@@ -3576,13 +3584,14 @@ fn shift_v_reverts_the_commit_of_the_row_at_once_and_a_merge_is_not_offered() {
     right_click(&mut app, list.x + 1, list.y);
     let offered = labels(&app);
     assert_eq!(
-        offered[offered.len() - 5..],
+        offered[offered.len() - 6..],
         [
             "Amend\u{2026}",
             "Revert",
             "Reword\u{2026}",
             "Drop\u{2026}",
-            "Reset to here\u{2026}"
+            "Reset to here\u{2026}",
+            "Tags\u{2026}"
         ]
     );
     pick(&mut app, "Revert");
@@ -3717,13 +3726,14 @@ fn shift_w_rewords_and_shift_d_drops_the_commit_of_the_row_after_asking() {
     menu_of(&mut app, "Older one");
     let offered = labels(&app);
     assert_eq!(
-        offered[offered.len() - 5..],
+        offered[offered.len() - 6..],
         [
             "Revert",
             "Reword\u{2026}",
             "Drop\u{2026}",
             "Fixup into parent\u{2026}",
-            "Reset to here\u{2026}"
+            "Reset to here\u{2026}",
+            "Tags\u{2026}"
         ]
     );
     pick(&mut app, "Drop\u{2026}");
@@ -4081,11 +4091,12 @@ fn shift_m_amends_the_commit_of_the_row_with_what_is_staged() {
     menu_of(&mut app, "Older one");
     let offered = labels(&app);
     assert_eq!(
-        offered[offered.len() - 3..],
+        offered[offered.len() - 4..],
         [
             "Fixup into parent\u{2026}",
             "Amend with staged",
-            "Reset to here\u{2026}"
+            "Reset to here\u{2026}",
+            "Tags\u{2026}"
         ]
     );
     pick(&mut app, "Amend with staged");
@@ -4272,8 +4283,13 @@ fn shift_f_melds_the_commit_of_the_row_into_its_parent_with_the_picked_message()
     menu_of(&mut app, "Older one");
     let offered = labels(&app);
     assert_eq!(
-        offered[offered.len() - 3..],
-        ["Drop\u{2026}", fixup.as_str(), "Reset to here\u{2026}"]
+        offered[offered.len() - 4..],
+        [
+            "Drop\u{2026}",
+            fixup.as_str(),
+            "Reset to here\u{2026}",
+            "Tags\u{2026}"
+        ]
     );
     pick(&mut app, &fixup);
     asked(&mut app);
@@ -5378,4 +5394,73 @@ fn the_branches_tab_draws_three_columns_and_tab_moves_between_them() {
             "Remove origin\u{2026}"
         ]
     );
+}
+
+#[test]
+fn t_sets_pushes_and_deletes_the_tags_of_a_commit() {
+    use super::state::Mode;
+    use crate::domain::details::parse_log;
+    let (mut app, backend) = repo_app();
+    if let Some(details) = backend.details.lock().unwrap().as_mut() {
+        details.commits = parse_log(
+            "aaaabbbb\taaaabbb\tAda Lovelace\t1700000000\t2023-11-14 22:13\ttag: v0\tFix the thing\n",
+        );
+    }
+    let mut snap = snapshot(Counts::default(), Upstream::None, &["main"]);
+    snap.remotes = vec![crate::domain::remote::Remote {
+        name: "origin".into(),
+        url: "git@github.com:o/r.git".into(),
+    }];
+    *backend.snapshot.lock().unwrap() = Some(snap.clone());
+    app.cards[0].probe = Some(Ok(snap));
+    let ran = |at: usize| backend.runs.lock().unwrap()[at].1.join(" ");
+    let labels = |app: &App| -> Vec<String> {
+        let Mode::Menu(menu) = &app.gui.mode else {
+            panic!("no menu is open");
+        };
+        menu.shown().iter().map(|i| i.label.clone()).collect()
+    };
+    open_view(&mut app);
+    press(&mut app, KeyCode::Char('3'));
+    put_cursor(&mut app, "Fix the thing");
+    press(&mut app, KeyCode::Char('T'));
+    assert_eq!(
+        labels(&app),
+        [
+            "Set tag\u{2026}",
+            "Push tag v0 to origin",
+            "Delete tag v0\u{2026}",
+            "Delete tag v0 on origin\u{2026}",
+            "Delete tag v0 here and on origin\u{2026}",
+        ]
+    );
+    // A name and a message make an annotated tag; it goes to origin too.
+    pick(&mut app, "Set tag\u{2026}");
+    assert!(matches!(app.gui.mode, Mode::Prompt(_)));
+    type_line(&mut app, "v1 First release");
+    press(&mut app, KeyCode::Enter);
+    pick(&mut app, "Set tag v1 and push it to origin");
+    crate::app::tests::settle(&mut app, |_| backend.runs.lock().unwrap().len() >= 2);
+    assert_eq!(ran(0), "tag -a v1 -m First release aaaabbbb");
+    assert_eq!(ran(1), "push origin refs/tags/v1");
+
+    // Deleting asks first.
+    crate::app::tests::settle(&mut app, |app| {
+        app.repo_view.as_ref().is_some_and(|v| v.details.is_some())
+    });
+    put_cursor(&mut app, "Fix the thing");
+    press(&mut app, KeyCode::Char('T'));
+    pick(&mut app, "Delete tag v0 here and on origin\u{2026}");
+    assert!(app.confirm.is_some());
+    let lines = screen(&mut app, 120, 30);
+    assert!(shown(&lines, "Delete the tag v0 here and on origin?"));
+    press(&mut app, KeyCode::Enter);
+    crate::app::tests::settle(&mut app, |_| backend.runs.lock().unwrap().len() >= 4);
+    assert_eq!(ran(2), "tag -d v0");
+    assert_eq!(ran(3), "push origin --delete refs/tags/v0");
+
+    // A right click on a commit offers the tags too.
+    let list = app.gui.list_area;
+    right_click(&mut app, list.x + 1, list.y);
+    assert!(labels(&app).contains(&"Tags\u{2026}".to_owned()));
 }

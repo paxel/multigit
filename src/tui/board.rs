@@ -68,6 +68,10 @@ pub const HELP: &[(&str, &str)] = &[
     ),
     ("  R", "a commit: reset the branch to it (not in Stash)"),
     (
+        "  T",
+        "a commit of Commits or Graph: set, push and delete its tags",
+    ),
+    (
         "  C / S / X",
         "a stopped rebase or the like: continue / skip / abort",
     ),

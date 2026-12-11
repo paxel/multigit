@@ -3,7 +3,7 @@
 //! branches on the left, the commits of the picked branch in the middle,
 //! the remote branches of one remote on the right, or the picked commit.
 
-use super::{Act, LANE, graph_lines, lane_color, row};
+use super::{Act, LANE, graph_lines, lane_color, row, tag_menu};
 use crate::app::{BranchPick, NamePrompt, RepoView};
 use crate::domain::branches::{BranchAct, BranchEntry, BranchesData, Tint, sign};
 use crate::domain::details::DiffTarget;
@@ -118,6 +118,16 @@ fn branch_row(
     response
 }
 
+/// The tag entries of a branch's tip commit.
+fn tip_tags(ui: &mut Ui, app: &App, hash: &str, act: &mut Option<Act>) {
+    ui.separator();
+    for entry in app.tag_entries_of(hash) {
+        if ui.button(&entry.label).clicked() {
+            *act = Some(Act::Tag(entry.act));
+        }
+    }
+}
+
 const SIGN_HOVER: &str = "\u{26a0} the main branch, \u{267b} merged into it";
 
 /// The left column: the local branches.
@@ -175,13 +185,20 @@ fn local_list(ui: &mut Ui, app: &App, view: &RepoView, data: &BranchesData, act:
                 );
                 shown.context_menu(|ui| {
                     menu_entries(ui, app.local_branch_entries(&branch.name), &upstreams, act);
+                    tip_tags(ui, app, &branch.hash, act);
                 });
             }
         });
 }
 
 /// The middle column: the commits of the picked branch with their lanes.
-fn commit_list(ui: &mut Ui, view: &RepoView, data: &BranchesData, act: &mut Option<Act>) {
+fn commit_list(
+    ui: &mut Ui,
+    view: &RepoView,
+    data: &BranchesData,
+    tag_remote: Option<&str>,
+    act: &mut Option<Act>,
+) {
     let name = view
         .branches
         .pick
@@ -246,7 +263,13 @@ fn commit_list(ui: &mut Ui, view: &RepoView, data: &BranchesData, act: &mut Opti
                         }
                         let target = DiffTarget::Commit(hash.clone());
                         let hover = format!("{author}\n{subject}");
-                        row(ui, view, target, RichText::new(subject), &hover, act);
+                        let shown = row(ui, view, target, RichText::new(subject), &hover, act);
+                        let tags: Vec<String> = labels
+                            .iter()
+                            .filter(|l| l.kind == LabelKind::Tag)
+                            .map(|l| l.text.clone())
+                            .collect();
+                        shown.context_menu(|ui| tag_menu(ui, hash, &tags, tag_remote, act));
                     });
                 }
             });
@@ -328,6 +351,7 @@ fn remote_list(
                 );
                 shown.context_menu(|ui| {
                     menu_entries(ui, app.remote_branch_entries(&branch.name), &upstreams, act);
+                    tip_tags(ui, app, &branch.hash, act);
                 });
             }
             if !any {
@@ -384,7 +408,52 @@ impl App {
                 remote_list(ui, self, view, data, act);
             }
         });
-        egui::CentralPanel::default().show(ui, |ui| commit_list(ui, view, data, act));
+        let tag_remote = self.view_tag_remote();
+        egui::CentralPanel::default().show(ui, |ui| {
+            commit_list(ui, view, data, tag_remote.as_deref(), act)
+        });
+    }
+
+    /// The question for a new tag, when it is open.
+    pub(super) fn tag_prompt_window(&mut self, ui: &Ui) {
+        let Some(prompt) = &mut self.tag_prompt else {
+            return;
+        };
+        let (mut send, mut cancel) = (false, false);
+        egui::Modal::new(egui::Id::unique("tag-prompt")).show(ui.ctx(), |ui| {
+            ui.set_width(440.0);
+            let short: String = prompt.hash.chars().take(7).collect();
+            ui.heading(format!("Set tag on {short}"));
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut prompt.name)
+                    .hint_text("name, like v1.2.0")
+                    .desired_width(f32::INFINITY),
+            );
+            if !field.has_focus() && !field.lost_focus() && prompt.name.is_empty() {
+                field.request_focus();
+            }
+            ui.add(
+                egui::TextEdit::multiline(&mut prompt.message)
+                    .hint_text("message (empty: a lightweight tag)")
+                    .desired_rows(3)
+                    .desired_width(f32::INFINITY),
+            );
+            if let Some(remote) = &prompt.remote {
+                ui.checkbox(&mut prompt.push, format!("Also push to {remote}"));
+            }
+            send |= field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ui.horizontal(|ui| {
+                send |= ui.button("Set tag").clicked();
+                cancel |= ui.button("Cancel").clicked();
+            });
+            cancel |= ui.input(|i| i.key_pressed(egui::Key::Escape));
+        });
+        if send {
+            let prompt = prompt.clone();
+            self.set_tag(&prompt.hash, &prompt.name, &prompt.message, prompt.push);
+        } else if cancel {
+            self.cancel_tag_prompt();
+        }
     }
 
     /// The question for a branch's new name or a new remote, when it is

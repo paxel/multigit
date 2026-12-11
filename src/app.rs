@@ -2,8 +2,10 @@
 //! no toolkit here. The egui window and the terminal both drive an [`App`].
 
 mod branches;
+mod tags;
 
 pub use branches::{BranchPick, BranchesView, NamePrompt};
+pub use tags::TagPrompt;
 
 use crate::application::desktop::Desktop;
 use crate::application::engine::{Backend, Engine, Event, FETCH_ARGS, Notify, ProbeCause};
@@ -725,6 +727,8 @@ pub struct App<G = ()> {
     pub stash_prompt: Option<StashPrompt>,
     /// The window's question for a branch's new name or a new remote.
     pub name_prompt: Option<NamePrompt>,
+    /// The window's question for a new tag.
+    pub tag_prompt: Option<TagPrompt>,
     /// The board picks the repositories a commit goes to.
     pub apply: Option<ApplyMode>,
     pub settings_open: bool,
@@ -816,6 +820,7 @@ impl<G: Default> App<G> {
             run_ask: None,
             stash_prompt: None,
             name_prompt: None,
+            tag_prompt: None,
             apply: None,
             settings_open: false,
             settings_page: SettingsPage::default(),

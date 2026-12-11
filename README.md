@@ -986,9 +986,12 @@ OSV-Scanner on `Cargo.lock` with the licence allowlist, CodeQL (Rust and the
 workflows) and SonarQube Cloud. Scorecard runs too, and the weekly Security
 run is the release gate without a version: every open finding not accepted in
 `code-scanning-ignores.toml` or `osv-scanner.toml` (each with a reason and a
-review date) fails it. Pushing a
-tag `vX.Y.Z` that matches the version in `Cargo.toml` builds the Linux tarball
-and the macOS zip and publishes a GitHub release with that version's `CHANGELOG.md` section as release notes.
-The release stops first on a failing check, a known vulnerability, an open high
-or critical CodeQL alert, or line coverage below the floor in
-`tool/coverage-floor.txt`.
+review date) fails it. A release is tagged `vX.Y.Z`, matching the version in `Cargo.toml`, on the
+pull request's branch once its checks are green, and the pull request is merged
+after the release went through. The release runs the gates' release gate first:
+an open finding that is not accepted, a known vulnerability, a licence outside
+the allowlist, a missing `CHANGELOG.md` section, or a check `summer` requires
+that has not passed on the tagged commit stops it. Then it builds the Linux
+tarball, the macOS zip and the Windows zip, attests them with a source SBOM and
+a build provenance, and publishes a GitHub release with that version's
+`CHANGELOG.md` section as release notes.

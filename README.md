@@ -979,11 +979,14 @@ Font License (`assets/fonts/Fredoka-OFL.txt`). The release tarball and
 Clippy denies `unsafe`, and `unwrap`, `expect`, `panic` and indexing outside
 tests (`Cargo.toml`, `clippy.toml`).
 
-CI runs these on Linux and macOS on every push and pull request, together with
-CodeQL (Rust and the workflows) and OSV-Scanner on `Cargo.lock`. A notice that a
-crate is unmaintained only fails the weekly Security run; accepted ones are in
-`osv-scanner.toml`, each with a reason and a review date. SonarQube Cloud
-analyses `summer` after every push. Pushing a
+CI runs the shared workflows of [paxel/gates](https://github.com/paxel/gates)
+on every pull request and every push to `summer`: format, the lint set,
+clippy, the tests and coverage on Linux, clippy on Windows and macOS,
+OSV-Scanner on `Cargo.lock` with the licence allowlist, CodeQL (Rust and the
+workflows) and SonarQube Cloud. Scorecard runs too, and the weekly Security
+run is the release gate without a version: every open finding not accepted in
+`code-scanning-ignores.toml` or `osv-scanner.toml` (each with a reason and a
+review date) fails it. Pushing a
 tag `vX.Y.Z` that matches the version in `Cargo.toml` builds the Linux tarball
 and the macOS zip and publishes a GitHub release with that version's `CHANGELOG.md` section as release notes.
 The release stops first on a failing check, a known vulnerability, an open high

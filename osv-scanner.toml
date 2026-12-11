@@ -1,8 +1,8 @@
 # OSV-Scanner's exceptions for Cargo.lock. CI, the release gate and the
-# weekly Security run (.github/workflows/) all read them. Each one says why
-# multigit is not exposed and why no update removes the crate. CI and the
-# release list a notice that a crate is unmaintained without failing
-# (tool/osv_gate.py); the weekly run fails on it. When an entry's date
+# weekly Security run (paxel/gates vulns.yml and release-gate.yml) all read
+# them. Each one says why multigit is not exposed and why no update removes
+# the crate. CI and the release list a notice that a crate is unmaintained
+# without failing; the weekly run fails on it. When an entry's date
 # passes, the weekly run fails again: that is the review. Check the advisory
 # and the parent crates again, then remove the entry or move the date with a
 # reason.

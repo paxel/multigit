@@ -1,17 +1,18 @@
 # multigit
 
-<p>
-  <a href="https://github.com/paxel/multigit/actions/workflows/ci.yml"><img src="https://github.com/paxel/multigit/actions/workflows/ci.yml/badge.svg?branch=summer" alt="CI"/></a>
-  <a href="https://github.com/paxel/multigit/actions/workflows/security.yml"><img src="https://github.com/paxel/multigit/actions/workflows/security.yml/badge.svg?branch=summer" alt="Security"/></a>
-  <a href="https://github.com/paxel/multigit/actions/workflows/codeql.yml"><img src="https://github.com/paxel/multigit/actions/workflows/codeql.yml/badge.svg?branch=summer" alt="CodeQL"/></a>
-  <a href="https://sonarcloud.io/summary/new_code?id=paxel_multigit"><img src="https://sonarcloud.io/api/project_badges/measure?project=paxel_multigit&metric=alert_status" alt="Quality gate"/></a>
-  <a href="https://sonarcloud.io/component_measures?id=paxel_multigit&metric=coverage"><img src="https://sonarcloud.io/api/project_badges/measure?project=paxel_multigit&metric=coverage" alt="Coverage"/></a>
-  <a href="https://sonarcloud.io/summary/overall?id=paxel_multigit"><img src="https://sonarcloud.io/api/project_badges/measure?project=paxel_multigit&metric=ncloc" alt="Lines of code"/></a>
-  <a href="https://github.com/paxel/multigit/releases/latest"><img src="https://img.shields.io/github/v/release/paxel/multigit" alt="Release"/></a>
-  <img src="https://img.shields.io/badge/platforms-Linux%20%7C%20macOS-informational" alt="Platforms"/>
-  <img src="https://img.shields.io/github/languages/top/paxel/multigit" alt="Top language"/>
-  <img src="https://img.shields.io/github/last-commit/paxel/multigit/summer" alt="Last commit"/>
-</p>
+[![CI](https://github.com/paxel/multigit/actions/workflows/ci.yml/badge.svg?branch=summer)](https://github.com/paxel/multigit/actions/workflows/ci.yml)
+[![Security](https://github.com/paxel/multigit/actions/workflows/security.yml/badge.svg?branch=summer)](https://github.com/paxel/multigit/actions/workflows/security.yml)
+[![CodeQL](https://github.com/paxel/multigit/actions/workflows/codeql.yml/badge.svg?branch=summer)](https://github.com/paxel/multigit/actions/workflows/codeql.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/paxel/multigit/badge)](https://scorecard.dev/viewer/?uri=github.com/paxel/multigit)
+[![Quality Gate Status](https://sonarcloud.io/api/project_badges/measure?project=paxel_multigit&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=paxel_multigit)
+[![Coverage](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fpaxel%2Fmultigit%2Fsummer%2F.github%2Fbadges%2Fcoverage-rust.json)](coverage-floors.toml)
+[![Fuzz](https://github.com/paxel/multigit/actions/workflows/fuzz.yml/badge.svg?branch=summer)](https://github.com/paxel/multigit/actions/workflows/fuzz.yml)
+[![Release](https://img.shields.io/github/v/release/paxel/multigit)](https://github.com/paxel/multigit/releases)
+[![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![panic-free](https://img.shields.io/badge/panic--free-linted-success)](Cargo.toml)
+[![unsafe](https://img.shields.io/badge/unsafe-forbidden-success)](Cargo.toml)
+[![platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20macOS%20%7C%20Windows-informational)](https://github.com/paxel/multigit/releases)
+
 <img src="assets/kawaii.png" alt="you want it" align="center">
 <img src="assets/multigit.svg" alt="multigit icon" width="96" align="right">
 

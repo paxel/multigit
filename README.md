@@ -983,7 +983,7 @@ started from.
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
-tool/coverage.sh    # needs cargo-llvm-cov; COVERAGE_JOBS=1 for a small machine
+cargo tarpaulin --engine llvm --locked --workspace --out Lcov --output-dir coverage
 tool/licenses.sh    # after a change of Cargo.lock: the About page's licence list
 ```
 
@@ -991,8 +991,13 @@ The Kawaii theme's font, Fredoka, is in `assets/fonts` under the SIL Open
 Font License (`assets/fonts/Fredoka-OFL.txt`). The release tarball and
 `multigit.app` carry that licence text and multigit's own `LICENSE`.
 
-Clippy denies `unsafe`, and `unwrap`, `expect`, `panic` and indexing outside
-tests (`Cargo.toml`, `clippy.toml`).
+Clippy runs the lint set of [paxel/gates](https://github.com/paxel/gates)
+(`Cargo.toml`): it denies `unsafe`, and `unwrap`, `expect`, `panic`,
+indexing, string slicing and unchecked arithmetic outside tests. The line
+coverage measured by cargo-tarpaulin may not fall below the floor in
+`coverage-floors.toml`; a run that measures more raises it with gates'
+`coverage_ratchet.py`, and the raised floor and its badge in
+`.github/badges` are committed with the change that earned them.
 
 CI runs the shared workflows of [paxel/gates](https://github.com/paxel/gates)
 on every pull request and every push to `summer`: format, the lint set,

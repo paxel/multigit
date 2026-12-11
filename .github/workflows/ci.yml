@@ -24,6 +24,8 @@ jobs:
     uses: paxel/gates/.github/workflows/rust.yml@ecec7f8d2a61e34835ffa2d0b81c7149eff4f1be # v1.5.0
     with:
       also-on: '["windows-latest","macos-latest"]'
+      # The song tests render whole minutes of audio; instrumented, one takes past tarpaulin's 60 s.
+      coverage: rust --workspace --timeout 900
 
   # The icon tool the Windows build uses.
   tools:

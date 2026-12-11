@@ -984,7 +984,7 @@ started from.
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
-cargo tarpaulin --engine llvm --locked --workspace --out Lcov --output-dir coverage
+cargo tarpaulin --engine llvm --locked --workspace --timeout 900 --out Lcov --output-dir coverage
 mv coverage/lcov.info coverage/rust.lcov   # the file coverage-floors.toml names
 tool/licenses.sh    # after a change of Cargo.lock: the About page's licence list
 ```

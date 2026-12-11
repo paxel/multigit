@@ -4754,6 +4754,43 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_merged_pull_request_counts_as_gone_and_deletes_its_branch() {
+        let backend = Arc::new(FakeBackend::default());
+        *backend.merged.lock().unwrap() = Some(MergedPr {
+            number: 12,
+            url: String::new(),
+            head: "abc123".into(),
+        });
+        let mut app = app_with(backend.clone(), None);
+        app.cards.push(Card::new("/r".into()));
+        let tracking = Upstream::Tracking {
+            ahead: 0,
+            behind: 0,
+        };
+        let mut snap = snapshot(Counts::default(), tracking, &["main", "topic"]);
+        snap.status.head = Head::Branch("topic".into());
+        snap.status.tracking = Some("origin/topic".into());
+        snap.remotes = vec![crate::domain::remote::Remote {
+            name: "origin".into(),
+            url: "git@github.com:o/r.git".into(),
+        }];
+        assert_eq!(app.filter_count(MarkBy::Gone), 0);
+        app.handle_event(Event::Probed {
+            repo: "/r".into(),
+            result: Box::new(Ok(snap)),
+            cause: ProbeCause::Poll,
+        });
+        settle(&mut app, |a| a.cards[0].merged.is_some());
+        assert_eq!(app.filter_count(MarkBy::Gone), 1);
+        let (run, _) = app.back_run(Path::new("/r"), LocalChanges::Stop).unwrap();
+        assert!(
+            run.command.ends_with("git branch -D topic"),
+            "{}",
+            run.command
+        );
+    }
+
+    #[test]
     fn the_chips_are_read_for_the_tracked_branch_and_read_again_when_it_changes() {
         let backend = Arc::new(FakeBackend::default());
         let mut app = app_with(backend.clone(), None);
@@ -4810,9 +4847,10 @@ pub(crate) mod tests {
             }),
         });
         settle(&mut app, |_| reads(&backend).len() == 3);
-        // Both services off: nothing is read, and the chips go.
+        // Every service off: nothing is read, and the chips go.
         app.config.chips_github = false;
         app.config.chips_gitlab = false;
+        app.config.chips_bitbucket = false;
         app.read_chips(&[PathBuf::from("/r")]);
         assert!(app.cards[0].chips.is_empty());
         assert_eq!(reads(&backend).len(), 3);

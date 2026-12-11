@@ -2,6 +2,7 @@
 //! no toolkit here. The egui window and the terminal both drive an [`App`].
 
 mod branches;
+mod config_watch;
 mod tags;
 
 pub use branches::{BranchPick, BranchesView, NamePrompt};
@@ -658,6 +659,8 @@ pub struct App<G = ()> {
     /// Set when the config file could not be read; saving is then disabled so a
     /// hand-edited file is never overwritten.
     pub config_error: Option<String>,
+    /// When `config.toml` was last looked at for changes made outside.
+    config_checked: Option<Instant>,
     paths: Option<Paths>,
     pub cards: Vec<Card>,
     /// Marks of all cards, also of the ones the filter hides.
@@ -782,6 +785,7 @@ impl<G: Default> App<G> {
             saved_config: config.clone(),
             config,
             config_error,
+            config_checked: None,
             paths,
             cards,
             marked: BTreeSet::new(),
@@ -4051,6 +4055,7 @@ impl<G: Default> App<G> {
             self.engine.set_concurrency(concurrency);
         }
         self.persist();
+        self.watch_config(now);
         self.sync_music();
         self.toasts.retain(|t| t.until > now);
         let next = self.schedule.until_next(now, fetch_interval);

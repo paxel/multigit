@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Tags from the right-click menus of commits (Commits, Graph, Branches) and branches, in the window and the terminal (`T`): set a lightweight or annotated tag and push it at once if wanted, push a tag, and delete it here, on the remote or both, after asking ([mgit-1070](https://github.com/paxel/multigit/issues/154)).
 
 ### Fixed
+- `config.toml` changed outside while multigit runs is read again and taken over, added and removed repositories included, instead of being overwritten by the next save ([mgit-1082](https://github.com/paxel/multigit/issues/166)).
 - `multigit --version` prints the version and `--help` the usage instead of opening a window; an unknown argument is refused with the usage ([mgit-1081](https://github.com/paxel/multigit/issues/165)).
 
 ---

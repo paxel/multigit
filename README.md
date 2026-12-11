@@ -883,7 +883,9 @@ the list of the crates in multigit with their licences.
 as well. On Windows the config is `%APPDATA%\multigit\config.toml` and the
 history `%LOCALAPPDATA%\multigit\history`, unless the XDG variables are set. If the
 config file cannot be read, the app starts with defaults and does not save
-over it.
+over it. multigit looks at `config.toml` every 2 seconds while it runs: a
+change made outside, with an editor or by another multigit, is taken over,
+repositories added or removed on the board included, and a toast says so.
 
 ## Install
 

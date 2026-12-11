@@ -80,16 +80,16 @@ pub fn tone(frequency: f32, seconds: f32) -> Vec<f32> {
 /// at `volume` percent.
 pub fn wav_bytes(samples: &[f32], rate: u32, volume: u8) -> Vec<u8> {
     let gain = f32::from(volume.min(100)) / 100.0;
-    let data_len = (samples.len() * 2) as u32;
-    let mut wav = Vec::with_capacity(44 + samples.len() * 2);
+    let data_len = samples.len().saturating_mul(2) as u32;
+    let mut wav = Vec::with_capacity(samples.len().saturating_mul(2).saturating_add(44));
     wav.extend(b"RIFF");
-    wav.extend((36 + data_len).to_le_bytes());
+    wav.extend(data_len.saturating_add(36).to_le_bytes());
     wav.extend(b"WAVEfmt ");
     wav.extend(16u32.to_le_bytes());
     wav.extend(1u16.to_le_bytes()); // PCM
     wav.extend(1u16.to_le_bytes()); // one channel
     wav.extend(rate.to_le_bytes());
-    wav.extend((rate * 2).to_le_bytes()); // bytes per second
+    wav.extend(rate.saturating_mul(2).to_le_bytes()); // bytes per second
     wav.extend(2u16.to_le_bytes()); // bytes per sample
     wav.extend(16u16.to_le_bytes()); // bits per sample
     wav.extend(b"data");

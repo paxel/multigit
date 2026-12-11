@@ -146,7 +146,7 @@ impl OutputLog {
     /// Start a run; every repo begins as queued. Returns the run id.
     pub fn start(&mut self, command: &str, repos: &[PathBuf]) -> u64 {
         let id = self.next_id;
-        self.next_id += 1;
+        self.next_id = self.next_id.saturating_add(1);
         self.runs.push_back(Run {
             id,
             command: command.to_owned(),

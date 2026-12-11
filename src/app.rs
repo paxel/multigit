@@ -1016,7 +1016,9 @@ impl<G: Default> App<G> {
     pub fn toast(&mut self, text: impl Into<String>) {
         self.toasts.push(Toast {
             text: text.into(),
-            until: Instant::now() + TOAST_DURATION,
+            until: Instant::now()
+                .checked_add(TOAST_DURATION)
+                .unwrap_or_else(Instant::now),
         });
     }
 
@@ -1056,12 +1058,12 @@ impl<G: Default> App<G> {
         // Picking a hidden repository itself, not a folder above it, asks
         // for it by name: that unhides it.
         let picked_itself = found.len() == 1 && is_repo(folder);
-        let (mut duplicates, mut hidden) = (0, 0);
+        let (mut duplicates, mut hidden) = (0usize, 0usize);
         for path in found {
             if self.cards.iter().any(|c| c.path == path) {
-                duplicates += 1;
+                duplicates = duplicates.saturating_add(1);
             } else if self.config.hidden.contains(&path) && !picked_itself {
-                hidden += 1;
+                hidden = hidden.saturating_add(1);
             } else {
                 self.config.hidden.retain(|h| *h != path);
                 self.put_on_board(path);
@@ -3978,7 +3980,7 @@ impl<G: Default> App<G> {
                 self.config.effective_fetch_cap(),
                 self.config.effective_fetch_pause_mins()
             ),
-            until: now + TOAST_DURATION,
+            until: now.checked_add(TOAST_DURATION).unwrap_or(now),
         });
     }
 
@@ -4035,9 +4037,9 @@ impl<G: Default> App<G> {
         let chips_every = Duration::from_secs(self.config.effective_chips_interval_secs());
         match self.chips_due {
             // The first read of each card follows its first probe.
-            None => self.chips_due = Some(now + chips_every),
+            None => self.chips_due = Some(now.checked_add(chips_every).unwrap_or(now)),
             Some(due) if now >= due => {
-                self.chips_due = Some(now + chips_every);
+                self.chips_due = Some(now.checked_add(chips_every).unwrap_or(now));
                 let repos: Vec<PathBuf> = self.cards.iter().map(|c| c.path.clone()).collect();
                 self.read_chips(&repos);
             }

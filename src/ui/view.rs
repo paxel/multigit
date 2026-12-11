@@ -631,7 +631,7 @@ impl App {
         } else {
             0.0
         };
-        let mut index = 0;
+        let mut index = 0usize;
         // Where each card is, for the critters that sit on them.
         let mut places: Vec<(PathBuf, egui::Rect)> = Vec::new();
         egui::ScrollArea::vertical()
@@ -662,7 +662,7 @@ impl App {
                             } else {
                                 view.show(ui, actions);
                             }
-                            index += 1;
+                            index = index.saturating_add(1);
                         }
                     });
                     ui.add_space(gap);
@@ -732,7 +732,9 @@ impl App {
                         let earlier = troupe.critters.iter().take(index);
                         let nth = earlier.filter(|other| other.home == *home).count();
                         let spots = &stands.iter().find(|(path, _)| path == row)?.1;
-                        spots.get(nth % spots.len().max(1)).copied()
+                        spots
+                            .get(nth.checked_rem(spots.len()).unwrap_or(0))
+                            .copied()
                     };
                     let asleep = troupe.asleep(self.kawaii_clock);
                     critters(ui, troupe, self.kawaii_clock, asleep, &stand, actions);
@@ -926,7 +928,7 @@ impl App {
             for i in 0..SPARKS {
                 let (x, y) = kawaii::spark(t, i, SPARKS);
                 painter.text(
-                    flash.at + egui::vec2(x, y),
+                    egui::pos2(flash.at.x + x, flash.at.y + y),
                     egui::Align2::CENTER_CENTER,
                     STAR,
                     egui::FontId::proportional(12.0),
@@ -935,7 +937,7 @@ impl App {
             }
         }
         painter.text(
-            flash.at - egui::vec2(0.0, 8.0 + COPY_FLASH_RISE * t),
+            egui::pos2(flash.at.x, flash.at.y - (8.0 + COPY_FLASH_RISE * t)),
             egui::Align2::CENTER_BOTTOM,
             "Copied",
             egui::TextStyle::Small.resolve(ui.style()),
@@ -1131,9 +1133,13 @@ fn kawaii_background(ui: &Ui, clock: f64) {
         mesh.colored_vertex(egui::pos2(at, rect.bottom()), color);
     }
     for i in 0..STRIPS {
-        let a = 2 * i;
-        mesh.add_triangle(a, a + 1, a + 2);
-        mesh.add_triangle(a + 1, a + 2, a + 3);
+        let a = i.saturating_mul(2);
+        mesh.add_triangle(a, a.saturating_add(1), a.saturating_add(2));
+        mesh.add_triangle(
+            a.saturating_add(1),
+            a.saturating_add(2),
+            a.saturating_add(3),
+        );
     }
     painter.add(egui::Shape::mesh(mesh));
     for index in 0..kawaii::PARTICLES {
@@ -1144,7 +1150,10 @@ fn kawaii_background(ui: &Ui, clock: f64) {
             (STAR, KAWAII_YELLOW)
         };
         painter.text(
-            rect.min + egui::vec2(p.x * rect.width(), p.y * rect.height()),
+            egui::pos2(
+                rect.min.x + p.x * rect.width(),
+                rect.min.y + p.y * rect.height(),
+            ),
             egui::Align2::CENTER_CENTER,
             glyph,
             egui::FontId::proportional(p.size),
@@ -1170,7 +1179,10 @@ fn confetti(ui: &Ui, bursts: &[(PathBuf, f64)], clock: f64, places: &[(PathBuf, 
                 (STAR, KAWAII_YELLOW)
             };
             ui.painter().text(
-                rect.center_top() + egui::vec2(piece.dx, piece.dy),
+                {
+                    let top = rect.center_top();
+                    egui::pos2(top.x + piece.dx, top.y + piece.dy)
+                },
                 egui::Align2::CENTER_CENTER,
                 glyph,
                 egui::FontId::proportional(piece.size),
@@ -1196,7 +1208,11 @@ fn ground(cell: usize) -> critters::Ground {
 fn cell_of(line: usize, column: usize) -> usize {
     match line {
         0 => 0,
-        _ => 1 + (line - 1) * ROW_COLUMNS + column,
+        _ => line
+            .saturating_sub(1)
+            .saturating_mul(ROW_COLUMNS)
+            .saturating_add(column)
+            .saturating_add(1),
     }
 }
 
@@ -1258,10 +1274,11 @@ fn critters(
         };
         let pose = critters::pose(one, clock, asleep);
         let from = stand(index, &one.from).unwrap_or(home);
-        let feet = from.lerp(home, pose.along) - egui::vec2(0.0, pose.lift * critter::HOP_HEIGHT);
+        let lerped = from.lerp(home, pose.along);
+        let feet = egui::pos2(lerped.x, lerped.y - pose.lift * critter::HOP_HEIGHT);
         let body = egui::Rect::from_min_max(
-            feet - egui::vec2(critter::HALF_WIDTH, critter::HEIGHT),
-            feet + egui::vec2(critter::HALF_WIDTH, 0.0),
+            egui::pos2(feet.x - critter::HALF_WIDTH, feet.y - critter::HEIGHT),
+            egui::pos2(feet.x + critter::HALF_WIDTH, feet.y),
         );
         let touch = ui.interact(
             body,
@@ -1275,7 +1292,7 @@ fn critters(
         }
         let face = body.center();
         let look = pointer
-            .map(|at| at - face)
+            .map(|at| egui::vec2(at.x - face.x, at.y - face.y))
             .filter(|to| to.length() < 120.0 && to.length() > 1.0);
         critter::paint(ui.painter(), feet, one, &pose, look);
     }
@@ -2069,11 +2086,15 @@ fn fitting(widths: &[f32], separator: f32, ellipsis: f32, room: f32) -> usize {
     let mut count = 0;
     for (i, width) in widths.iter().enumerate() {
         used += width + if i > 0 { separator } else { 0.0 };
-        let rest = if i + 1 < widths.len() { ellipsis } else { 0.0 };
+        let rest = if i.saturating_add(1) < widths.len() {
+            ellipsis
+        } else {
+            0.0
+        };
         if i > 0 && used + rest > room {
             break;
         }
-        count = i + 1;
+        count = i.saturating_add(1);
     }
     count
 }

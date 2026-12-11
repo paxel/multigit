@@ -88,7 +88,7 @@ impl Music {
                         if !halt.load(Ordering::SeqCst) {
                             break;
                         }
-                        from += samples_in(started.elapsed().as_secs_f64());
+                        from = from.saturating_add(samples_in(started.elapsed().as_secs_f64()));
                     }
                     Ok(())
                 };

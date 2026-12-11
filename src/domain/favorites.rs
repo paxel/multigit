@@ -176,7 +176,7 @@ pub fn forget(favorites: &mut [Favorite], repos: &[PathBuf]) {
 pub fn active_after_delete(active: Option<usize>, deleted: usize) -> Option<usize> {
     match active {
         Some(a) if a == deleted => None,
-        Some(a) if a > deleted => Some(a - 1),
+        Some(a) if a > deleted => Some(a.saturating_sub(1)),
         other => other,
     }
 }

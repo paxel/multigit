@@ -109,7 +109,7 @@ impl Input {
         self.text
             .get(self.cursor..)
             .and_then(|s| s.chars().next())
-            .map_or(self.cursor, |c| self.cursor + c.len_utf8())
+            .map_or(self.cursor, |c| self.cursor.saturating_add(c.len_utf8()))
     }
 
     /// Apply an editing key; `false` when the key is no editing key.
@@ -124,7 +124,7 @@ impl Input {
             KeyCode::Char('e') if ctrl => self.cursor = self.text.len(),
             KeyCode::Char(c) if !ctrl => {
                 self.text.insert(self.cursor, c);
-                self.cursor += c.len_utf8();
+                self.cursor = self.cursor.saturating_add(c.len_utf8());
             }
             KeyCode::Backspace => {
                 let start = self.prev_boundary();
@@ -240,9 +240,9 @@ impl Menu {
         let mut at = self.selected;
         for _ in 0..enabled.len() {
             at = if down {
-                (at + 1) % enabled.len()
+                at.saturating_add(1).checked_rem(enabled.len()).unwrap_or(0)
             } else {
-                at.checked_sub(1).unwrap_or(enabled.len() - 1)
+                at.checked_sub(1).unwrap_or(enabled.len().saturating_sub(1))
             };
             if enabled.get(at).copied().unwrap_or(false) {
                 self.selected = at;

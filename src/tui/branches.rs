@@ -333,8 +333,8 @@ pub fn key(app: &mut App, key: KeyEvent) -> bool {
     let last = all.len().saturating_sub(1);
     match key.code {
         KeyCode::Esc if app.branch_commit_shown() => app.close_branch_commit(),
-        KeyCode::Tab => app.gui.branch_column = (column + 1) % 3,
-        KeyCode::BackTab => app.gui.branch_column = (column + 2) % 3,
+        KeyCode::Tab => app.gui.branch_column = column.saturating_add(1) % 3,
+        KeyCode::BackTab => app.gui.branch_column = column.saturating_add(2) % 3,
         KeyCode::Char('j') | KeyCode::Down => {
             set_cursor(app, column, at.saturating_add(1).min(last))
         }
@@ -394,7 +394,7 @@ pub fn mouse(app: &mut App, x: u16, y: u16, kind: MouseAt) -> bool {
         .get(column)
         .copied()
         .unwrap_or_default();
-    let index = top + usize::from(y.saturating_sub(area.y));
+    let index = top.saturating_add(usize::from(y.saturating_sub(area.y)));
     let at = cursor(app, column, all.len());
     let last = all.len().saturating_sub(1);
     app.gui.branch_column = column;

@@ -119,6 +119,14 @@ pub fn remote_part<'a>(remotes: &'a [String], name: &str) -> Option<&'a str> {
         .map(String::as_str)
 }
 
+/// The branch of the remote branch `name` after its remote `remote` (as
+/// [`remote_part`] found it) and the slash.
+fn branch_part<'a>(name: &'a str, remote: &str) -> &'a str {
+    name.strip_prefix(remote)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .unwrap_or_default()
+}
+
 /// The color of a branch's name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tint {
@@ -281,7 +289,7 @@ pub fn parse_branch_refs(read: &Read) -> BranchesData {
             let Some(remote) = remote_part(&remotes, name) else {
                 continue;
             };
-            let branch = &name[remote.len() + 1..];
+            let branch = branch_part(name, remote);
             if branch == "HEAD" {
                 if let Some(target) = symref.strip_prefix("refs/remotes/") {
                     heads.push((remote.to_owned(), target.to_owned()));
@@ -307,7 +315,7 @@ pub fn parse_branch_refs(read: &Read) -> BranchesData {
     let main = main_branch(&remotes, &heads, current_upstream.as_deref());
     let main_name = main
         .as_deref()
-        .and_then(|m| remote_part(&remotes, m).map(|r| &m[r.len() + 1..]))
+        .and_then(|m| remote_part(&remotes, m).map(|r| branch_part(m, r)))
         .map(str::to_owned);
     for remote in &mut remote_branches {
         remote.main = heads
@@ -516,7 +524,7 @@ pub fn rebase_onto_main_steps(main: &str, remotes: &[String]) -> Vec<Vec<String>
 /// fast-forward.
 pub fn fast_forward_args(remotes: &[String], local: &str, upstream: &str) -> Option<Vec<String>> {
     let remote = remote_part(remotes, upstream)?;
-    let branch = &upstream[remote.len() + 1..];
+    let branch = branch_part(upstream, remote);
     Some(vec![
         "fetch".to_owned(),
         remote.to_owned(),
@@ -575,7 +583,7 @@ pub fn rename_steps(
     if let Some(upstream) = upstream
         && let Some(remote) = remote_part(remotes, upstream)
     {
-        let branch = &upstream[remote.len() + 1..];
+        let branch = branch_part(upstream, remote);
         steps.push(words(&["push", "-u", remote, new]));
         steps.push(delete_remote_args(remote, branch));
     }

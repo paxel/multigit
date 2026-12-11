@@ -482,15 +482,15 @@ pub(super) fn fold_triangle(center: egui::Pos2, open: bool) -> [egui::Pos2; 3] {
     let (half, third) = (FOLD_SIDE / 2.0, height / 3.0);
     if open {
         [
-            center + egui::vec2(-half, -third),
-            center + egui::vec2(half, -third),
-            center + egui::vec2(0.0, 2.0 * third),
+            egui::pos2(center.x - half, center.y - third),
+            egui::pos2(center.x + half, center.y - third),
+            egui::pos2(center.x, center.y + 2.0 * third),
         ]
     } else {
         [
-            center + egui::vec2(-third, -half),
-            center + egui::vec2(2.0 * third, 0.0),
-            center + egui::vec2(-third, half),
+            egui::pos2(center.x - third, center.y - half),
+            egui::pos2(center.x + 2.0 * third, center.y),
+            egui::pos2(center.x - third, center.y + half),
         ]
     }
 }
@@ -1009,7 +1009,7 @@ fn graph_lines(ui: &Ui, gutter: egui::Rect, entry: &GraphRow) {
         // A folded run: three small dots on its line.
         RowKind::Fold { .. } => {
             for offset in [-5.0, 0.0, 5.0] {
-                painter.circle_filled(dot + egui::vec2(0.0, offset), 1.5, color);
+                painter.circle_filled(egui::pos2(dot.x, dot.y + offset), 1.5, color);
             }
         }
     }

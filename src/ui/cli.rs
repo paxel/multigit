@@ -124,7 +124,11 @@ fn byte_cursor(ctx: &egui::Context, text: &str) -> usize {
 
 fn set_cursor(ctx: &egui::Context, text: &str, byte: usize) {
     let mut state = TextEditState::load(ctx, input_id()).unwrap_or_default();
-    let chars = text[..byte.min(text.len())].chars().count();
+    let chars = text
+        .get(..byte.min(text.len()))
+        .unwrap_or(text)
+        .chars()
+        .count();
     state
         .cursor
         .set_char_range(Some(CCursorRange::one(CCursor::new(CharIndex(chars)))));
@@ -165,7 +169,7 @@ impl CliState {
     ) {
         if let Some(popup) = &mut self.popup {
             // Tab in an open popup moves to the next row (wraps in `show`).
-            popup.selected += 1;
+            popup.selected = popup.selected.saturating_add(1);
             popup.scroll = true;
             return;
         }
@@ -210,7 +214,7 @@ impl CliState {
                 popup.selected = popup.selected.saturating_sub(1);
                 popup.scroll = true;
             } else if consume(ui, Modifiers::NONE, Key::ArrowDown) {
-                popup.selected += 1;
+                popup.selected = popup.selected.saturating_add(1);
                 popup.scroll = true;
             } else if consume(ui, Modifiers::NONE, Key::Enter) {
                 let selected = popup.selected;
@@ -312,8 +316,11 @@ impl CliState {
             && cursor == self.text.len()
             && let Some(suggestion) = cx.history.suggestion(&self.text)
         {
-            let suffix = &suggestion[self.text.len()..];
-            let pos = output.galley_pos + egui::vec2(output.galley.rect.width(), 0.0);
+            let suffix = suggestion.get(self.text.len()..).unwrap_or_default();
+            let pos = egui::pos2(
+                output.galley_pos.x + output.galley.rect.width(),
+                output.galley_pos.y,
+            );
             let font = TextStyle::Monospace.resolve(ui.style());
             ui.painter().text(
                 pos,
@@ -353,7 +360,7 @@ impl CliState {
             self.popup = None;
             return;
         }
-        popup.selected %= rows.len();
+        popup.selected = popup.selected.checked_rem(rows.len()).unwrap_or(0);
         let selected = popup.selected;
         let scroll = std::mem::take(&mut popup.scroll);
         let title = match popup.kind {

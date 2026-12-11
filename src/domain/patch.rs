@@ -48,11 +48,11 @@ fn hunks(lines: &[&str]) -> Vec<Hunk> {
     while at < lines.len() {
         let Some(((_, mut old), (new_start, new_count))) = lines.get(at).copied().and_then(header)
         else {
-            at += 1;
+            at = at.saturating_add(1);
             continue;
         };
         let mut new = new_count;
-        let start = at + 1;
+        let start = at.saturating_add(1);
         at = start;
         while at < lines.len() && (old > 0 || new > 0 || is_marker(lines, at)) {
             match lines.get(at).and_then(|l| l.chars().next()) {
@@ -65,7 +65,7 @@ fn hunks(lines: &[&str]) -> Vec<Hunk> {
                 }
                 Some(_) => break,
             }
-            at += 1;
+            at = at.saturating_add(1);
         }
         hunks.push(Hunk {
             new_start,
@@ -157,10 +157,10 @@ fn write_hunks(entries: &[Entry], old: i64, new: i64, body: &mut String) -> i64 
     for entry in entries {
         places.push((at_old, at_new));
         if entry.sign != '+' {
-            at_old += 1;
+            at_old = at_old.saturating_add(1);
         }
         if entry.sign != '-' {
-            at_new += 1;
+            at_new = at_new.saturating_add(1);
         }
     }
     let changes: Vec<usize> = (0..entries.len())
@@ -170,18 +170,18 @@ fn write_hunks(entries: &[Entry], old: i64, new: i64, body: &mut String) -> i64 
     let mut i = 0;
     while i < entries.len() {
         if !keep(i) {
-            i += 1;
+            i = i.saturating_add(1);
             continue;
         }
         let from = i;
         while i < entries.len() && keep(i) {
-            i += 1;
+            i = i.saturating_add(1);
         }
         let part = entries.get(from..i).unwrap_or_default();
         let old_count = part.iter().filter(|e| e.sign != '+').count();
         let new_count = part.iter().filter(|e| e.sign != '-').count();
         let (old_at, new_at) = places.get(from).copied().unwrap_or((old, new));
-        let start = |at: i64, count: usize| if count == 0 { at - 1 } else { at };
+        let start = |at: i64, count: usize| if count == 0 { at.saturating_sub(1) } else { at };
         body.push_str(&format!(
             "@@ -{},{old_count} +{},{new_count} @@\n",
             start(old_at, old_count).max(0),
@@ -197,7 +197,9 @@ fn write_hunks(entries: &[Entry], old: i64, new: i64, body: &mut String) -> i64 
             }
         }
     }
-    at_old - old - (at_new - new)
+    at_old
+        .saturating_sub(old)
+        .saturating_sub(at_new.saturating_sub(new))
 }
 
 /// The patch of the `picked` lines of the commit's diff of the file at
@@ -230,7 +232,7 @@ pub fn lines_patch(path: &str, diff: &str, picked: &BTreeSet<usize>) -> Option<S
         let open_end = hunk.body.clone().find(|&at| {
             taken.contains(&at)
                 && lines.get(at).is_some_and(|l| l.starts_with('-'))
-                && is_marker(&lines, at + 1)
+                && is_marker(&lines, at.saturating_add(1))
         });
         if let Some(from) = open_end {
             taken.extend(
@@ -272,12 +274,17 @@ pub fn lines_patch(path: &str, diff: &str, picked: &BTreeSet<usize>) -> Option<S
             });
         }
         let first_new = if hunk.new_count == 0 {
-            hunk.new_start + 1
+            hunk.new_start.saturating_add(1)
         } else {
             hunk.new_start
         };
         let first_new = i64::try_from(first_new).unwrap_or(i64::MAX);
-        delta += write_hunks(&entries, first_new + delta, first_new, &mut body);
+        delta = delta.saturating_add(write_hunks(
+            &entries,
+            first_new.saturating_add(delta),
+            first_new,
+            &mut body,
+        ));
     }
     if body.is_empty() {
         return None;

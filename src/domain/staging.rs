@@ -60,7 +60,7 @@ pub fn parse_states(porcelain_v2: &str) -> BTreeMap<String, FileState> {
         let Some((marker, rest)) = line.split_once(' ') else {
             continue;
         };
-        let fields = match marker {
+        let fields: usize = match marker {
             "1" => 7,
             "2" => 8,
             "u" => 9,
@@ -70,7 +70,7 @@ pub fn parse_states(porcelain_v2: &str) -> BTreeMap<String, FileState> {
             }
             _ => continue,
         };
-        let Some(paths) = rest.splitn(fields + 1, ' ').nth(fields) else {
+        let Some(paths) = rest.splitn(fields.saturating_add(1), ' ').nth(fields) else {
             continue;
         };
         let mut xy = rest.chars();

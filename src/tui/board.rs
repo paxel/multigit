@@ -985,19 +985,25 @@ pub fn draw_menu(frame: &mut Frame, menu: &Menu) -> Vec<(u16, usize)> {
     let widest = shown
         .iter()
         .map(|item| item.label.chars().count())
-        .chain([menu.title.chars().count() + 2, 24])
+        .chain([menu.title.chars().count().saturating_add(2), 24])
         .max()
         .unwrap_or(24);
     let screen = frame.area();
-    let width = u16::try_from(widest + 4)
+    let width = u16::try_from(widest.saturating_add(4))
         .unwrap_or(u16::MAX)
         .min(screen.width);
     let filter_lines: u16 = if menu.filter.is_some() { 1 } else { 0 };
-    let room = screen.height.saturating_sub(2 + filter_lines).max(1);
+    let room = screen
+        .height
+        .saturating_sub(filter_lines.saturating_add(2))
+        .max(1);
     let listed = u16::try_from(shown.len().max(1))
         .unwrap_or(u16::MAX)
         .min(room);
-    let height = (listed + 2 + filter_lines).min(screen.height);
+    let height = listed
+        .saturating_add(2)
+        .saturating_add(filter_lines)
+        .min(screen.height);
     let area = Rect {
         x: screen.width.saturating_sub(width) / 2,
         y: screen.height.saturating_sub(height) / 2,
@@ -1095,7 +1101,8 @@ fn draw_cli(frame: &mut Frame, app: &mut App, area: Rect) {
     } else {
         ("Enter: run", "Esc: board")
     };
-    let wide = u16::try_from(enter.len() + esc.len() + 2).unwrap_or(u16::MAX);
+    let wide =
+        u16::try_from(enter.len().saturating_add(esc.len()).saturating_add(2)).unwrap_or(u16::MAX);
     if used.saturating_add(2).saturating_add(wide) <= area.width {
         let room = Rect {
             x: area.right().saturating_sub(wide),
@@ -1106,7 +1113,7 @@ fn draw_cli(frame: &mut Frame, app: &mut App, area: Rect) {
         let room = button(frame, targets, room, enter, vec![plain(KeyCode::Enter)]);
         button(frame, targets, room, esc, vec![plain(KeyCode::Esc)]);
     }
-    let start = u16::try_from(label.chars().count() + 1).unwrap_or(u16::MAX);
+    let start = u16::try_from(label.chars().count().saturating_add(1)).unwrap_or(u16::MAX);
     let x = area
         .x
         .saturating_add(start)
@@ -1127,7 +1134,7 @@ fn draw_cli(frame: &mut Frame, app: &mut App, area: Rect) {
         height,
     };
     let listed = usize::from(height.saturating_sub(2));
-    let selected = popup.selected % rows.len().max(1);
+    let selected = popup.selected.checked_rem(rows.len()).unwrap_or(0);
     let skip = selected.saturating_sub(listed.saturating_sub(1));
     let mut lines: Vec<Line> = rows
         .iter()
@@ -1166,9 +1173,9 @@ fn draw_cli(frame: &mut Frame, app: &mut App, area: Rect) {
     let shown = rows.len().saturating_sub(skip).min(listed);
     for (at, y) in (skip..skip.saturating_add(shown)).zip(popup_area.y.saturating_add(1)..) {
         let (step, steps) = if at < selected {
-            (KeyCode::Up, selected - at)
+            (KeyCode::Up, selected.saturating_sub(at))
         } else {
-            (KeyCode::Down, at - selected)
+            (KeyCode::Down, at.saturating_sub(selected))
         };
         let mut keys = vec![plain(step); steps];
         keys.push(plain(KeyCode::Enter));
@@ -1277,7 +1284,7 @@ fn draw_teach(frame: &mut Frame, app: &mut App) {
         .iter()
         .map(|line| line.width().div_ceil(inner_width).max(1))
         .sum();
-    let wanted = u16::try_from(rows + 3).unwrap_or(u16::MAX);
+    let wanted = u16::try_from(rows.saturating_add(3)).unwrap_or(u16::MAX);
     let height = wanted.min(screen.height);
     let area = Rect {
         x: screen.width.saturating_sub(width) / 2,
@@ -1356,8 +1363,8 @@ fn draw_output(frame: &mut Frame, app: &mut App, area: Rect) {
         top = all.len().saturating_sub(height);
     } else if at < top {
         top = at;
-    } else if at >= top + height {
-        top = at + 1 - height;
+    } else if at >= top.saturating_add(height) {
+        top = at.saturating_add(1).saturating_sub(height);
     }
     let lines: Vec<Line> = all
         .iter()

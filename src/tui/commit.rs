@@ -25,16 +25,16 @@ fn line_and_column(text: &str, cursor: usize) -> (usize, usize) {
 
 /// The byte position of `column` in line `line`, or the end of the line.
 fn position(text: &str, line: usize, column: usize) -> Option<usize> {
-    let mut start = 0;
+    let mut start = 0usize;
     for (i, part) in text.split('\n').enumerate() {
         if i == line {
             let within = part
                 .char_indices()
                 .nth(column)
                 .map_or(part.len(), |(byte, _)| byte);
-            return Some(start + within);
+            return Some(start.saturating_add(within));
         }
-        start += part.len() + 1;
+        start = start.saturating_add(part.len()).saturating_add(1);
     }
     None
 }
@@ -71,7 +71,7 @@ pub fn key(app: &mut App, key: KeyEvent) {
     match key.code {
         KeyCode::Enter => {
             input.text.insert(input.cursor, '\n');
-            input.cursor += 1;
+            input.cursor = input.cursor.saturating_add(1);
             sent = sends(&input.text, input.cursor);
         }
         KeyCode::Up | KeyCode::Down => {
@@ -79,7 +79,7 @@ pub fn key(app: &mut App, key: KeyEvent) {
             let target = if key.code == KeyCode::Up {
                 line.checked_sub(1)
             } else {
-                Some(line + 1)
+                Some(line.saturating_add(1))
             };
             if let Some(at) = target.and_then(|l| position(&input.text, l, column)) {
                 input.cursor = at;
@@ -153,11 +153,17 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     shown.push(status);
     frame.render_widget(Paragraph::new(shown), inner);
     let x = u16::try_from(column).unwrap_or(u16::MAX);
-    let y = u16::try_from(line - top).unwrap_or(0);
+    let y = u16::try_from(line.saturating_sub(top)).unwrap_or(0);
     frame.set_cursor_position((inner.x.saturating_add(x), inner.y.saturating_add(y)));
     // The keys to click, at the right end of the bottom border.
     let cancel = "Esc cancels";
-    let wide = u16::try_from(SEND_HINT.len() + cancel.len() + 4).unwrap_or(u16::MAX);
+    let wide = u16::try_from(
+        SEND_HINT
+            .len()
+            .saturating_add(cancel.len())
+            .saturating_add(4),
+    )
+    .unwrap_or(u16::MAX);
     let gap = Rect {
         x: area.right().saturating_sub(wide.saturating_add(1)),
         y: area.bottom().saturating_sub(1),

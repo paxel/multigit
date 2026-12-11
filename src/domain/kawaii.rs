@@ -90,14 +90,14 @@ fn scatter(n: usize) -> f32 {
 /// The particle `index` at this time. Each rises at its own speed, sways a
 /// little, and starts again at the bottom.
 pub fn particle(clock: f64, index: usize) -> Particle {
-    let speed = 0.03 + 0.03 * scatter(index * 7 + 3);
-    let rise = (clock as f32 * speed + scatter(index * 13 + 5)).fract();
+    let speed = 0.03 + 0.03 * scatter(index.wrapping_mul(7).wrapping_add(3));
+    let rise = (clock as f32 * speed + scatter(index.wrapping_mul(13).wrapping_add(5))).fract();
     let sway = (clock as f32 * 0.7 + index as f32).sin() * 0.015;
     Particle {
-        x: (scatter(index + 1) + sway).clamp(0.0, 1.0),
+        x: (scatter(index.wrapping_add(1)) + sway).clamp(0.0, 1.0),
         y: 1.0 - rise,
         heart: index.is_multiple_of(2),
-        size: 14.0 + 12.0 * scatter(index * 5 + 2),
+        size: 14.0 + 12.0 * scatter(index.wrapping_mul(5).wrapping_add(2)),
         alpha: (rise * (1.0 - rise) * 4.0).clamp(0.0, 1.0),
     }
 }
@@ -139,12 +139,12 @@ pub fn burst(clock: f64, started: f64) -> Option<f32> {
 pub fn confetto(t: f32, index: usize) -> Confetto {
     // A fan over the upper half: from the left over the top to the right.
     let angle = (0.1 + 0.8 * (index as f32 + 0.5) / CONFETTI as f32) * TAU / 2.0;
-    let speed = 70.0 + 60.0 * scatter(index * 11 + 4);
+    let speed = 70.0 + 60.0 * scatter(index.wrapping_mul(11).wrapping_add(4));
     Confetto {
         dx: -angle.cos() * speed * t,
         dy: -angle.sin() * speed * t + 150.0 * t * t,
         heart: index.is_multiple_of(2),
-        size: 10.0 + 8.0 * scatter(index * 3 + 1),
+        size: 10.0 + 8.0 * scatter(index.wrapping_mul(3).wrapping_add(1)),
         alpha: (1.0 - t * t).clamp(0.0, 1.0),
     }
 }

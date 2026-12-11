@@ -366,7 +366,14 @@ fn step(app: &mut App, row: &Row, up: bool) {
                 .position(|t| *t == config.theme)
                 .unwrap_or(0);
             let n = Theme::ALL.len();
-            let next = if up { (at + 1) % n } else { (at + n - 1) % n };
+            let next = if up {
+                at.saturating_add(1).checked_rem(n).unwrap_or(0)
+            } else {
+                at.saturating_add(n)
+                    .saturating_sub(1)
+                    .checked_rem(n)
+                    .unwrap_or(0)
+            };
             config.theme = Theme::ALL.get(next).copied().unwrap_or_default();
         }
         Row::SingleMatch => {
@@ -379,7 +386,7 @@ fn step(app: &mut App, row: &Row, up: bool) {
             let to = if earlier {
                 i.checked_sub(1)
             } else {
-                Some(i + 1).filter(|to| *to < config.buttons.len())
+                Some(i.saturating_add(1)).filter(|to| *to < config.buttons.len())
             };
             if let Some(to) = to {
                 config.buttons.swap(*i, to);
@@ -387,7 +394,7 @@ fn step(app: &mut App, row: &Row, up: bool) {
                 app.gui.settings_cursor = if earlier {
                     at.saturating_sub(1)
                 } else {
-                    at + 1
+                    at.saturating_add(1)
                 };
             }
         }
@@ -473,7 +480,7 @@ pub fn cursor(app: &App, rows: &[Row]) -> usize {
 fn move_cursor(app: &mut App, rows: &[Row], down: bool) {
     let at = cursor(app, rows);
     let next = if down {
-        (at + 1..rows.len()).find(|&i| rows.get(i).is_some_and(active))
+        (at.saturating_add(1)..rows.len()).find(|&i| rows.get(i).is_some_and(active))
     } else {
         (0..at).rev().find(|&i| rows.get(i).is_some_and(active))
     };
@@ -561,7 +568,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             continue;
         }
         let (code, between) = if i > at {
-            (KeyCode::Down, rows.get(at + 1..=i))
+            (KeyCode::Down, rows.get(at.saturating_add(1)..=i))
         } else {
             (KeyCode::Up, rows.get(i..at))
         };

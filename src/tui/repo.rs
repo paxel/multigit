@@ -188,7 +188,7 @@ fn buttons_menu(app: &App) -> Menu {
             .enumerate()
             .map(|(i, button)| {
                 let label = if i < 9 {
-                    format!("{} {}", i + 1, button.label)
+                    format!("{} {}", i.saturating_add(1), button.label)
                 } else {
                     button.label.clone()
                 };
@@ -343,7 +343,7 @@ pub fn meld_menu(ask: &MeldAsk) -> Menu {
             .map(|label| Item::new(label, Action::Nothing)),
     );
     let mut menu = Menu::new(ask.title(), items);
-    menu.selected = offset + ask.selected;
+    menu.selected = offset.saturating_add(ask.selected);
     menu
 }
 
@@ -354,7 +354,9 @@ pub fn meld_key(app: &mut App, key: KeyEvent) {
     };
     let last = MeldKeep::ALL.len().saturating_sub(1);
     match key.code {
-        KeyCode::Char('j') | KeyCode::Down => ask.selected = (ask.selected + 1).min(last),
+        KeyCode::Char('j') | KeyCode::Down => {
+            ask.selected = ask.selected.saturating_add(1).min(last)
+        }
         KeyCode::Char('k') | KeyCode::Up => ask.selected = ask.selected.saturating_sub(1),
         KeyCode::Enter => {
             if let Some(keep) = MeldKeep::ALL.get(ask.selected).copied() {
@@ -407,7 +409,9 @@ pub fn run_ask_key(app: &mut App, key: KeyEvent) {
     // Cancel is the entry after the last.
     let last = ask.choices.len();
     match key.code {
-        KeyCode::Char('j') | KeyCode::Down => ask.selected = (ask.selected + 1).min(last),
+        KeyCode::Char('j') | KeyCode::Down => {
+            ask.selected = ask.selected.saturating_add(1).min(last)
+        }
         KeyCode::Char('k') | KeyCode::Up => ask.selected = ask.selected.saturating_sub(1),
         KeyCode::Enter => {
             let selected = ask.selected;
@@ -1130,8 +1134,15 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         hints.push(("x remove from commit", KeyCode::Char('x')));
     }
     // The keys come before the path: it is left out when both do not fit.
-    let keys: usize = hints.iter().map(|(label, _)| cols(label) + 2).sum();
-    if width_of(&head_spans) + path.width() + keys <= usize::from(head.width) {
+    let keys: usize = hints
+        .iter()
+        .map(|(label, _)| cols(label).saturating_add(2))
+        .sum();
+    if width_of(&head_spans)
+        .saturating_add(path.width())
+        .saturating_add(keys)
+        <= usize::from(head.width)
+    {
         head_spans.insert(1, path);
     }
     let mut head_parts = Vec::new();
@@ -1191,12 +1202,14 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         return;
     }
     // The graph needs room for lanes, names and titles.
-    let share = if view.tab == RepoTab::Graph { 60 } else { 40 };
-    let [list_area, pane_area] = Layout::horizontal([
-        Constraint::Percentage(share),
-        Constraint::Percentage(100 - share),
-    ])
-    .areas(body);
+    let (share, rest) = if view.tab == RepoTab::Graph {
+        (60, 40)
+    } else {
+        (40, 60)
+    };
+    let [list_area, pane_area] =
+        Layout::horizontal([Constraint::Percentage(share), Constraint::Percentage(rest)])
+            .areas(body);
     let all = rows(app);
     let at = cursor(app, all.len());
     let height = usize::from(list_area.height.saturating_sub(1));
@@ -1254,8 +1267,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if focused {
         if cursor_at < app.gui.pane_scroll {
             app.gui.pane_scroll = cursor_at;
-        } else if cursor_at >= app.gui.pane_scroll + room {
-            app.gui.pane_scroll = cursor_at + 1 - room.max(1);
+        } else if cursor_at >= app.gui.pane_scroll.saturating_add(room) {
+            app.gui.pane_scroll = cursor_at.saturating_add(1).saturating_sub(room.max(1));
         }
     }
     let scroll = app.gui.pane_scroll.min(pane.len().saturating_sub(room));
@@ -1338,7 +1351,10 @@ pub fn mouse(app: &mut App, column: u16, row: u16, kind: MouseAt) {
     let all = rows(app);
     let at = cursor(app, all.len());
     let last = all.len().saturating_sub(1);
-    let index = app.gui.list_top + usize::from(row.saturating_sub(area.y));
+    let index = app
+        .gui
+        .list_top
+        .saturating_add(usize::from(row.saturating_sub(area.y)));
     match kind {
         // Picking the commit to amend into: a click on a commit picks it.
         MouseAt::Click | MouseAt::RightClick if in_list && app.amend_picking() => {

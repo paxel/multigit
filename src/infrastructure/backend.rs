@@ -67,7 +67,7 @@ impl GitBackend {
             dir.to_path_buf(),
             Remembered {
                 probed,
-                light_probes: light_probes + 1,
+                light_probes: light_probes.saturating_add(1),
             },
         );
         Some(snapshot)

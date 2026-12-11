@@ -141,7 +141,7 @@ fn board_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('j') | KeyCode::Down => move_selection(app, 1),
         KeyCode::Char('k') | KeyCode::Up => move_selection(app, -1),
         KeyCode::PageDown => move_selection(app, page(app)),
-        KeyCode::PageUp => move_selection(app, -page(app)),
+        KeyCode::PageUp => move_selection(app, page(app).saturating_neg()),
         KeyCode::Char('g') | KeyCode::Home => select_end(app, false),
         KeyCode::Char('G') | KeyCode::End => select_end(app, true),
         KeyCode::Char(' ') => {
@@ -534,8 +534,10 @@ fn output_mouse(app: &mut App, mouse: MouseEvent) {
         MouseEventKind::ScrollDown => app.gui.output_cursor = Some(at.saturating_add(3).min(last)),
         MouseEventKind::ScrollUp => app.gui.output_cursor = Some(at.saturating_sub(3)),
         MouseEventKind::Down(MouseButton::Left) => {
-            let index =
-                app.gui.output_top + usize::from(mouse.row.saturating_sub(app.gui.output_area.y));
+            let index = app
+                .gui
+                .output_top
+                .saturating_add(usize::from(mouse.row.saturating_sub(app.gui.output_area.y)));
             if let Some(line) = all.get(index) {
                 app.gui.output_cursor = Some(index);
                 if matches!(line, output::OutLine::Section { .. }) {

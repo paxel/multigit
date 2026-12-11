@@ -94,19 +94,19 @@ pub fn parse_porcelain_v2(output: &str) -> Result<Status, ParseError> {
                 let xy = rest.get(..2).ok_or_else(|| ParseError(line.to_owned()))?;
                 let mut chars = xy.chars();
                 if chars.next().is_some_and(|c| c != '.') {
-                    counts.staged += 1;
+                    counts.staged = counts.staged.saturating_add(1);
                 }
                 if chars.next().is_some_and(|c| c != '.') {
-                    counts.modified += 1;
+                    counts.modified = counts.modified.saturating_add(1);
                 }
                 changed_paths.push(entry_path(kind, rest));
             }
             "u" => {
-                counts.conflicts += 1;
+                counts.conflicts = counts.conflicts.saturating_add(1);
                 changed_paths.push(entry_path(kind, rest));
             }
             "?" => {
-                counts.untracked += 1;
+                counts.untracked = counts.untracked.saturating_add(1);
                 changed_paths.push(rest.to_owned());
             }
             "!" => {}
@@ -165,13 +165,13 @@ fn parse_header(
 /// Extract the path from a changed entry. Field counts before the path:
 /// `1` has 7, `2` has 8 (path is followed by a tab and the original path), `u` has 9.
 fn entry_path(kind: &str, rest: &str) -> String {
-    let fields_before_path = match kind {
+    let fields_before_path: usize = match kind {
         "1" => 7,
         "2" => 8,
         _ => 9,
     };
     let path = rest
-        .splitn(fields_before_path + 1, ' ')
+        .splitn(fields_before_path.saturating_add(1), ' ')
         .last()
         .unwrap_or("");
     path.split('\t').next().unwrap_or(path).to_owned()

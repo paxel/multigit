@@ -37,8 +37,11 @@ fn pluck(frequency: f32, seconds: f32) -> Vec<f32> {
     let mut out = Vec::with_capacity(n);
     let mut soft = 0.0_f32;
     for i in 0..n {
-        let at = i % period;
-        let next = line.get((at + 1) % period).copied().unwrap_or(0.0);
+        let at = i.checked_rem(period).unwrap_or(0);
+        let next = line
+            .get(at.wrapping_add(1).checked_rem(period).unwrap_or(0))
+            .copied()
+            .unwrap_or(0.0);
         let here = line.get(at).copied().unwrap_or(0.0);
         soft += 0.25 * (here - soft);
         out.push(soft * (i as f32 / 90.0).min(1.0));
@@ -209,8 +212,11 @@ fn banjo(frequency: f32, seconds: f32) -> Vec<f32> {
     let mut soft = 0.0_f32;
     for i in 0..n {
         let t = i as f32 / RATE;
-        let at = i % period;
-        let next = line.get((at + 1) % period).copied().unwrap_or(0.0);
+        let at = i.checked_rem(period).unwrap_or(0);
+        let next = line
+            .get(at.wrapping_add(1).checked_rem(period).unwrap_or(0))
+            .copied()
+            .unwrap_or(0.0);
         let here = line.get(at).copied().unwrap_or(0.0);
         soft += 0.7 * (here - soft);
         let knock = (t * 190.0 * TAU).sin() * (-t * 70.0).exp() * 0.5;
@@ -380,7 +386,7 @@ pub fn reverb(dry: &[f32], decay: f32, wet: f32) -> Vec<f32> {
         .map(|(i, x)| {
             let mut sum = 0.0;
             for comb in &mut combs {
-                let at = i % comb.held.len();
+                let at = i.checked_rem(comb.held.len()).unwrap_or(0);
                 if let Some(slot) = comb.held.get_mut(at) {
                     let out = *slot;
                     // Every round loses a little of its highs, as in air.
@@ -393,7 +399,7 @@ pub fn reverb(dry: &[f32], decay: f32, wet: f32) -> Vec<f32> {
             }
             let mut y = sum / 4.0;
             for smear in &mut smears {
-                let at = i % smear.held.len();
+                let at = i.checked_rem(smear.held.len()).unwrap_or(0);
                 if let Some(slot) = smear.held.get_mut(at) {
                     let out = *slot - smear.feedback * y;
                     *slot = y + smear.feedback * out;
@@ -409,7 +415,7 @@ pub fn reverb(dry: &[f32], decay: f32, wet: f32) -> Vec<f32> {
 /// it to die, and its loudest moment at 0.8.
 pub fn distant(sound: &[f32]) -> Vec<f32> {
     let mut long = sound.to_vec();
-    long.resize(sound.len() + samples(5.0), 0.0);
+    long.resize(sound.len().saturating_add(samples(5.0)), 0.0);
     let mut far = reverb(&long, 5.0, 1.0);
     // Always as loud as the others of its kind: how quiet it is in the mix
     // is for the mix to say.
@@ -789,7 +795,7 @@ fn coarse_noise(seconds: f32, hold: usize, decay: f32, level: f32) -> Vec<f32> {
     let mut held = 0.0;
     (0..samples(seconds))
         .map(|i| {
-            if i % hold.max(1) == 0 {
+            if i.is_multiple_of(hold.max(1)) {
                 held = noise.sample();
             }
             held * (-(i as f32 / RATE) * decay).exp() * level
@@ -899,7 +905,7 @@ pub fn voice(frequency: f32, seconds: f32, vowel: Vowel) -> Vec<f32> {
 
 pub fn fade_out(buffer: &mut [f32], seconds: f32) {
     let n = samples(seconds).min(buffer.len());
-    let start = buffer.len() - n;
+    let start = buffer.len().saturating_sub(n);
     for (i, value) in buffer.iter_mut().skip(start).enumerate() {
         *value *= 1.0 - i as f32 / n.max(1) as f32;
     }

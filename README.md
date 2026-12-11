@@ -1010,3 +1010,9 @@ that has not passed on the tagged commit stops it. Then it builds the Linux
 tarball, the macOS zip and the Windows zip, attests them with a source SBOM and
 a build provenance, and publishes a GitHub release with that version's
 `CHANGELOG.md` section as release notes.
+
+The Fuzz workflow runs every Monday, and by hand, the cargo-fuzz targets in
+`fuzz/`: one for each parser of outside input, git's output, the JSON of
+`gh`, `glab` and `twg`, and `config.toml`. A crash found there is fixed and
+its input kept in `fuzz/regressions/<target>`, which is replayed first. Locally:
+`cargo fuzz run <target>` in the repository (needs cargo-fuzz).

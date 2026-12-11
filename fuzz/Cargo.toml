@@ -1,0 +1,204 @@
+# The fuzz targets of multigit, run weekly by .github/workflows/fuzz.yml
+# through cargo-fuzz: one target for each parser of outside input (git's
+# output, the JSON of gh, glab and twg, config.toml).
+[package]
+name = "multigit-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+multigit = { path = ".." }
+
+# Not part of a workspace of the crate above.
+[workspace]
+members = ["."]
+
+# The lint set of the crate above.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+indexing_slicing = "deny"
+string_slice = "deny"
+arithmetic_side_effects = "deny"
+dbg_macro = "deny"
+allow_attributes = "deny"
+
+[[bin]]
+name = "git_status"
+path = "fuzz_targets/git_status.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "git_staging_states"
+path = "fuzz_targets/git_staging_states.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "git_changes"
+path = "fuzz_targets/git_changes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "git_commit"
+path = "fuzz_targets/git_commit.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "git_reflog"
+path = "fuzz_targets/git_reflog.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "git_stashes"
+path = "fuzz_targets/git_stashes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "git_log"
+path = "fuzz_targets/git_log.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "git_branch_names"
+path = "fuzz_targets/git_branch_names.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "git_head"
+path = "fuzz_targets/git_head.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "git_remotes"
+path = "fuzz_targets/git_remotes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "git_branch_refs"
+path = "fuzz_targets/git_branch_refs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "git_graph_refs"
+path = "fuzz_targets/git_graph_refs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "git_graph_log"
+path = "fuzz_targets/git_graph_log.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "git_meld_parent"
+path = "fuzz_targets/git_meld_parent.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "git_remote_heads"
+path = "fuzz_targets/git_remote_heads.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "git_probe_refs"
+path = "fuzz_targets/git_probe_refs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "github_pr"
+path = "fuzz_targets/github_pr.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "github_run"
+path = "fuzz_targets/github_run.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "github_merged"
+path = "fuzz_targets/github_merged.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gitlab_mr"
+path = "fuzz_targets/gitlab_mr.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gitlab_pipeline"
+path = "fuzz_targets/gitlab_pipeline.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bitbucket_pr"
+path = "fuzz_targets/bitbucket_pr.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bitbucket_pipeline"
+path = "fuzz_targets/bitbucket_pipeline.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config_toml"
+path = "fuzz_targets/config_toml.rs"
+test = false
+doc = false
+bench = false

@@ -5354,7 +5354,18 @@ fn the_branches_tab_draws_three_columns_and_tab_moves_between_them() {
     assert_eq!(menu.title, "topic");
     let labels: Vec<String> = menu.shown().iter().map(|i| i.label.clone()).collect();
     assert_eq!(labels[0], "Fast-forward");
+    assert!(labels.contains(&"Set tag\u{2026}".to_owned()));
     press(&mut app, KeyCode::Esc);
+    // A commit of the middle column has a menu of its tags.
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char(' '));
+    let Mode::Menu(menu) = &app.gui.mode else {
+        panic!("no menu is open");
+    };
+    assert!(menu.title.starts_with("tags of "), "{}", menu.title);
+    assert_eq!(menu.shown()[0].label, "Set tag\u{2026}");
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::BackTab);
     press(&mut app, KeyCode::Tab);
     press(&mut app, KeyCode::Tab);
     assert_eq!(app.gui.branch_column, 2);
@@ -5456,8 +5467,8 @@ fn t_sets_pushes_and_deletes_the_tags_of_a_commit() {
     assert!(shown(&lines, "Delete the tag v0 here and on origin?"));
     press(&mut app, KeyCode::Enter);
     crate::app::tests::settle(&mut app, |_| backend.runs.lock().unwrap().len() >= 4);
-    assert_eq!(ran(2), "tag -d v0");
-    assert_eq!(ran(3), "push origin --delete refs/tags/v0");
+    assert_eq!(ran(2), "push origin --delete refs/tags/v0");
+    assert_eq!(ran(3), "tag -d v0");
 
     // A right click on a commit offers the tags too.
     let list = app.gui.list_area;

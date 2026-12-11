@@ -760,7 +760,7 @@ fn now() -> i64 {
 }
 
 /// What the menu of a commit row offers, in its hover.
-const COMMIT_MENU_HINT: &str = "Right-click: reword, drop, amend, meld, reset, revert";
+const COMMIT_MENU_HINT: &str = "Right-click: reword, drop, amend, meld, reset, revert, tags";
 
 /// A row of the commit list: the author's initials in the author's color,
 /// the short hash and the title, and the age at the right edge. With

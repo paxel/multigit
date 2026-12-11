@@ -1743,6 +1743,11 @@ fn the_graph_tab_draws_named_commits_folds_plain_runs_and_picks_a_commit() {
     h.get_by_label("Plain two");
     assert!(h.query_by_label("2 commits").is_none());
 
+    // A tagged commit's menu offers its tag.
+    h.get_by_label("Where they part").click_secondary();
+    h.run();
+    h.get_by_label("Delete tag v1\u{2026}");
+
     // A commit of the graph shows on the right like one of the list.
     h.get_by_label("Work on the side").click();
     h.run();
@@ -2927,7 +2932,7 @@ fn the_hover_of_a_commit_row_names_its_menu() {
     }
     h.get_by_label(
         "Ada Lovelace, 2023-11-14 22:13\nFix the thing\n\
-         Right-click: reword, drop, amend, meld, reset, revert",
+         Right-click: reword, drop, amend, meld, reset, revert, tags",
     );
 }
 
@@ -4455,6 +4460,7 @@ fn the_branches_tab_shows_local_branches_commits_and_remote_branches() {
     h.run();
     h.get_by_label("Fast-forward");
     h.get_by_label("Merge topic into current");
+    h.get_by_label("Set tag\u{2026}");
     h.get_by_label("Rename\u{2026}").click();
     h.run();
     h.get_by_label("Rename topic");

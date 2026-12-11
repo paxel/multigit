@@ -121,7 +121,9 @@ impl<G: Default> App<G> {
                     let question = format!(
                         "Delete the tag {tag} here and on {remote}? Everybody loses it there."
                     );
-                    let steps = vec![delete_tag_args(&tag), delete_remote_tag_args(&remote, &tag)];
+                    // The remote first: when that fails, the tag is still
+                    // here, and so is the entry to try again.
+                    let steps = vec![delete_remote_tag_args(&remote, &tag), delete_tag_args(&tag)];
                     self.tag_ask(steps, question, Lesson::DeleteTagBoth);
                 }
             }

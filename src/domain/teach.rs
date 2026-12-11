@@ -326,6 +326,9 @@ pub fn explained(args: &[String]) -> Option<String> {
         "push" if has("-u") => {
             "Pushes the branch to the remote under its name and makes that remote branch its upstream."
         }
+        "push" if starts("refs/tags/") && !has("--delete") => {
+            "Sends the tag to the remote, for everybody."
+        }
         "push" if has("--delete") => "Deletes the branch or tag on the remote, for everybody.",
         "push" if has("--force-with-lease") => {
             "Replaces the upstream branch with yours, but only when it holds no commit you have not seen."
@@ -678,6 +681,10 @@ mod tests {
         assert!(explain(&words("-c core.editor=true rebase --continue")).contains("rebase"));
         assert_eq!(explain(&words("bisect start")), "Runs git bisect.");
         assert_eq!(explained(&words("bisect start")), None);
+        assert_eq!(
+            explained(&words("push origin refs/tags/v1")).as_deref(),
+            Some("Sends the tag to the remote, for everybody.")
+        );
     }
 
     #[test]

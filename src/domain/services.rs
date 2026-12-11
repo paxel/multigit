@@ -434,8 +434,9 @@ pub fn bitbucket_pr(json: &str) -> Result<Option<ServiceChip>, String> {
     }))
 }
 
-/// The CI chip of the newest pipeline in what `twg bitbucket pipeline
-/// query` printed; `None` where it lists none.
+/// The build state of the newest pipeline in what `twg bitbucket pipeline
+/// query` printed, as a chip whose light the pull request's chip takes and
+/// whose hint names the state; `None` where it lists none.
 pub fn bitbucket_pipeline(json: &str) -> Result<Option<ServiceChip>, String> {
     let value: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
     let Some(pipeline) = listed(&value).first() else {
@@ -469,7 +470,7 @@ pub fn bitbucket_pipeline(json: &str) -> Result<Option<ServiceChip>, String> {
             .filter(|u| !u.is_empty())
             .map(str::to_owned),
         hint: format!(
-            "Last pipeline: {}. Click to open it.",
+            "last pipeline {}",
             shown.to_ascii_lowercase().replace('_', " ")
         ),
     }))

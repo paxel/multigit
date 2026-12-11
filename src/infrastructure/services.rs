@@ -48,12 +48,6 @@ enum Login {
     Missing,
 }
 
-/// twg says it is not logged in for Bitbucket.
-fn logged_out(out: &ProcessOutput) -> bool {
-    let said = format!("{}{}", out.stdout, out.stderr);
-    said.contains("AUTH_") || said.contains("twg setup bitbucket") || said.contains("401")
-}
-
 /// Nothing but this one chip.
 fn only(chip: ServiceChip) -> Chips {
     Chips {
@@ -200,8 +194,10 @@ impl<T: Tools> ChipReader<T> {
         }
     }
 
-    /// The chips of a repository on bitbucket.org through `twg`: the open
-    /// pull request of the branch and its newest pipeline.
+    /// The chip of a repository on bitbucket.org through `twg`: the open
+    /// pull request of the branch, lit by its newest pipeline, or by its
+    /// review where there is no pipeline. Without `twg`, without its
+    /// Bitbucket login, or when it fails, there is no chip.
     fn bitbucket(&self, query: &ChipQuery) -> Chips {
         let Some((workspace, repo)) = query.path.split_once('/') else {
             return Chips::default();
@@ -225,24 +221,23 @@ impl<T: Tools> ChipReader<T> {
             args
         };
         let pr = scope(&["bitbucket", "pull-requests", "query", "--state", "OPEN"]);
-        match self.tools.run("twg", &pr) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                return only(tool_chip(Forge::Bitbucket, false));
-            }
-            Ok(out) if !out.success() && logged_out(&out) => {
-                return only(tool_chip(Forge::Bitbucket, true));
-            }
-            _ => {}
-        }
+        let read = |args: &[String]| match self.tools.run("twg", args) {
+            Ok(out) if out.success() => Some(out.stdout),
+            _ => None,
+        };
+        let Some(mut chip) = read(&pr).and_then(|json| bitbucket_pr(&json).ok().flatten()) else {
+            return Chips::default();
+        };
         let pipeline = scope(&["bitbucket", "pipeline", "query"]);
+        if let Some(build) =
+            read(&pipeline).and_then(|json| bitbucket_pipeline(&json).ok().flatten())
+        {
+            chip.light = build.light;
+            let number = chip.text.trim_start_matches("PR ");
+            chip.hint = format!("Pull request {number}: {}. Click to open it.", build.hint);
+        }
         Chips {
-            chips: [
-                self.chip("PR", "twg", &pr, "", bitbucket_pr),
-                self.chip("CI", "twg", &pipeline, "", bitbucket_pipeline),
-            ]
-            .into_iter()
-            .flatten()
-            .collect(),
+            chips: vec![chip],
             merged: None,
         }
     }
@@ -324,50 +319,58 @@ mod tests {
     }
 
     #[test]
-    fn bitbucket_gives_the_pr_and_the_pipeline_through_twg() {
-        let fake = Fake {
+    fn bitbucket_gives_one_pr_chip_lit_by_its_pipeline_through_twg() {
+        let answers = |pipeline: Option<ProcessOutput>| Fake {
             answers: vec![
                 (
                     "twg",
                     "bitbucket pull-requests query --state OPEN --workspace o --repo r --branch feature/x",
-                    ok(r#"{"values":[{"id":3,"state":"OPEN"}]}"#),
+                    ok(
+                        r#"{"values":[{"id":3,"state":"OPEN","participants":[{"state":"changes_requested"}]}]}"#,
+                    ),
                 ),
                 (
                     "twg",
                     "bitbucket pipeline query --workspace o --repo r --branch feature/x",
-                    ok(r#"{"values":[{"state":{"name":"COMPLETED","result":{"name":"FAILED"}}}]}"#),
+                    pipeline,
                 ),
             ],
             ..Fake::default()
         };
-        let chips = ChipReader::new(fake).read(&query("bitbucket.org")).chips;
-        let shown: Vec<(&str, Light)> = chips.iter().map(|c| (c.text.as_str(), c.light)).collect();
-        assert_eq!(shown, [("PR #3", Light::Green), ("CI", Light::Red)]);
-
-        // No twg, or twg without a Bitbucket login: a grey chip says so.
-        let missing = Fake {
-            answers: vec![("twg", "", None)],
-            ..Fake::default()
+        let shown = |fake: Fake| -> Vec<(String, Light)> {
+            ChipReader::new(fake)
+                .read(&query("bitbucket.org"))
+                .chips
+                .iter()
+                .map(|c| (c.text.clone(), c.light))
+                .collect()
         };
-        let chips = ChipReader::new(missing).read(&query("bitbucket.org")).chips;
-        assert_eq!(chips[0].text, "twg missing");
-        let logged_out = Fake {
-            answers: vec![(
-                "twg",
-                "",
-                failed(r#"{"ok":false,"error":{"code":"AUTH_INVALID"}}"#),
-            )],
-            ..Fake::default()
-        };
-        let chips = ChipReader::new(logged_out)
-            .read(&query("bitbucket.org"))
-            .chips;
-        assert_eq!(chips[0].text, "twg not logged in");
-        assert!(
-            chips[0].hint.contains("twg setup bitbucket"),
-            "{}",
-            chips[0].hint
+        // The pipeline lights the pull request.
+        let green =
+            ok(r#"{"values":[{"state":{"name":"COMPLETED","result":{"name":"SUCCESSFUL"}}}]}"#);
+        assert_eq!(shown(answers(green)), [("PR #3".to_owned(), Light::Green)]);
+        // No pipeline: the review does.
+        assert_eq!(
+            shown(answers(ok(r#"{"values":[]}"#))),
+            [("PR #3".to_owned(), Light::Red)]
         );
+
+        // No twg, no login, or a failing twg: no chip at all.
+        for answer in [
+            None,
+            failed(r#"{"ok":false,"error":{"code":"AUTH_INVALID"}}"#),
+        ] {
+            let fake = Fake {
+                answers: vec![("twg", "", answer)],
+                ..Fake::default()
+            };
+            assert!(
+                ChipReader::new(fake)
+                    .read(&query("bitbucket.org"))
+                    .chips
+                    .is_empty()
+            );
+        }
 
         // Switched off: nothing is read.
         let off = ChipReader::new(Fake::default());

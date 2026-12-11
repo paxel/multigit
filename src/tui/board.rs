@@ -638,7 +638,7 @@ fn table_row(app: &App, card: &Card) -> Row<'static> {
                 Cell::from(branch_text(snap)),
                 Cell::from(Span::styled(tag_text(snap), dim())),
                 Cell::from(Span::styled(tree_text(snap), tree_style)),
-                Cell::from(sync_text(snap, card.merged.as_ref())),
+                Cell::from(sync_text(snap, card.shown_merged())),
                 Cell::from(Span::styled(last, last_style)),
             ]
         }
@@ -662,8 +662,7 @@ fn draw_table(frame: &mut Frame, app: &mut App, area: Rect) {
         .iter()
         .filter_map(|c| {
             let snap = c.snapshot()?;
-            let width =
-                u16::try_from(cols(&sync_text(snap, c.merged.as_ref()))).unwrap_or(u16::MAX);
+            let width = u16::try_from(cols(&sync_text(snap, c.shown_merged()))).unwrap_or(u16::MAX);
             Some((c.path.clone(), width, sync_click(c, snap)?))
         })
         .collect();
@@ -765,7 +764,7 @@ fn draw_table(frame: &mut Frame, app: &mut App, area: Rect) {
 /// publishes the branch, `upstream gone` or `merged #12` takes the
 /// repository back to main. `None` where the text is only text.
 fn sync_click(card: &Card, snap: &Snapshot) -> Option<Action> {
-    if card.merged.is_none() && can_publish(snap) {
+    if card.shown_merged().is_none() && can_publish(snap) {
         Some(Action::Publish(card.path.clone()))
     } else if can_go_back(snap, card.merged.as_ref()) {
         Some(Action::BackToMain(card.path.clone()))
@@ -850,12 +849,12 @@ pub fn detail_lines(app: &App, card: &Card) -> (Vec<Line<'static>>, Vec<Part>) {
         parts.push(Part::act(
             u16::try_from(lines.len()).unwrap_or(u16::MAX),
             width_of(&status),
-            cols(&sync_text(snap, card.merged.as_ref())),
+            cols(&sync_text(snap, card.shown_merged())),
             MouseButton::Left,
             action,
         ));
     }
-    status.push(Span::raw(sync_text(snap, card.merged.as_ref())));
+    status.push(Span::raw(sync_text(snap, card.shown_merged())));
     let (last, style) = last_text(card, app.is_busy(&card.path));
     if !last.is_empty() {
         status.push(Span::styled(format!("   last command: {last}"), style));

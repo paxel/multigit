@@ -106,6 +106,14 @@ impl Card {
         }
     }
 
+    /// The merged pull request the card shows as `merged #12`: only where
+    /// it takes the branch back to main, so never on the main branch.
+    pub fn shown_merged(&self) -> Option<&MergedPr> {
+        let merged = self.merged.as_ref()?;
+        let snap = self.snapshot()?;
+        can_go_back(snap, Some(merged)).then_some(merged)
+    }
+
     pub fn snapshot(&self) -> Option<&Snapshot> {
         self.probe.as_ref().and_then(|p| p.as_ref().ok())
     }
@@ -4782,12 +4790,19 @@ pub(crate) mod tests {
         });
         settle(&mut app, |a| a.cards[0].merged.is_some());
         assert_eq!(app.filter_count(MarkBy::Gone), 1);
+        assert!(app.cards[0].shown_merged().is_some());
         let (run, _) = app.back_run(Path::new("/r"), LocalChanges::Stop).unwrap();
         assert!(
             run.command.ends_with("git branch -D topic"),
             "{}",
             run.command
         );
+        // On the main branch the merged pull request is not shown.
+        if let Some(Ok(snap)) = app.cards[0].probe.as_mut() {
+            snap.status.head = Head::Branch("main".into());
+            snap.remote_heads = vec!["origin/main".into()];
+        }
+        assert!(app.cards[0].shown_merged().is_none());
     }
 
     #[test]

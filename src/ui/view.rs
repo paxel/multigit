@@ -2390,19 +2390,16 @@ fn tree_part(ui: &mut Ui, snap: &Snapshot) {
 /// `merged #12` takes the repository back to main, where that can be done.
 fn sync_part(ui: &mut Ui, card: &Card, snap: &Snapshot, actions: &mut Vec<BoardAction>) {
     let path = card.path.as_path();
-    if let Some(pr) = &card.merged {
+    if let Some(pr) = card.shown_merged() {
         // Before any prune: the merged pull request is news enough.
+        // Shown only where it takes the branch back to main.
         let text = RichText::new(merged_text(pr)).color(ui.visuals().warn_fg_color);
-        if can_go_back(snap, Some(pr)) {
-            let response = ui
-                .add(egui::Label::new(text).sense(egui::Sense::click()))
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(back_hint(snap));
-            if response.clicked() {
-                actions.push(BoardAction::BackToMain(path.to_path_buf()));
-            }
-        } else {
-            ui.label(text);
+        let response = ui
+            .add(egui::Label::new(text).sense(egui::Sense::click()))
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(back_hint(snap));
+        if response.clicked() {
+            actions.push(BoardAction::BackToMain(path.to_path_buf()));
         }
         return;
     }

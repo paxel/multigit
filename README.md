@@ -1,17 +1,18 @@
 # multigit
 
-<p>
-  <a href="https://github.com/paxel/multigit/actions/workflows/ci.yml"><img src="https://github.com/paxel/multigit/actions/workflows/ci.yml/badge.svg?branch=summer" alt="CI"/></a>
-  <a href="https://github.com/paxel/multigit/actions/workflows/security.yml"><img src="https://github.com/paxel/multigit/actions/workflows/security.yml/badge.svg?branch=summer" alt="Security"/></a>
-  <a href="https://github.com/paxel/multigit/actions/workflows/codeql.yml"><img src="https://github.com/paxel/multigit/actions/workflows/codeql.yml/badge.svg?branch=summer" alt="CodeQL"/></a>
-  <a href="https://sonarcloud.io/summary/new_code?id=paxel_multigit"><img src="https://sonarcloud.io/api/project_badges/measure?project=paxel_multigit&metric=alert_status" alt="Quality gate"/></a>
-  <a href="https://sonarcloud.io/component_measures?id=paxel_multigit&metric=coverage"><img src="https://sonarcloud.io/api/project_badges/measure?project=paxel_multigit&metric=coverage" alt="Coverage"/></a>
-  <a href="https://sonarcloud.io/summary/overall?id=paxel_multigit"><img src="https://sonarcloud.io/api/project_badges/measure?project=paxel_multigit&metric=ncloc" alt="Lines of code"/></a>
-  <a href="https://github.com/paxel/multigit/releases/latest"><img src="https://img.shields.io/github/v/release/paxel/multigit" alt="Release"/></a>
-  <img src="https://img.shields.io/badge/platforms-Linux%20%7C%20macOS-informational" alt="Platforms"/>
-  <img src="https://img.shields.io/github/languages/top/paxel/multigit" alt="Top language"/>
-  <img src="https://img.shields.io/github/last-commit/paxel/multigit/summer" alt="Last commit"/>
-</p>
+[![CI](https://github.com/paxel/multigit/actions/workflows/ci.yml/badge.svg?branch=summer)](https://github.com/paxel/multigit/actions/workflows/ci.yml)
+[![Security](https://github.com/paxel/multigit/actions/workflows/security.yml/badge.svg?branch=summer)](https://github.com/paxel/multigit/actions/workflows/security.yml)
+[![CodeQL](https://github.com/paxel/multigit/actions/workflows/codeql.yml/badge.svg?branch=summer)](https://github.com/paxel/multigit/actions/workflows/codeql.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/paxel/multigit/badge)](https://scorecard.dev/viewer/?uri=github.com/paxel/multigit)
+[![Quality Gate Status](https://sonarcloud.io/api/project_badges/measure?project=paxel_multigit&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=paxel_multigit)
+[![Coverage](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fpaxel%2Fmultigit%2Fsummer%2F.github%2Fbadges%2Fcoverage-rust.json)](coverage-floors.toml)
+[![Fuzz](https://github.com/paxel/multigit/actions/workflows/fuzz.yml/badge.svg?branch=summer)](https://github.com/paxel/multigit/actions/workflows/fuzz.yml)
+[![Release](https://img.shields.io/github/v/release/paxel/multigit)](https://github.com/paxel/multigit/releases)
+[![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![panic-free](https://img.shields.io/badge/panic--free-linted-success)](Cargo.toml)
+[![unsafe](https://img.shields.io/badge/unsafe-forbidden-success)](Cargo.toml)
+[![platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20macOS%20%7C%20Windows-informational)](https://github.com/paxel/multigit/releases)
+
 <img src="assets/kawaii.png" alt="you want it" align="center">
 <img src="assets/multigit.svg" alt="multigit icon" width="96" align="right">
 
@@ -51,7 +52,13 @@ Each card shows:
   git does not see as merged, a squashed one for example, stays, and the
   output panel names it. The main branch is the default branch of the
   remote (what `origin/HEAD` names); a clone that does not know it asks the
-  remote once (`remote set-head <remote> --auto`). When local changes stop
+  remote once (`remote set-head <remote> --auto`). On GitHub a merged pull
+  request of the branch shows as `merged #12` instead, before any fetch
+  prunes the remote branch, and its click goes back to main the same way;
+  when the branch's tip is the pull request's last commit, the branch is
+  deleted with `branch -D`, a squashed one too, and when it has commits
+  after that, it is only deleted when git sees it as merged and the output
+  panel says why. When local changes stop
   the switch, multigit offers to stash them and switch, as a checkout in
   the Graph tab does. A pull that cannot fast-forward stops there with what
   git says. The text takes no click on the main branch itself or while an
@@ -110,7 +117,7 @@ greyed out, and comes back by itself when the folder returns.
 ## Looking into a repository
 
 A double click on a card, or **Open** in its right-click menu, opens a
-view of that repository over the board. It has five tabs, and
+view of that repository over the board. It has six tabs, and
 **Back** and **Forward** step through what was looked at:
 
 - **Files**, where the view opens when the repository has changes: the
@@ -127,6 +134,44 @@ view of that repository over the board. It has five tabs, and
   message that may stay empty, and **Edit** opens a file in the editor of
   the Settings (`{file}` in it stands for the file, else the file comes
   last), or without one in the system's program for it.
+- **Branches** ([mgit-1069](https://github.com/paxel/multigit/issues/153)),
+  in three columns. On the left the local branches, by name, the
+  checked-out one first (marked `(dirty)` while the working tree has
+  changes or an operation is stopped) and the others newest first. Each
+  shows lazygit's arrows for unpushed and unpulled commits (`⬆2⬇1`, or
+  `gone`) and is green with an upstream, blue when the same name is on more
+  than one remote, and red without upstream. `⚠` marks the main branch (the
+  default branch of the remote, what `origin/HEAD` names) and `♻` a branch
+  merged into it. In the middle the commits of the picked branch, each a
+  row with the graph's lanes in front; a click on one shows it in place of
+  the right column, and **Back to origin** or Esc brings that back. On the
+  right the remote branches of one remote, newest first, green when a
+  local branch tracks them and red when none does, with the same signs. Its
+  heading **Remote: origin** picks another remote, adds one (a name and a
+  URL) or removes one, after asking. A click on a branch on either side
+  shows its commits in the middle. Right-click menus:
+  - the checked-out branch: **Rebase onto main** (fetches that remote, then
+    `rebase --rebase-merges --autostash <remote>/main`) and **Push**;
+  - another local branch: **Fast-forward** to its upstream without
+    switching to it (`fetch <remote> <branch>:<branch>`), **Rebase current
+    onto** it, **Merge** it **into current** (`merge --no-edit`),
+    **Checkout**, **Delete** (`branch -d`; a branch git does not see as
+    merged is offered `branch -D` after asking);
+  - every local branch: **Set upstream…**, **Rename…** (a branch with an
+    upstream warns that the remote branch keeps its old name and offers to
+    rename it there too: push the new name with its upstream, then delete
+    the old one, after asking) and **Copy name**;
+  - a remote branch: **Checkout** (its local branch, or a new one that
+    tracks it), **Pull --ff-only** (fast-forwards its local branch, without
+    switching to it when that is not the checked-out one), **Pull --rebase**
+    (when the checked-out branch tracks it), **Merge into current**,
+    **Rebase current onto** it, **Set as upstream of current**, **Delete on
+    the remote…** (`push <remote> --delete`, after asking) and **Copy
+    name**.
+
+  The entries that change the checked-out branch are offered while a
+  branch is checked out and no operation is stopped; a rebase or merge
+  that stops on a conflict is continued or aborted as below.
 - **Commits**, where it opens when the repository is clean: the history of
   the current branch, a row for each commit with the author's initials, the
   short hash, the tags on it, the title and the age. It reads on when scrolled to its end. A
@@ -177,6 +222,19 @@ uncommitted changes that go with them. A reset to a step of the Reflog takes
 the branch back to where it was before a rewrite. It is offered while a
 branch is checked out and no rebase or merge is in progress; git's output is
 in the output panel.
+
+**Tags** ([mgit-1070](https://github.com/paxel/multigit/issues/154)) are set
+and deleted from the right-click menu of a commit in Commits, Graph and the
+Branches tab's middle column, and of a branch in the Branches tab (its
+newest commit). **Set tag…** asks for a name and a message: without a
+message the tag is lightweight (`tag <name> <commit>`), with one it is
+annotated (`tag -a <name> -m <message> <commit>`), and **Also push to
+origin** sends it there right away. For each tag of the commit the menu has
+**Push tag**, **Delete tag…** (here only), **Delete tag … on origin…**
+(`push origin --delete refs/tags/<name>`) and **Delete tag … here and on
+origin…**; every delete asks first. The remote is that of the checked-out
+branch's upstream, else `origin`, else the only one; without a remote only
+the local entries are offered.
 
 **Revert** in the right-click menu of a commit in the Commits tab adds a
 commit that undoes it, at once and with git's own message (`Revert "…"`).
@@ -385,7 +443,8 @@ emoji. A repository can be in several.
   after pull requests in many repositories at once. **Publish** does in
   every marked repository with a new branch what a click on its
   `no upstream` does, **Back to main** in every marked repository whose
-  upstream is gone what a click on its `upstream gone` does. Each skips the
+  upstream is gone or whose pull request is merged what a click on its
+  `upstream gone` or `merged #12` does. Each skips the
   marked repositories it does not fit, and nothing asks: Publish skips a
   repository with several remotes and no `origin`, Back to main leaves a
   repository alone whose local changes stop the switch. The output panel
@@ -409,7 +468,11 @@ emoji. A repository can be in several.
   that brings news, and on **Refresh** in the repository view. A company
   server counts when the tool is logged into it. On github.com or gitlab.com
   a grey chip says when the tool is missing or not logged in; Settings
-  switches the chips off per service.
+  switches the chips off per service. A repository on bitbucket.org gets
+  the chip of its open pull request through Atlassian's `twg` (`twg setup
+  bitbucket` logs it in), lit by the newest pipeline of the branch, or by
+  the review where there is none; without `twg` or its login there is no
+  chip.
 - **Copying**: a click on a card's folder name, branch name (or the sha of a
   detached HEAD) or tag copies it to the clipboard instead of marking the
   card; a click on the path line copies the repository's full path, and a
@@ -500,7 +563,9 @@ Buttons and the command line run git as you would in a terminal, hooks and all.
 machine without a display, over SSH for example. It uses the same config,
 history and repositories as the window. On Windows it is a program of its
 own, `multigit-tui`, as `multigit.exe` there is a window program without a
-console.
+console. `multigit --version` prints the version and `multigit --help` the usage,
+and both stop there; an argument multigit does not know is refused with the
+usage instead of starting it.
 
 <img src="assets/tui.svg" alt="multigit --tui: the board as a table, one row per repository, with the detail strip of the selected one">
 
@@ -521,7 +586,7 @@ Plain keys act on the board; `?` shows them all:
 | space             | Mark or unmark the row                                 |
 | Enter             | Open the repository view (a double click too)          |
 | a, d, b, p        | Mark all, dirty, behind, ahead rows (p for push)       |
-| n, u              | Mark new (no upstream), gone (upstream gone) rows      |
+| n, u              | Mark new (no upstream), gone (gone or merged) rows     |
 | Alt+a, d, b, p    | Mark the other rows (Alt+a: none); Alt+n, Alt+u too    |
 | A, D, B, P        | Filter: all, dirty, behind, ahead rows                 |
 | N, U              | Filter: new, gone rows                                 |
@@ -550,7 +615,7 @@ reversed, struck through when a second press marked the other rows. A click
 on a row selects and marks it. A click on a row's `no upstream`, or on the
 one under the table, publishes the branch of that repository instead, as
 on the card in the window, whatever is marked; the key for it is **Publish**
-in the row's menu. A click on a row's `upstream gone`, or on the one under
+in the row's menu. A click on a row's `upstream gone` or `merged #12`, or on the one under
 the table, takes that repository back to main in the same way; the key for
 it is **Back to main** in the row's menu.
 
@@ -572,11 +637,17 @@ over SSH. Terminals that do not support it copy nothing; in tmux it takes
 `set-clipboard on`.
 
 The repository view fills the terminal: the list on the left, what is
-picked in it on the right. `1` to `5` pick the tabs Files, Commits,
-Graph, Stash and Reflog, `[` and `]` are Back and Forward, `j`/`k` and Enter (or a click) move
+picked in it on the right. `1` to `6` pick the tabs Files, Branches,
+Commits, Graph, Stash and Reflog, `[` and `]` are Back and Forward, `j`/`k` and Enter (or a click) move
 and pick, `J`/`K` and PgDn/PgUp scroll the right side, `r` reads the
 repository again, `y` copies all of the right side, and Esc or `q` closes
-it. `f` fetches, `u` pulls and `U` pushes, as **Fetch**, **Pull** and
+it. The Branches tab has its three columns side by side: Tab and Shift+Tab
+go from one to the next, `j`/`k` move in the one that has the keys, Enter
+shows the branch's commits or the commit, Space (or a right click) opens
+the row's menu as in the window, `o` (or a click on the remote's name)
+lists the remotes to pick, add (`name URL` in one line) or remove, and Esc
+takes a shown commit away before it closes the view. The arrows there are
+`↑` and `↓`. `f` fetches, `u` pulls and `U` pushes, as **Fetch**, **Pull** and
 **Push** do in the window: the questions are menus, and `U push` reads
 `U force push` on a branch that has parted from its upstream. `m` (or a
 click on `m buttons` in the line on top) lists the card
@@ -644,7 +715,12 @@ does, and on a commit of Commits that is no merge **Revert**, **Reword…**,
 **Drop…** and **Fixup into parent…**, as `V`, `W`, `D` and `F` do, and
 while something is staged **Amend with staged**, as `M` does;
 the menu of a Graph row has **Apply to repositories…** too, and all
-three have **Reset to here…**, as `R` does.
+three have **Reset to here…**, as `R` does. On a commit of Commits or
+Graph `T` (or **Tags…** in its menu) lists its tag entries as in the
+window; **Set tag…** takes the name and then the message in one line
+(`v1.2.0 First release`, or the name alone for a lightweight tag) and,
+with a remote, asks whether the tag goes there too. In the Branches tab
+the tag entries are in the menus of the branches and the commits.
 The wheel scrolls the list or the right side, whichever lies under the
 pointer, and at the end of the Commits list the history reads on. A click in
 the list gives the keys back to it.
@@ -818,7 +894,9 @@ the list of the crates in multigit with their licences.
 as well. On Windows the config is `%APPDATA%\multigit\config.toml` and the
 history `%LOCALAPPDATA%\multigit\history`, unless the XDG variables are set. If the
 config file cannot be read, the app starts with defaults and does not save
-over it.
+over it. multigit looks at `config.toml` every 2 seconds while it runs: a
+change made outside, with an editor or by another multigit, is taken over,
+repositories added or removed on the board included, and a toast says so.
 
 ## Install
 
@@ -867,7 +945,7 @@ To build the bundle yourself:
 
 ```sh
 cargo build --release
-packaging/macos/bundle.sh target/release/multigit 0.9.0 .
+packaging/macos/bundle.sh target/release/multigit 1.0.0 .
 ```
 
 ### Scoop (Windows x86_64)
@@ -906,7 +984,8 @@ started from.
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
-tool/coverage.sh    # needs cargo-llvm-cov; COVERAGE_JOBS=1 for a small machine
+cargo tarpaulin --engine llvm --locked --workspace --timeout 900 --out Lcov --output-dir coverage
+mv coverage/lcov.info coverage/rust.lcov   # the file coverage-floors.toml names
 tool/licenses.sh    # after a change of Cargo.lock: the About page's licence list
 ```
 
@@ -914,16 +993,33 @@ The Kawaii theme's font, Fredoka, is in `assets/fonts` under the SIL Open
 Font License (`assets/fonts/Fredoka-OFL.txt`). The release tarball and
 `multigit.app` carry that licence text and multigit's own `LICENSE`.
 
-Clippy denies `unsafe`, and `unwrap`, `expect`, `panic` and indexing outside
-tests (`Cargo.toml`, `clippy.toml`).
+Clippy runs the lint set of [paxel/gates](https://github.com/paxel/gates)
+(`Cargo.toml`): it denies `unsafe`, and `unwrap`, `expect`, `panic`,
+indexing, string slicing and unchecked arithmetic outside tests. The line
+coverage measured by cargo-tarpaulin may not fall below the floor in
+`coverage-floors.toml`; a run that measures more raises it with gates'
+`coverage_ratchet.py`, and the raised floor and its badge in
+`.github/badges` are committed with the change that earned them.
 
-CI runs these on Linux and macOS on every push and pull request, together with
-CodeQL (Rust and the workflows) and OSV-Scanner on `Cargo.lock`. A notice that a
-crate is unmaintained only fails the weekly Security run; accepted ones are in
-`osv-scanner.toml`, each with a reason and a review date. SonarQube Cloud
-analyses `summer` after every push. Pushing a
-tag `vX.Y.Z` that matches the version in `Cargo.toml` builds the Linux tarball
-and the macOS zip and publishes a GitHub release with that version's `CHANGELOG.md` section as release notes.
-The release stops first on a failing check, a known vulnerability, an open high
-or critical CodeQL alert, or line coverage below the floor in
-`tool/coverage-floor.txt`.
+CI runs the shared workflows of [paxel/gates](https://github.com/paxel/gates)
+on every pull request and every push to `summer`: format, the lint set,
+clippy, the tests and coverage on Linux, clippy on Windows and macOS,
+OSV-Scanner on `Cargo.lock` with the licence allowlist, CodeQL (Rust and the
+workflows) and SonarQube Cloud. Scorecard runs too, and the weekly Security
+run is the release gate without a version: every open finding not accepted in
+`code-scanning-ignores.toml` or `osv-scanner.toml` (each with a reason and a
+review date) fails it. A release is tagged `vX.Y.Z`, matching the version in `Cargo.toml`, on the
+pull request's branch once its checks are green, and the pull request is merged
+after the release went through. The release runs the gates' release gate first:
+an open finding that is not accepted, a known vulnerability, a licence outside
+the allowlist, a missing `CHANGELOG.md` section, or a check `summer` requires
+that has not passed on the tagged commit stops it. Then it builds the Linux
+tarball, the macOS zip and the Windows zip, attests them with a source SBOM and
+a build provenance, and publishes a GitHub release with that version's
+`CHANGELOG.md` section as release notes.
+
+The Fuzz workflow runs every Monday, and by hand, the cargo-fuzz targets in
+`fuzz/`: one for each parser of outside input, git's output, the JSON of
+`gh`, `glab` and `twg`, and `config.toml`. A crash found there is fixed and
+its input kept in `fuzz/regressions/<target>`, which is replayed first. Locally:
+`cargo fuzz run <target>` in the repository (needs cargo-fuzz).

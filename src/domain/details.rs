@@ -88,7 +88,7 @@ impl<'a> Folder<'a> {
                 open,
             });
             if open {
-                folder.rows(&path, depth + 1, closed, out);
+                folder.rows(&path, depth.saturating_add(1), closed, out);
             }
         }
         let mut files = self.files.clone();
@@ -336,6 +336,8 @@ pub struct BranchEntry {
 pub enum RepoTab {
     /// The local changes.
     Files,
+    /// The local branches, the commits of one, and the remote branches.
+    Branches,
     /// The history of the checked-out branch.
     Commits,
     /// All branches.
@@ -347,8 +349,9 @@ pub enum RepoTab {
 }
 
 impl RepoTab {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Files,
+        Self::Branches,
         Self::Commits,
         Self::Graph,
         Self::Stash,
@@ -359,6 +362,7 @@ impl RepoTab {
     pub fn label(self) -> &'static str {
         match self {
             Self::Files => "Files",
+            Self::Branches => "Branches",
             Self::Commits => "Commits",
             Self::Graph => "Graph",
             Self::Stash => "Stash",
@@ -399,9 +403,9 @@ impl<T: PartialEq> Trail<T> {
         if self.steps.get(self.at) == Some(&step) {
             return;
         }
-        self.steps.truncate(self.at + 1);
+        self.steps.truncate(self.at.saturating_add(1));
         self.steps.push(step);
-        self.at = self.steps.len() - 1;
+        self.at = self.steps.len().saturating_sub(1);
     }
 
     pub fn can_back(&self) -> bool {
@@ -409,7 +413,7 @@ impl<T: PartialEq> Trail<T> {
     }
 
     pub fn can_forward(&self) -> bool {
-        self.at + 1 < self.steps.len()
+        self.at.saturating_add(1) < self.steps.len()
     }
 
     /// Step back; the place now shown, or `None` at the first one.
@@ -417,7 +421,7 @@ impl<T: PartialEq> Trail<T> {
         if !self.can_back() {
             return None;
         }
-        self.at -= 1;
+        self.at = self.at.saturating_sub(1);
         self.steps.get(self.at)
     }
 
@@ -426,7 +430,7 @@ impl<T: PartialEq> Trail<T> {
         if !self.can_forward() {
             return None;
         }
-        self.at += 1;
+        self.at = self.at.saturating_add(1);
         self.steps.get(self.at)
     }
 }
@@ -584,7 +588,7 @@ pub fn parse_changes(porcelain_v2: &str) -> Vec<FileChange> {
         };
         // Fields before the path: `1` has 7, `2` has 8 (and a tab plus the
         // old path after it), `u` has 9; the first is the XY state.
-        let fields = match marker {
+        let fields: usize = match marker {
             "1" => 7,
             "2" => 8,
             "u" => 9,
@@ -594,7 +598,7 @@ pub fn parse_changes(porcelain_v2: &str) -> Vec<FileChange> {
             }
             _ => continue,
         };
-        let Some(paths) = rest.splitn(fields + 1, ' ').nth(fields) else {
+        let Some(paths) = rest.splitn(fields.saturating_add(1), ' ').nth(fields) else {
             continue;
         };
         let (path, old) = match paths.split_once('\t') {
@@ -686,7 +690,10 @@ pub fn cut_diff(diff: &str) -> String {
         return diff.to_owned();
     }
     let mut shown: Vec<&str> = diff.lines().take(DIFF_LINE_LIMIT).collect();
-    let note = format!("\u{2026} {} more lines not shown", total - DIFF_LINE_LIMIT);
+    let note = format!(
+        "\u{2026} {} more lines not shown",
+        total.saturating_sub(DIFF_LINE_LIMIT)
+    );
     shown.push(&note);
     shown.join("\n")
 }
@@ -1034,7 +1041,7 @@ mod tests {
     fn tabs_are_named_and_a_repository_opens_on_its_changes_or_its_history() {
         assert_eq!(
             RepoTab::ALL.map(RepoTab::label),
-            ["Files", "Commits", "Graph", "Stash", "Reflog"]
+            ["Files", "Branches", "Commits", "Graph", "Stash", "Reflog"]
         );
         assert_eq!(RepoTab::opening(true), RepoTab::Files);
         assert_eq!(RepoTab::opening(false), RepoTab::Commits);

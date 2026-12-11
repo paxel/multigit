@@ -126,9 +126,12 @@ fn cycle<'a>(choices: &[&'a str], current: &str, forward: bool) -> &'a str {
     let at = choices.iter().position(|c| *c == current).unwrap_or(0);
     let n = choices.len().max(1);
     let next = if forward {
-        (at + 1) % n
+        at.saturating_add(1).checked_rem(n).unwrap_or(0)
     } else {
-        (at + n - 1) % n
+        at.saturating_add(n)
+            .saturating_sub(1)
+            .checked_rem(n)
+            .unwrap_or(0)
     };
     choices.get(next).copied().unwrap_or_default()
 }

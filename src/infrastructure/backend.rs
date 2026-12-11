@@ -2,12 +2,13 @@
 
 use crate::application::engine::Backend;
 use crate::domain::back::BackToMain;
+use crate::domain::branches::BranchesData;
 use crate::domain::details::{Details, DiffTarget, LOG_PAGE, LogEntry};
-use crate::domain::graph::GraphData;
+use crate::domain::graph::{GraphCommit, GraphData};
 use crate::domain::output::ProcessOutput;
 use crate::domain::repo::{ProbeError, Snapshot};
 use crate::domain::rewrite::{MeldFacts, on_upstream_args};
-use crate::domain::services::{ChipQuery, ServiceChip};
+use crate::domain::services::{ChipQuery, Chips};
 use crate::infrastructure::details;
 use crate::infrastructure::git::GitRunner;
 use crate::infrastructure::probe::{self, Probed};
@@ -66,7 +67,7 @@ impl GitBackend {
             dir.to_path_buf(),
             Remembered {
                 probed,
-                light_probes: light_probes + 1,
+                light_probes: light_probes.saturating_add(1),
             },
         );
         Some(snapshot)
@@ -142,6 +143,14 @@ impl Backend for GitBackend {
         details::graph(&self.runner, dir, now, with_old)
     }
 
+    fn branches(&self, dir: &Path) -> Result<BranchesData, String> {
+        details::branches(&self.runner, dir)
+    }
+
+    fn branch_log(&self, dir: &Path, name: &str) -> Result<Vec<GraphCommit>, String> {
+        details::branch_log(&self.runner, dir, name)
+    }
+
     fn diff(&self, dir: &Path, target: &DiffTarget) -> Result<String, String> {
         details::diff(&self.runner, dir, target)
     }
@@ -150,7 +159,7 @@ impl Backend for GitBackend {
         crate::infrastructure::apply::apply_commit(&self.runner, dir, source, hash)
     }
 
-    fn chips(&self, query: &ChipQuery) -> Vec<ServiceChip> {
+    fn chips(&self, query: &ChipQuery) -> Chips {
         self.chips.read(query)
     }
 

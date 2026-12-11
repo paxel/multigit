@@ -60,7 +60,7 @@ fn walk(dir: &Path, depth: usize, found: &mut Vec<PathBuf>) {
         if is_repo(&path) {
             found.push(path);
         } else {
-            walk(&path, depth - 1, found);
+            walk(&path, depth.saturating_sub(1), found);
         }
     }
 }

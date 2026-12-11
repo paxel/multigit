@@ -1,13 +1,9 @@
-# Fails when a dependency in Cargo.lock has a known advisory (OSV database).
-# Runs weekly and on demand, because new advisories appear without any
-# change in this repo. CI and the release gate run the same scan on every
-# push and tag, but there a notice that a crate is unmaintained is only
-# listed; here it fails too, so a new one is seen within a week. An
-# advisory multigit is not exposed to and no update removes is ignored in
-# osv-scanner.toml, with the reason and a date when this run fails again
-# for review.
 name: Security
 
+# Weekly, and by hand: the release gate without a version, strict. It fails on every open
+# code-scanning or secret-scanning alert that code-scanning-ignores.toml does not accept, on a
+# known vulnerability, on an unmaintained dependency and on a licence outside the allowlist,
+# and when an accepted finding's date has passed: that is the review.
 on:
   schedule:
     - cron: "23 5 * * 1"
@@ -17,14 +13,12 @@ permissions:
   contents: read
 
 jobs:
-  osv-scanner:
-    name: Vulnerable dependencies (OSV-Scanner)
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: osv-scanner
-        uses: google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
-        with:
-          scan-args: |-
-            --recursive
-            ./
+  gate:
+    uses: paxel/gates/.github/workflows/release-gate.yml@ecec7f8d2a61e34835ffa2d0b81c7149eff4f1be # v1.5.0
+    permissions:
+      contents: read
+      security-events: read
+    with:
+      strict: true
+    secrets:
+      alerts-token: ${{ secrets.GATES_ALERTS_TOKEN }}

@@ -25,7 +25,7 @@ pub fn expand(text: &str, home: Option<&Path>, cwd: &Path) -> PathBuf {
 /// `None` when nothing fits.
 pub fn complete(text: &str, home: Option<&Path>, cwd: &Path) -> Option<String> {
     let (dir_text, part) = match text.rfind('/') {
-        Some(at) => (text.get(..=at)?, text.get(at + 1..)?),
+        Some(at) => (text.get(..=at)?, text.get(at.saturating_add(1)..)?),
         None => ("", text),
     };
     let dir = expand(if dir_text.is_empty() { "." } else { dir_text }, home, cwd);

@@ -147,7 +147,7 @@ impl Troupe {
         x ^= x >> 7;
         x ^= x << 17;
         self.random = x;
-        ((x >> 16) % below.max(1) as u64) as usize
+        ((x >> 16).checked_rem(below.max(1) as u64).unwrap_or(0)) as usize
     }
 
     /// Fit the troupe to the cards the board shows: as many critters as
@@ -159,7 +159,12 @@ impl Troupe {
         for critter in &mut self.critters {
             if !shown.contains(&critter.home) {
                 // Its card left the board: it is on another one at once.
-                let at = (critter.color * 3 + 1) % shown.len().max(1);
+                let at = critter
+                    .color
+                    .wrapping_mul(3)
+                    .wrapping_add(1)
+                    .checked_rem(shown.len())
+                    .unwrap_or(0);
                 critter.home = shown.get(at).cloned().unwrap_or_default();
                 critter.from = critter.home.clone();
             }
@@ -170,7 +175,13 @@ impl Troupe {
         while self.critters.len() < wanted {
             let nth = self.critters.len();
             // Spread over the board, not all on the first cards.
-            let at = (nth * shown.len() / wanted + self.draw(2)) % shown.len();
+            let at = nth
+                .saturating_mul(shown.len())
+                .checked_div(wanted)
+                .unwrap_or(0)
+                .saturating_add(self.draw(2))
+                .checked_rem(shown.len())
+                .unwrap_or(0);
             let home = shown.get(at).cloned().unwrap_or_default();
             self.critters.push(Critter {
                 species: if nth.is_multiple_of(2) {
@@ -178,7 +189,7 @@ impl Troupe {
                 } else {
                     Species::Cat
                 },
-                color: nth % PASTELS.len(),
+                color: nth.checked_rem(PASTELS.len()).unwrap_or(0),
                 from: home.clone(),
                 home,
                 hop_at: f64::MIN,
@@ -279,7 +290,13 @@ impl Troupe {
 
 /// A number between 0 and 1 that is the critter's own.
 fn own(critter: &Critter, n: usize) -> f32 {
-    ((critter.color * 7 + n * 13 + 1) as f32 * 0.618_034).fract()
+    (critter
+        .color
+        .wrapping_mul(7)
+        .wrapping_add(n.wrapping_mul(13))
+        .wrapping_add(1) as f32
+        * 0.618_034)
+        .fract()
 }
 
 /// How the critter holds itself at `clock`; `asleep` when the troupe

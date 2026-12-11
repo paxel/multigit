@@ -1,0 +1,43 @@
+name: Fuzz
+
+# The repository's fuzz targets, weekly and by hand, from paxel/gates: one for
+# each parser of outside input (git's output, the JSON of gh, glab and twg,
+# config.toml). The targets are in fuzz/.
+on:
+  schedule:
+    - cron: "29 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    uses: paxel/gates/.github/workflows/fuzz.yml@ecec7f8d2a61e34835ffa2d0b81c7149eff4f1be # v1.5.0
+    with:
+      stack: rust
+      targets: |
+        bitbucket_pipeline
+        bitbucket_pr
+        config_toml
+        git_branch_names
+        git_branch_refs
+        git_changes
+        git_commit
+        git_graph_log
+        git_graph_refs
+        git_head
+        git_log
+        git_meld_parent
+        git_probe_refs
+        git_reflog
+        git_remote_heads
+        git_remotes
+        git_staging_states
+        git_stashes
+        git_status
+        github_merged
+        github_pr
+        github_run
+        gitlab_mr
+        gitlab_pipeline

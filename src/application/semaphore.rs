@@ -42,7 +42,7 @@ impl Semaphore {
         while state.in_use >= state.max {
             state = self.cv.wait(state).unwrap_or_else(|p| p.into_inner());
         }
-        state.in_use += 1;
+        state.in_use = state.in_use.saturating_add(1);
         Permit {
             semaphore: self.clone(),
         }
@@ -61,7 +61,10 @@ impl Semaphore {
 
 impl Drop for Permit {
     fn drop(&mut self) {
-        self.semaphore.state().in_use -= 1;
+        {
+            let mut state = self.semaphore.state();
+            state.in_use = state.in_use.saturating_sub(1);
+        }
         self.semaphore.cv.notify_all();
     }
 }

@@ -3,6 +3,7 @@
 
 use crate::domain::remote::remote_of;
 use crate::domain::repo::Snapshot;
+use crate::domain::services::MergedPr;
 use crate::domain::status::{Head, RepoState, Upstream};
 
 /// What happens when local changes stop the switch to the main branch.
@@ -24,6 +25,9 @@ pub struct BackToMain {
     /// The branch that is left, and deleted when it is merged.
     pub old: String,
     pub changes: LocalChanges,
+    /// The last commit of the branch's merged pull request: a branch whose
+    /// tip is that one is deleted with `-D`, a squash merge too.
+    pub merged_head: Option<String>,
 }
 
 fn words(args: &[&str]) -> Vec<String> {
@@ -60,13 +64,17 @@ pub fn known_main(snapshot: &Snapshot) -> Option<&str> {
 }
 
 /// The way back to main for the repository of `snapshot`: only from a
-/// branch whose upstream is gone, which is not the main branch itself,
-/// and while no operation is stopped.
-pub fn way_back(snapshot: &Snapshot, changes: LocalChanges) -> Option<BackToMain> {
+/// branch whose upstream is gone or whose pull request is `merged`, which
+/// is not the main branch itself, and while no operation is stopped.
+pub fn way_back(
+    snapshot: &Snapshot,
+    merged: Option<&MergedPr>,
+    changes: LocalChanges,
+) -> Option<BackToMain> {
     let Head::Branch(old) = &snapshot.status.head else {
         return None;
     };
-    let gone = snapshot.status.upstream == Upstream::Gone;
+    let gone = snapshot.status.upstream == Upstream::Gone || merged.is_some();
     if !gone || snapshot.state != RepoState::Normal || known_main(snapshot) == Some(old.as_str()) {
         return None;
     }
@@ -74,23 +82,24 @@ pub fn way_back(snapshot: &Snapshot, changes: LocalChanges) -> Option<BackToMain
         remote: main_remote(snapshot).to_owned(),
         old: old.clone(),
         changes,
+        merged_head: merged.map(|pr| pr.head.clone()).filter(|h| !h.is_empty()),
     })
 }
 
 /// The repository of `snapshot` can go back to main.
-pub fn can_go_back(snapshot: &Snapshot) -> bool {
-    way_back(snapshot, LocalChanges::Stop).is_some()
+pub fn can_go_back(snapshot: &Snapshot, merged: Option<&MergedPr>) -> bool {
+    way_back(snapshot, merged, LocalChanges::Stop).is_some()
 }
 
 /// Why Back to main, run on many repositories, skips the one of
 /// `snapshot`; `None` where it goes back.
-pub fn back_skip(snapshot: &Snapshot) -> Option<&'static str> {
-    if can_go_back(snapshot) {
+pub fn back_skip(snapshot: &Snapshot, merged: Option<&MergedPr>) -> Option<&'static str> {
+    if can_go_back(snapshot, merged) {
         return None;
     }
     Some(if !matches!(snapshot.status.head, Head::Branch(_)) {
         "not on a branch"
-    } else if snapshot.status.upstream != Upstream::Gone {
+    } else if snapshot.status.upstream != Upstream::Gone && merged.is_none() {
         "the upstream is not gone"
     } else if snapshot.state != RepoState::Normal {
         "an operation is in progress"
@@ -99,10 +108,17 @@ pub fn back_skip(snapshot: &Snapshot) -> Option<&'static str> {
     })
 }
 
-/// What a click on `upstream gone` does, for the hover text.
+/// What a click on `upstream gone` or `merged #12` does, for the hover
+/// text.
 pub fn back_hint(snapshot: &Snapshot) -> String {
     let main = known_main(snapshot).unwrap_or("main");
     format!("Back to {main}: switch, pull, delete the merged branch")
+}
+
+/// What the card says for the upstream of a branch whose pull request is
+/// merged.
+pub fn merged_text(pr: &MergedPr) -> String {
+    format!("merged #{}", pr.number)
 }
 
 /// The way back as the output panel names it: its git commands, the main
@@ -113,8 +129,13 @@ pub fn back_line(main: Option<&str>, back: &BackToMain) -> String {
         LocalChanges::Stash => "stash push --include-untracked && git ",
         LocalChanges::Stop | LocalChanges::Skip => "",
     };
+    let delete = if back.merged_head.is_some() {
+        "-D"
+    } else {
+        "-d"
+    };
     format!(
-        "{stash}switch {main} && git pull --ff-only && git branch -d {}",
+        "{stash}switch {main} && git pull --ff-only && git branch {delete} {}",
         back.old
     )
 }
@@ -162,6 +183,26 @@ pub fn pull_args() -> Vec<String> {
 /// The command that deletes `old` when git sees it as merged.
 pub fn delete_args(old: &str) -> Vec<String> {
     words(&["branch", "-d", old])
+}
+
+/// The command that deletes `old` whatever git sees: for a branch whose
+/// merged pull request ends on its tip, a squash merge too.
+pub fn force_delete_args(old: &str) -> Vec<String> {
+    words(&["branch", "-D", old])
+}
+
+/// The query for the tip of `old`.
+pub fn tip_args(old: &str) -> Vec<String> {
+    let branch = format!("refs/heads/{old}");
+    words(&["rev-parse", "--verify", "--quiet", &branch])
+}
+
+/// What the output panel says when the branch has commits after its
+/// merged pull request: `-D` would lose them.
+pub fn not_merged_tip_line(old: &str) -> String {
+    format!(
+        "{old} has commits after its merged pull request: only deleted when git sees it as merged."
+    )
 }
 
 /// The query whether `old` is merged into what is checked out: it exits
@@ -255,18 +296,19 @@ mod tests {
         // The remote of the upstream that is gone, its name with a slash.
         snap.status.tracking = Some("team/fork/topic".into());
         assert_eq!(known_main(&snap), Some("develop"));
-        let back = way_back(&snap, LocalChanges::Stop).unwrap();
+        let back = way_back(&snap, None, LocalChanges::Stop).unwrap();
         assert_eq!(back.remote, "team/fork");
         assert_eq!(back.old, "topic");
         // An upstream on no remote: origin.
         snap.status.tracking = Some("elsewhere/topic".into());
         assert_eq!(known_main(&snap), Some("trunk"));
         assert_eq!(
-            way_back(&snap, LocalChanges::Skip),
+            way_back(&snap, None, LocalChanges::Skip),
             Some(BackToMain {
                 remote: "origin".into(),
                 old: "topic".into(),
                 changes: LocalChanges::Skip,
+                merged_head: None,
             })
         );
     }
@@ -274,16 +316,19 @@ mod tests {
     #[test]
     fn only_a_branch_whose_upstream_is_gone_goes_back_to_main() {
         let mut snap = gone("topic", "origin/topic");
-        assert!(can_go_back(&snap), "the main branch is asked for later");
+        assert!(
+            can_go_back(&snap, None),
+            "the main branch is asked for later"
+        );
         snap.remote_heads = vec!["origin/main".into()];
-        assert!(can_go_back(&snap));
+        assert!(can_go_back(&snap, None));
         // The main branch itself lost its upstream.
         let mut main = gone("main", "origin/main");
         main.remote_heads = vec!["origin/main".into()];
-        assert!(!can_go_back(&main));
+        assert!(!can_go_back(&main, None));
         let mut stopped = snap.clone();
         stopped.state = RepoState::Rebasing;
-        assert!(!can_go_back(&stopped));
+        assert!(!can_go_back(&stopped, None));
         let tracking = Upstream::Tracking {
             ahead: 0,
             behind: 0,
@@ -295,7 +340,7 @@ mod tests {
             (Head::Unborn("topic".into()), Upstream::Gone),
         ] {
             let other = snapshot(head, upstream, Some("origin/topic"));
-            assert!(!can_go_back(&other), "{other:?}");
+            assert!(!can_go_back(&other, None), "{other:?}");
         }
     }
 
@@ -303,23 +348,59 @@ mod tests {
     fn back_to_main_on_many_says_why_it_skips() {
         let mut snap = gone("topic", "origin/topic");
         snap.remote_heads = vec!["origin/main".into()];
-        assert_eq!(back_skip(&snap), None);
+        assert_eq!(back_skip(&snap, None), None);
         let mut main = gone("main", "origin/main");
         main.remote_heads = vec!["origin/main".into()];
-        assert_eq!(back_skip(&main), Some("on the main branch"));
+        assert_eq!(back_skip(&main, None), Some("on the main branch"));
         let mut stopped = snap.clone();
         stopped.state = RepoState::Rebasing;
-        assert_eq!(back_skip(&stopped), Some("an operation is in progress"));
+        assert_eq!(
+            back_skip(&stopped, None),
+            Some("an operation is in progress")
+        );
         let tracking = Upstream::Tracking {
             ahead: 0,
             behind: 0,
         };
         for upstream in [Upstream::None, tracking] {
             let other = snapshot(Head::Branch("topic".into()), upstream, None);
-            assert_eq!(back_skip(&other), Some("the upstream is not gone"));
+            assert_eq!(back_skip(&other, None), Some("the upstream is not gone"));
         }
         let detached = snapshot(Head::Detached("abc1234".into()), Upstream::Gone, None);
-        assert_eq!(back_skip(&detached), Some("not on a branch"));
+        assert_eq!(back_skip(&detached, None), Some("not on a branch"));
+    }
+
+    #[test]
+    fn a_merged_pull_request_takes_a_branch_back_before_its_upstream_is_gone() {
+        use crate::domain::services::MergedPr;
+        let pr = MergedPr {
+            number: 12,
+            url: String::new(),
+            head: "abc123".into(),
+        };
+        let tracking = Upstream::Tracking {
+            ahead: 0,
+            behind: 0,
+        };
+        let snap = snapshot(Head::Branch("topic".into()), tracking, Some("origin/topic"));
+        assert!(!can_go_back(&snap, None));
+        assert_eq!(back_skip(&snap, None), Some("the upstream is not gone"));
+        let back = way_back(&snap, Some(&pr), LocalChanges::Stop).unwrap();
+        assert_eq!(back.merged_head.as_deref(), Some("abc123"));
+        assert_eq!(back_skip(&snap, Some(&pr)), None);
+        assert_eq!(merged_text(&pr), "merged #12");
+        assert_eq!(
+            back_line(Some("main"), &back),
+            "switch main && git pull --ff-only && git branch -D topic"
+        );
+        assert_eq!(
+            force_delete_args("topic"),
+            words(&["branch", "-D", "topic"])
+        );
+        assert_eq!(
+            tip_args("topic"),
+            words(&["rev-parse", "--verify", "--quiet", "refs/heads/topic"])
+        );
     }
 
     #[test]
@@ -328,6 +409,7 @@ mod tests {
             remote: "origin".into(),
             old: "topic".into(),
             changes: LocalChanges::Stop,
+            merged_head: None,
         };
         assert_eq!(
             back_line(Some("trunk"), &back),

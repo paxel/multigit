@@ -1,8 +1,11 @@
-//! The read-only view of one repository, over the board: three tabs
-//! (Files, Commits, Graph), a list on the left and what is picked in it on
+//! The read-only view of one repository, over the board: its tabs
+//! (Files, Branches, Commits, Graph, Stash, Reflog), a list on the left and what is picked in it on
 //! the right, and Back and Forward through what was looked at.
 
-use crate::app::{CommitRow, commit_rows};
+mod branches;
+
+use crate::app::{BranchPick, CommitRow, commit_rows};
+use crate::domain::branches::BranchAct;
 use crate::domain::checkout::{Checkout, checkouts};
 use crate::domain::details::{
     ChangeKind, Details, DiffTarget, LineKind, LogEntry, RepoTab, author_hue, file_lines,
@@ -15,6 +18,7 @@ use crate::domain::staging::{FileAct, FileState, Staged, StashAct, files_of, sta
 use crate::domain::status::RepoState;
 use crate::domain::stopped::{Side, StopAct, stop_acts, stopped_text};
 use crate::domain::sync::{Pull, Push};
+use crate::domain::tags::{TagAct, tag_entries};
 use crate::ui::app::{App, RepoView};
 use crate::ui::text_menu::{self, TextOf};
 use crate::ui::view::{BoardAction, card_buttons, ok_color};
@@ -96,6 +100,20 @@ enum Act {
     Select(DiffTarget),
     /// Put this text on the clipboard; the click was there.
     Copy(String, egui::Pos2),
+    /// What a branch's menu entry says.
+    Branch(BranchAct),
+    /// Show the commits of this branch in the Branches tab.
+    PickBranch(BranchPick),
+    /// Show the branches of this remote.
+    PickRemote(String),
+    /// Ask for the name and URL of a new remote.
+    AddRemote,
+    /// Remove this remote, after asking.
+    RemoveRemote(String),
+    /// The remote branches again in place of the picked commit.
+    CloseBranchCommit,
+    /// What a tag entry says.
+    Tag(TagAct),
 }
 
 impl App {
@@ -112,6 +130,8 @@ impl App {
             let amendable = self.amendable();
             let reset = self.can_reset();
             let state = self.view_state();
+            let tag_remote = self.view_tag_remote();
+            let tag_remote = tag_remote.as_deref();
             ui.horizontal(|ui| {
                 ui.heading(title(&view.repo));
                 ui.weak(view.repo.display().to_string());
@@ -205,13 +225,18 @@ impl App {
                 Some(Err(error)) => {
                     ui.colored_label(ui.visuals().error_fg_color, error);
                 }
+                Some(Ok(_)) if view.tab == RepoTab::Branches => {
+                    self.branches_tab(ui, view, &mut act);
+                }
                 Some(Ok(details)) => {
                     // Each tab has a width of its own, kept while the app
                     // runs; the graph needs room for lanes, names and titles.
                     let width = match view.tab {
-                        RepoTab::Files | RepoTab::Commits | RepoTab::Stash | RepoTab::Reflog => {
-                            LIST_WIDTH
-                        }
+                        RepoTab::Files
+                        | RepoTab::Branches
+                        | RepoTab::Commits
+                        | RepoTab::Stash
+                        | RepoTab::Reflog => LIST_WIDTH,
                         RepoTab::Graph => (ui.available_width() * GRAPH_SHARE).max(LIST_WIDTH),
                     };
                     egui::Panel::left(egui::Id::unique(("repo-view-lists", view.tab)))
@@ -224,10 +249,16 @@ impl App {
                             ui.take_available_width();
                             match view.tab {
                                 RepoTab::Files => file_list(ui, details, view, state, &mut act),
+                                // Drawn by itself above.
+                                RepoTab::Branches => {}
                                 RepoTab::Commits => {
-                                    commit_list(ui, details, view, amendable, reset, &mut act);
+                                    commit_list(
+                                        ui, details, view, amendable, reset, tag_remote, &mut act,
+                                    );
                                 }
-                                RepoTab::Graph => graph_list(ui, details, view, reset, &mut act),
+                                RepoTab::Graph => {
+                                    graph_list(ui, details, view, reset, tag_remote, &mut act);
+                                }
                                 RepoTab::Stash => stash_list(ui, details, view, &mut act),
                                 RepoTab::Reflog => {
                                     reflog_list(ui, details, view, reset, &mut act);
@@ -250,10 +281,14 @@ impl App {
                 || self.meld.is_some()
                 || self.run_ask.is_some()
                 || self.commit_dialog.is_some()
-                || self.stash_prompt.is_some();
+                || self.stash_prompt.is_some()
+                || self.name_prompt.is_some()
+                || self.tag_prompt.is_some();
             if !over && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 act = Some(if view.amend_picking {
                     Act::CancelPick
+                } else if self.branch_commit_shown() {
+                    Act::CloseBranchCommit
                 } else {
                     Act::Close
                 });
@@ -299,11 +334,20 @@ impl App {
             Some(Act::Old) => self.show_old_branches(),
             Some(Act::Select(target)) => self.select_in_repo_view(target),
             Some(Act::Copy(text, at)) => self.copy(ui, text, at),
+            Some(Act::Branch(branch_act)) => self.branch_act(branch_act),
+            Some(Act::PickBranch(pick)) => self.pick_branch(pick),
+            Some(Act::PickRemote(remote)) => self.pick_remote(&remote),
+            Some(Act::AddRemote) => self.start_add_remote(),
+            Some(Act::RemoveRemote(remote)) => self.remove_remote(&remote),
+            Some(Act::CloseBranchCommit) => self.close_branch_commit(),
+            Some(Act::Tag(tag_act)) => self.tag_act(tag_act),
             None => {}
         }
         self.meld_window(ui);
         self.commit_dialog_window(ui);
         self.stash_prompt_window(ui);
+        self.name_prompt_window(ui);
+        self.tag_prompt_window(ui);
     }
 
     /// The question how to pull, or where to publish, when it is open:
@@ -438,15 +482,15 @@ pub(super) fn fold_triangle(center: egui::Pos2, open: bool) -> [egui::Pos2; 3] {
     let (half, third) = (FOLD_SIDE / 2.0, height / 3.0);
     if open {
         [
-            center + egui::vec2(-half, -third),
-            center + egui::vec2(half, -third),
-            center + egui::vec2(0.0, 2.0 * third),
+            egui::pos2(center.x - half, center.y - third),
+            egui::pos2(center.x + half, center.y - third),
+            egui::pos2(center.x, center.y + 2.0 * third),
         ]
     } else {
         [
-            center + egui::vec2(-third, -half),
-            center + egui::vec2(2.0 * third, 0.0),
-            center + egui::vec2(-third, half),
+            egui::pos2(center.x - third, center.y - half),
+            egui::pos2(center.x + 2.0 * third, center.y),
+            egui::pos2(center.x - third, center.y + half),
         ]
     }
 }
@@ -716,7 +760,7 @@ fn now() -> i64 {
 }
 
 /// What the menu of a commit row offers, in its hover.
-const COMMIT_MENU_HINT: &str = "Right-click: reword, drop, amend, meld, reset, revert";
+const COMMIT_MENU_HINT: &str = "Right-click: reword, drop, amend, meld, reset, revert, tags";
 
 /// A row of the commit list: the author's initials in the author's color,
 /// the short hash and the title, and the age at the right edge. With
@@ -731,8 +775,8 @@ fn commit_row(
     view: &RepoView,
     commit: &LogEntry,
     now: i64,
-    amend: bool,
-    reset: bool,
+    (amend, reset): (bool, bool),
+    tag_remote: Option<&str>,
     act: &mut Option<Act>,
 ) {
     // A row of its own height: a centered layout left to itself takes all
@@ -841,9 +885,21 @@ fn commit_row(
                 if reset {
                     reset_entries(ui, &commit.hash, act);
                 }
+                tag_menu(ui, &commit.hash, &commit.tags, tag_remote, act);
             });
         });
     });
+}
+
+/// The tag entries of a commit's menu: a new tag, and for each of its
+/// tags pushing and deleting it.
+fn tag_menu(ui: &mut Ui, hash: &str, tags: &[String], remote: Option<&str>, act: &mut Option<Act>) {
+    ui.separator();
+    for entry in tag_entries(hash, tags, remote) {
+        if ui.button(&entry.label).clicked() {
+            *act = Some(Act::Tag(entry.act));
+        }
+    }
 }
 
 /// "Apply to repositories…": the commit goes to the board, where the
@@ -879,6 +935,7 @@ fn commit_list(
     view: &RepoView,
     amendable: Option<&str>,
     reset: bool,
+    tag_remote: Option<&str>,
     act: &mut Option<Act>,
 ) {
     if view.amend_picking {
@@ -895,7 +952,7 @@ fn commit_list(
         let now = now();
         for commit in &details.commits {
             let amend = amendable == Some(commit.hash.as_str());
-            commit_row(ui, view, commit, now, amend, reset, act);
+            commit_row(ui, view, commit, now, (amend, reset), tag_remote, act);
         }
         if view.more_commits {
             let end = ui.weak("more commits are read\u{2026}");
@@ -952,7 +1009,7 @@ fn graph_lines(ui: &Ui, gutter: egui::Rect, entry: &GraphRow) {
         // A folded run: three small dots on its line.
         RowKind::Fold { .. } => {
             for offset in [-5.0, 0.0, 5.0] {
-                painter.circle_filled(dot + egui::vec2(0.0, offset), 1.5, color);
+                painter.circle_filled(egui::pos2(dot.x, dot.y + offset), 1.5, color);
             }
         }
     }
@@ -961,7 +1018,14 @@ fn graph_lines(ui: &Ui, gutter: egui::Rect, entry: &GraphRow) {
 /// The Graph tab: all branches as a condensed graph. A click on a commit
 /// picks it for the right pane; a click on a folded run unfolds it. With
 /// `reset` the menu of a commit offers to reset the branch to it.
-fn graph_list(ui: &mut Ui, details: &Details, view: &RepoView, reset: bool, act: &mut Option<Act>) {
+fn graph_list(
+    ui: &mut Ui,
+    details: &Details,
+    view: &RepoView,
+    reset: bool,
+    tag_remote: Option<&str>,
+    act: &mut Option<Act>,
+) {
     let graph = match &view.graph {
         None => {
             ui.weak("loading");
@@ -1000,7 +1064,7 @@ fn graph_list(ui: &mut Ui, details: &Details, view: &RepoView, reset: bool, act:
                         let size = egui::vec2(lanes as f32 * LANE, pitch);
                         let (gutter, _) = ui.allocate_exact_size(size, egui::Sense::hover());
                         graph_lines(ui, gutter, entry);
-                        graph_row_text(ui, view, entry, &ways, reset, act);
+                        graph_row_text(ui, view, entry, &ways, (reset, tag_remote), act);
                     });
                 }
             });
@@ -1034,7 +1098,7 @@ fn graph_row_text(
     view: &RepoView,
     entry: &GraphRow,
     ways: &dyn Fn(&str) -> Vec<Checkout>,
-    reset: bool,
+    (reset, tag_remote): (bool, Option<&str>),
     act: &mut Option<Act>,
 ) {
     match &entry.kind {
@@ -1090,6 +1154,12 @@ fn graph_row_text(
                 if reset {
                     reset_entries(ui, hash, act);
                 }
+                let tags: Vec<String> = labels
+                    .iter()
+                    .filter(|l| l.kind == LabelKind::Tag)
+                    .map(|l| l.text.clone())
+                    .collect();
+                tag_menu(ui, hash, &tags, tag_remote, act);
             });
         }
     }
@@ -1102,7 +1172,7 @@ fn diff_pane(ui: &mut Ui, view: &RepoView, take_out: bool, act: &mut Option<Act>
         (None, _) => {
             ui.weak(match view.tab {
                 RepoTab::Files => "Pick a file to see its changes.",
-                RepoTab::Commits | RepoTab::Graph => "Pick a commit to see it.",
+                RepoTab::Branches | RepoTab::Commits | RepoTab::Graph => "Pick a commit to see it.",
                 RepoTab::Stash => "Pick a stash to see it.",
                 RepoTab::Reflog => "Pick a step to see its commit.",
             });

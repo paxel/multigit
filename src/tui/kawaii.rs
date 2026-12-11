@@ -81,7 +81,7 @@ pub fn critters_on(app: &App, path: &Path) -> Vec<(usize, Span<'static>)> {
             };
             (at == path).then(|| {
                 let (r, g, b) = PASTELS
-                    .get(critter.color % PASTELS.len())
+                    .get(critter.color.checked_rem(PASTELS.len()).unwrap_or(0))
                     .copied()
                     .unwrap_or((255, 209, 220));
                 let span = Span::styled(
@@ -104,15 +104,15 @@ pub fn confetti_on(app: &App, path: &Path) -> Option<Span<'static>> {
     const PIECES: [char; 4] = ['\u{2665}', '\u{2726}', '\u{2661}', '\u{2727}'];
     // The burst grows, then thins out as it falls.
     let count = if t < 0.5 {
-        2 + (t * 8.0) as usize
+        ((t * 8.0) as usize).saturating_add(2)
     } else {
-        2 + ((1.0 - t) * 8.0) as usize
+        (((1.0 - t) * 8.0) as usize).saturating_add(2)
     };
     let shift = (t * 8.0) as usize;
     let text: String = (0..count)
         .map(|i| {
             PIECES
-                .get((i + shift) % PIECES.len())
+                .get(i.wrapping_add(shift).checked_rem(PIECES.len()).unwrap_or(0))
                 .copied()
                 .unwrap_or('*')
         })

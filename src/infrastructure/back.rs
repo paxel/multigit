@@ -2,9 +2,9 @@
 //! commands of it, and what is decided between them.
 
 use crate::domain::back::{
-    BackToMain, LocalChanges, ask_head_args, changes_args, delete_args, head_args, is_main_line,
-    kept_line, local_args, merged_args, parse_head, pull_args, skipped_line, stopped_line,
-    switch_args, unknown_line,
+    BackToMain, LocalChanges, ask_head_args, changes_args, delete_args, force_delete_args,
+    head_args, is_main_line, kept_line, local_args, merged_args, not_merged_tip_line, parse_head,
+    pull_args, skipped_line, stopped_line, switch_args, tip_args, unknown_line,
 };
 use crate::domain::checkout::{refused_for_changes, stash_before};
 use crate::domain::naming::title;
@@ -103,6 +103,17 @@ pub fn back_to_main(
     if !printed.step(runner, dir, &pull_args())? {
         return Ok(printed.0);
     }
+    // A merged pull request that ends on the branch's tip proves it merged,
+    // a squash merge too; a tip past it has commits -D would lose.
+    if let Some(head) = &back.merged_head {
+        let tip = runner.query(dir, &tip_args(&back.old))?;
+        if tip.success() && tip.stdout.trim() == head {
+            printed.step(runner, dir, &force_delete_args(&back.old))?;
+            return Ok(printed.0);
+        }
+        printed.0.stdout.push_str(&not_merged_tip_line(&back.old));
+        printed.0.stdout.push('\n');
+    }
     // Only a branch git does not see as merged is kept without a failure.
     let merged = runner.query(dir, &merged_args(&back.old))?;
     if merged.exit_code == Some(1) {
@@ -160,6 +171,7 @@ mod tests {
             remote: "origin".into(),
             old: "topic".into(),
             changes,
+            merged_head: None,
         }
     }
 
@@ -199,6 +211,43 @@ mod tests {
         assert_eq!(branch(&work), "main");
         assert_eq!(hash(&work, "HEAD"), hash(&other, "HEAD"), "pulled");
         assert!(has_topic(&work));
+        assert!(out.stdout.contains(&kept_line("topic")), "{out:?}");
+    }
+
+    #[test]
+    fn a_squashed_pull_request_that_ends_on_the_tip_deletes_the_branch() {
+        let (_remote, other, work) = scene();
+        let tip = hash(&work, "topic");
+        merge_on_remote(&other, &work, true);
+        let runner = isolated_runner();
+        let merged = BackToMain {
+            merged_head: Some(tip),
+            ..back(LocalChanges::Stop)
+        };
+        let out = back_to_main(&runner, work.path(), &merged).unwrap();
+        assert!(out.success(), "{out:?}");
+        assert_eq!(branch(&work), "main");
+        assert!(!has_topic(&work), "deleted with -D: {out:?}");
+    }
+
+    #[test]
+    fn commits_after_the_merged_pull_request_keep_the_branch() {
+        let (_remote, other, work) = scene();
+        let tip = hash(&work, "topic");
+        work.commit("later.txt", "later\n");
+        merge_on_remote(&other, &work, true);
+        let runner = isolated_runner();
+        let merged = BackToMain {
+            merged_head: Some(tip),
+            ..back(LocalChanges::Stop)
+        };
+        let out = back_to_main(&runner, work.path(), &merged).unwrap();
+        assert!(out.success(), "{out:?}");
+        assert!(has_topic(&work), "the later commit stays: {out:?}");
+        assert!(
+            out.stdout.contains(&not_merged_tip_line("topic")),
+            "{out:?}"
+        );
         assert!(out.stdout.contains(&kept_line("topic")), "{out:?}");
     }
 

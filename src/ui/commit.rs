@@ -77,7 +77,8 @@ impl App {
                     state.store(ui.ctx(), id);
                 }
             }
-            let hint_at = output.response.rect.right_bottom() - egui::vec2(6.0, 4.0);
+            let corner = output.response.rect.right_bottom();
+            let hint_at = egui::pos2(corner.x - 6.0, corner.y - 4.0);
             ui.painter().text(
                 hint_at,
                 egui::Align2::RIGHT_BOTTOM,

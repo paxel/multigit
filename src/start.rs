@@ -18,14 +18,56 @@ pub enum Front {
     Terminal,
 }
 
-impl Front {
-    /// The front end the command line asks for: the terminal with `--tui`.
+/// What the command line asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Invocation {
+    /// Start this front end.
+    Run(Front),
+    /// Print the version and stop.
+    Version,
+    /// Print the usage and stop.
+    Help,
+    /// An argument multigit does not know: say so and stop.
+    Unknown(String),
+}
+
+/// The flags multigit takes, for the usage and the error on an unknown one.
+pub const USAGE: &str = "\
+Usage: multigit [--tui]
+
+  --tui       the terminal board instead of the window
+  --version   print the version and exit
+  --help      print this and exit";
+
+impl Invocation {
+    /// Read the arguments, the program name first. `--version` and `--help`
+    /// win over everything else; an unknown argument stops the start.
     pub fn from_args(args: impl IntoIterator<Item = String>) -> Self {
-        if args.into_iter().skip(1).any(|arg| arg == "--tui") {
-            Self::Terminal
-        } else {
-            Self::Window
+        let args: Vec<String> = args.into_iter().skip(1).collect();
+        if args.iter().any(|a| a == "--version" || a == "-V") {
+            return Self::Version;
         }
+        if args.iter().any(|a| a == "--help" || a == "-h") {
+            return Self::Help;
+        }
+        if let Some(unknown) = args.iter().find(|a| *a != "--tui") {
+            return Self::Unknown(unknown.clone());
+        }
+        if args.is_empty() {
+            Self::Run(Front::Window)
+        } else {
+            Self::Run(Front::Terminal)
+        }
+    }
+
+    /// The line `--version` prints.
+    pub fn version_line() -> String {
+        format!("multigit {}", env!("CARGO_PKG_VERSION"))
+    }
+
+    /// The error an unknown argument gives.
+    pub fn unknown_message(arg: &str) -> String {
+        format!("multigit: unknown argument '{arg}'\n\n{USAGE}")
     }
 }
 
@@ -155,17 +197,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tui_on_the_command_line_starts_the_terminal() {
+    fn version_and_help_print_and_an_unknown_argument_is_refused() {
         let args = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-        assert_eq!(Front::from_args(args(&["multigit"])), Front::Window);
+        let read = |list: &[&str]| Invocation::from_args(args(list));
+        assert_eq!(read(&["multigit"]), Invocation::Run(Front::Window));
         assert_eq!(
-            Front::from_args(args(&["multigit", "--tui"])),
-            Front::Terminal
+            read(&["multigit", "--tui"]),
+            Invocation::Run(Front::Terminal)
+        );
+        assert_eq!(read(&["multigit", "--version"]), Invocation::Version);
+        assert_eq!(read(&["multigit", "-V"]), Invocation::Version);
+        assert_eq!(read(&["multigit", "--tui", "--help"]), Invocation::Help);
+        assert_eq!(read(&["multigit", "-h"]), Invocation::Help);
+        assert_eq!(
+            read(&["multigit", "--tiu"]),
+            Invocation::Unknown("--tiu".to_owned())
         );
         assert_eq!(
-            Front::from_args(args(&["--tui"])),
-            Front::Window,
-            "the program name"
+            Invocation::version_line(),
+            format!("multigit {}", env!("CARGO_PKG_VERSION"))
         );
+        let message = Invocation::unknown_message("--tiu");
+        assert!(message.contains("'--tiu'"));
+        assert!(message.contains("--version"));
+        assert!(message.contains("--help"));
+        assert!(message.contains("--tui"));
     }
 }

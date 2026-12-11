@@ -1,11 +1,11 @@
-//! Reads the chips of a card through `gh` and `glab`, the command line
-//! tools of GitHub and GitLab, as the user has them installed and logged
-//! in. multigit keeps no token of its own.
+//! Reads the chips of a card through `gh`, `glab` and `twg`, the command
+//! line tools of GitHub, GitLab and Bitbucket, as the user has them
+//! installed and logged in. multigit keeps no token of its own.
 
 use crate::domain::output::ProcessOutput;
 use crate::domain::services::{
-    ChipQuery, Forge, ServiceChip, encoded, failed_chip, github_pr, github_run, gitlab_mr,
-    gitlab_pipeline, tool_chip,
+    ChipQuery, Chips, Forge, ServiceChip, bitbucket_pipeline, bitbucket_pr, encoded, failed_chip,
+    github_merged, github_pr, github_run, gitlab_mr, gitlab_pipeline, tool_chip,
 };
 use std::collections::BTreeSet;
 use std::io;
@@ -46,6 +46,14 @@ enum Login {
     Yes,
     NotLoggedIn,
     Missing,
+}
+
+/// Nothing but this one chip.
+fn only(chip: ServiceChip) -> Chips {
+    Chips {
+        chips: vec![chip],
+        merged: None,
+    }
 }
 
 fn words(args: &[&str]) -> Vec<String> {
@@ -89,7 +97,16 @@ impl<T: Tools> ChipReader<T> {
     /// The chips of a card: on github.com and gitlab.com a grey chip when
     /// the tool is missing or not logged in, on another host only when a
     /// tool is logged into it.
-    pub fn read(&self, query: &ChipQuery) -> Vec<ServiceChip> {
+    pub fn read(&self, query: &ChipQuery) -> Chips {
+        // Bitbucket Cloud only, through twg, which has no login per host
+        // to ask: its answer says whether it is logged in.
+        if query.host == Forge::Bitbucket.public_host() {
+            return if query.bitbucket {
+                self.bitbucket(query)
+            } else {
+                Chips::default()
+            };
+        }
         for (forge, on) in [(Forge::GitHub, query.github), (Forge::GitLab, query.gitlab)] {
             if !on {
                 continue;
@@ -99,15 +116,19 @@ impl<T: Tools> ChipReader<T> {
                 Login::Yes => {
                     return match forge {
                         Forge::GitHub => self.github(query),
-                        Forge::GitLab => self.gitlab(query),
+                        Forge::GitLab => Chips {
+                            chips: self.gitlab(query),
+                            merged: None,
+                        },
+                        Forge::Bitbucket => self.bitbucket(query),
                     };
                 }
-                Login::Missing if public => return vec![tool_chip(forge, false)],
-                Login::NotLoggedIn if public => return vec![tool_chip(forge, true)],
+                Login::Missing if public => return only(tool_chip(forge, false)),
+                Login::NotLoggedIn if public => return only(tool_chip(forge, true)),
                 _ => {}
             }
         }
-        Vec::new()
+        Chips::default()
     }
 
     /// Run a tool and turn its output into a chip; `none` is what the
@@ -130,7 +151,7 @@ impl<T: Tools> ChipReader<T> {
         }
     }
 
-    fn github(&self, query: &ChipQuery) -> Vec<ServiceChip> {
+    fn github(&self, query: &ChipQuery) -> Chips {
         let repo = format!("{}/{}", query.host, query.path);
         let pr = words(&[
             "pr",
@@ -139,7 +160,7 @@ impl<T: Tools> ChipReader<T> {
             "--repo",
             &repo,
             "--json",
-            "number,url,state,isDraft,reviewDecision,mergeStateStatus,statusCheckRollup",
+            "number,url,state,isDraft,reviewDecision,mergeStateStatus,statusCheckRollup,headRefOid",
         ]);
         let run = words(&[
             "run",
@@ -154,13 +175,71 @@ impl<T: Tools> ChipReader<T> {
             "--json",
             "status,conclusion,url,workflowName,headSha",
         ]);
-        [
-            self.chip("PR", "gh", &pr, "no pull requests found", github_pr),
-            self.chip("CI", "gh", &run, "", github_run),
-        ]
-        .into_iter()
-        .flatten()
-        .collect()
+        // One call gives the chip of an open pull request, or a merged one.
+        let (pr_chip, merged) = match self.tools.run("gh", &pr) {
+            Ok(out) if out.success() => (
+                github_pr(&out.stdout).unwrap_or_else(|e| Some(failed_chip("PR", &e))),
+                github_merged(&out.stdout),
+            ),
+            Ok(out) if out.stderr.contains("no pull requests found") => (None, None),
+            Ok(out) => (Some(failed_chip("PR", &out.stderr)), None),
+            Err(e) => (Some(failed_chip("PR", &e.to_string())), None),
+        };
+        Chips {
+            chips: [pr_chip, self.chip("CI", "gh", &run, "", github_run)]
+                .into_iter()
+                .flatten()
+                .collect(),
+            merged,
+        }
+    }
+
+    /// The chip of a repository on bitbucket.org through `twg`: the open
+    /// pull request of the branch, lit by its newest pipeline, or by its
+    /// review where there is no pipeline. Without `twg`, without its
+    /// Bitbucket login, or when it fails, there is no chip.
+    fn bitbucket(&self, query: &ChipQuery) -> Chips {
+        let Some((workspace, repo)) = query.path.split_once('/') else {
+            return Chips::default();
+        };
+        let scope = |rest: &[&str]| {
+            let mut args = words(rest);
+            args.extend(words(&[
+                "--workspace",
+                workspace,
+                "--repo",
+                repo,
+                "--branch",
+                &query.branch,
+                "--limit",
+                "1",
+                "-o",
+                "json",
+                "--output-summary",
+                "none",
+            ]));
+            args
+        };
+        let pr = scope(&["bitbucket", "pull-requests", "query", "--state", "OPEN"]);
+        let read = |args: &[String]| match self.tools.run("twg", args) {
+            Ok(out) if out.success() => Some(out.stdout),
+            _ => None,
+        };
+        let Some(mut chip) = read(&pr).and_then(|json| bitbucket_pr(&json).ok().flatten()) else {
+            return Chips::default();
+        };
+        let pipeline = scope(&["bitbucket", "pipeline", "query"]);
+        if let Some(build) =
+            read(&pipeline).and_then(|json| bitbucket_pipeline(&json).ok().flatten())
+        {
+            chip.light = build.light;
+            let number = chip.text.trim_start_matches("PR ");
+            chip.hint = format!("Pull request {number}: {}. Click to open it.", build.hint);
+        }
+        Chips {
+            chips: vec![chip],
+            merged: None,
+        }
     }
 
     fn gitlab(&self, query: &ChipQuery) -> Vec<ServiceChip> {
@@ -235,7 +314,70 @@ mod tests {
             branch: "feature/x".into(),
             github: true,
             gitlab: true,
+            bitbucket: true,
         }
+    }
+
+    #[test]
+    fn bitbucket_gives_one_pr_chip_lit_by_its_pipeline_through_twg() {
+        let answers = |pipeline: Option<ProcessOutput>| Fake {
+            answers: vec![
+                (
+                    "twg",
+                    "bitbucket pull-requests query --state OPEN --workspace o --repo r --branch feature/x",
+                    ok(
+                        r#"{"values":[{"id":3,"state":"OPEN","participants":[{"state":"changes_requested"}]}]}"#,
+                    ),
+                ),
+                (
+                    "twg",
+                    "bitbucket pipeline query --workspace o --repo r --branch feature/x",
+                    pipeline,
+                ),
+            ],
+            ..Fake::default()
+        };
+        let shown = |fake: Fake| -> Vec<(String, Light)> {
+            ChipReader::new(fake)
+                .read(&query("bitbucket.org"))
+                .chips
+                .iter()
+                .map(|c| (c.text.clone(), c.light))
+                .collect()
+        };
+        // The pipeline lights the pull request.
+        let green =
+            ok(r#"{"values":[{"state":{"name":"COMPLETED","result":{"name":"SUCCESSFUL"}}}]}"#);
+        assert_eq!(shown(answers(green)), [("PR #3".to_owned(), Light::Green)]);
+        // No pipeline: the review does.
+        assert_eq!(
+            shown(answers(ok(r#"{"values":[]}"#))),
+            [("PR #3".to_owned(), Light::Red)]
+        );
+
+        // No twg, no login, or a failing twg: no chip at all.
+        for answer in [
+            None,
+            failed(r#"{"ok":false,"error":{"code":"AUTH_INVALID"}}"#),
+        ] {
+            let fake = Fake {
+                answers: vec![("twg", "", answer)],
+                ..Fake::default()
+            };
+            assert!(
+                ChipReader::new(fake)
+                    .read(&query("bitbucket.org"))
+                    .chips
+                    .is_empty()
+            );
+        }
+
+        // Switched off: nothing is read.
+        let off = ChipReader::new(Fake::default());
+        let mut q = query("bitbucket.org");
+        q.bitbucket = false;
+        assert!(off.read(&q).chips.is_empty());
+        assert!(off.tools.calls.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -259,13 +401,33 @@ mod tests {
             ..Fake::default()
         };
         let reader = ChipReader::new(fake);
-        let chips = reader.read(&query("github.com"));
+        let chips = reader.read(&query("github.com")).chips;
         let shown: Vec<(&str, Light)> = chips.iter().map(|c| (c.text.as_str(), c.light)).collect();
         assert_eq!(shown, [("PR #4", Light::Green), ("CI", Light::Red)]);
         // The login is asked once.
         reader.read(&query("github.com"));
         let calls = reader.tools.calls.lock().unwrap().clone();
         assert_eq!(calls.iter().filter(|c| c.contains("auth")).count(), 1);
+    }
+
+    #[test]
+    fn a_merged_pull_request_gives_no_chip_but_its_number_and_last_commit() {
+        let fake = Fake {
+            answers: vec![
+                ("gh", "auth status", ok("")),
+                (
+                    "gh",
+                    "pr view",
+                    ok(r#"{"number":12,"state":"MERGED","url":"u","headRefOid":"abc123"}"#),
+                ),
+                ("gh", "run list", ok("[]")),
+            ],
+            ..Fake::default()
+        };
+        let read = ChipReader::new(fake).read(&query("github.com"));
+        assert!(read.chips.is_empty(), "{read:?}");
+        let merged = read.merged.unwrap();
+        assert_eq!((merged.number, merged.head.as_str()), (12, "abc123"));
     }
 
     #[test]
@@ -282,7 +444,7 @@ mod tests {
             ],
             ..Fake::default()
         };
-        let chips = ChipReader::new(fake).read(&query("github.com"));
+        let chips = ChipReader::new(fake).read(&query("github.com")).chips;
         let shown: Vec<(&str, Light)> = chips.iter().map(|c| (c.text.as_str(), c.light)).collect();
         assert_eq!(shown, [("CI ?", Light::Grey)]);
     }
@@ -294,21 +456,27 @@ mod tests {
             ..Fake::default()
         };
         let reader = ChipReader::new(missing);
-        assert_eq!(reader.read(&query("github.com"))[0].text, "gh missing");
-        assert_eq!(reader.read(&query("gitlab.com"))[0].text, "glab missing");
-        assert!(reader.read(&query("git.example.org")).is_empty());
+        assert_eq!(
+            reader.read(&query("github.com")).chips[0].text,
+            "gh missing"
+        );
+        assert_eq!(
+            reader.read(&query("gitlab.com")).chips[0].text,
+            "glab missing"
+        );
+        assert!(reader.read(&query("git.example.org")).chips.is_empty());
         let logged_out = Fake {
             answers: vec![("gh", "auth", failed("not logged in"))],
             ..Fake::default()
         };
-        let chips = ChipReader::new(logged_out).read(&query("github.com"));
+        let chips = ChipReader::new(logged_out).read(&query("github.com")).chips;
         assert_eq!(chips[0].text, "gh not logged in");
         // Switched off, nothing is asked.
         let off = ChipReader::new(Fake::default());
         let mut q = query("github.com");
         q.github = false;
         q.gitlab = false;
-        assert!(off.read(&q).is_empty());
+        assert!(off.read(&q).chips.is_empty());
         assert!(off.tools.calls.lock().unwrap().is_empty());
     }
 
@@ -331,7 +499,7 @@ mod tests {
             ],
             ..Fake::default()
         };
-        let chips = ChipReader::new(fake).read(&query("git.example.org"));
+        let chips = ChipReader::new(fake).read(&query("git.example.org")).chips;
         let shown: Vec<(&str, Light)> = chips.iter().map(|c| (c.text.as_str(), c.light)).collect();
         assert_eq!(shown, [("MR !3", Light::Green)]);
     }

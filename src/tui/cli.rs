@@ -173,8 +173,8 @@ pub fn key(app: &mut App, key: KeyEvent) -> Outcome {
             KeyCode::Esc => app.gui.cli.popup = None,
             KeyCode::Up => {
                 let rows = rows(app).len().max(1);
-                let at = popup.selected % rows;
-                let selected = at.checked_sub(1).unwrap_or(rows - 1);
+                let at = popup.selected.checked_rem(rows).unwrap_or(0);
+                let selected = at.checked_sub(1).unwrap_or(rows.saturating_sub(1));
                 app.gui.cli.popup = Some(Popup { selected, ..popup });
             }
             KeyCode::Down => {
@@ -185,7 +185,7 @@ pub fn key(app: &mut App, key: KeyEvent) -> Outcome {
             }
             KeyCode::Enter => {
                 let rows = rows(app);
-                let at = popup.selected % rows.len().max(1);
+                let at = popup.selected.checked_rem(rows.len()).unwrap_or(0);
                 if let Some(row) = rows.get(at) {
                     app.gui.cli.input.set(row.line.clone(), Some(row.cursor));
                 }

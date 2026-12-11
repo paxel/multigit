@@ -28,7 +28,7 @@ fn has(rest: &[String], long: &str) -> bool {
 fn has_short(rest: &[String], flag: char) -> bool {
     rest.iter()
         .take_while(|a| a.as_str() != "--")
-        .any(|a| a.starts_with('-') && !a.starts_with("--") && a[1..].contains(flag))
+        .any(|a| !a.starts_with("--") && a.strip_prefix('-').is_some_and(|s| s.contains(flag)))
 }
 
 /// Whether running `git <args>` may discard work that cannot be recovered easily.

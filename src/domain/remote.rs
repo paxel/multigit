@@ -66,7 +66,7 @@ fn parts(url: &str) -> Option<(&str, &str, &str, &str)> {
     let (scheme, rest) = url.split_once("://")?;
     let slash = rest.find('/').unwrap_or(rest.len());
     let (authority, path) = rest.split_at(slash);
-    let at = authority.rfind('@').map_or(0, |at| at + 1);
+    let at = authority.rfind('@').map_or(0, |at| at.saturating_add(1));
     let (user, host) = authority.split_at(at);
     Some((scheme, user, host, path))
 }

@@ -84,7 +84,7 @@ impl FetchCap {
         if self.paused_left(now).is_some() {
             Admit::Paused
         } else if self.fetches.len() >= cap {
-            self.paused_until = Some(now + pause);
+            self.paused_until = Some(now.checked_add(pause).unwrap_or(now));
             Admit::PauseStarts
         } else {
             Admit::Fetch
@@ -99,7 +99,7 @@ impl FetchCap {
         self.fetches.extend(std::iter::repeat_n(now, n));
         let starts = n > 0 && self.fetches.len() >= cap && self.paused_left(now).is_none();
         if starts {
-            self.paused_until = Some(now + pause);
+            self.paused_until = Some(now.checked_add(pause).unwrap_or(now));
         }
         starts
     }

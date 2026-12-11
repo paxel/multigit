@@ -1,0 +1,538 @@
+//! The Branches tab in the window
+//! ([mgit-1069](https://github.com/paxel/multigit/issues/153)): local
+//! branches on the left, the commits of the picked branch in the middle,
+//! the remote branches of one remote on the right, or the picked commit.
+
+use super::{Act, LANE, graph_lines, lane_color, row, tag_menu};
+use crate::app::{BranchPick, NamePrompt, RepoView};
+use crate::domain::branches::{BranchAct, BranchEntry, BranchesData, Tint, sign};
+use crate::domain::details::DiffTarget;
+use crate::domain::graph::{GraphRow, LabelKind, RowKind, labels, unfolded_rows};
+use crate::ui::app::App;
+use crate::ui::view::ok_color;
+use egui::{Color32, RichText, Ui};
+
+fn tint_color(ui: &Ui, tint: Tint) -> Color32 {
+    match tint {
+        Tint::Green => ok_color(ui),
+        Tint::Blue => {
+            if ui.visuals().dark_mode {
+                Color32::from_rgb(0x6c, 0x9c, 0xf0)
+            } else {
+                Color32::from_rgb(0x1f, 0x55, 0xc0)
+            }
+        }
+        Tint::Red => ui.visuals().error_fg_color,
+    }
+}
+
+/// The entries of a branch's menu. "Set upstream…" opens the remote
+/// branches to pick from; "Copy name" copies.
+fn menu_entries(
+    ui: &mut Ui,
+    entries: Vec<BranchEntry>,
+    upstreams: &[String],
+    act: &mut Option<Act>,
+) {
+    for entry in entries {
+        match entry.act {
+            BranchAct::PickUpstream(local) => {
+                ui.menu_button(&entry.label, |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(320.0)
+                        .show(ui, |ui| {
+                            for upstream in upstreams {
+                                if ui.button(upstream).clicked() {
+                                    *act = Some(Act::Branch(BranchAct::SetUpstream(
+                                        local.clone(),
+                                        upstream.clone(),
+                                    )));
+                                }
+                            }
+                        });
+                });
+            }
+            BranchAct::CopyName(name) => {
+                if ui.button(&entry.label).clicked() {
+                    let at = ui.ctx().pointer_latest_pos().unwrap_or_default();
+                    *act = Some(Act::Copy(name, at));
+                }
+            }
+            other => {
+                if ui.button(&entry.label).clicked() {
+                    *act = Some(Act::Branch(other));
+                }
+            }
+        }
+    }
+}
+
+/// A branch's row: its sign, its name in its color, and what follows it.
+fn branch_text(
+    ui: &Ui,
+    sign: Option<&str>,
+    name: &str,
+    tint: Tint,
+    after: &str,
+) -> egui::text::LayoutJob {
+    let mut text = egui::text::LayoutJob::default();
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    if let Some(sign) = sign {
+        text.append(
+            &format!("{sign} "),
+            0.0,
+            egui::TextFormat::simple(body.clone(), ui.visuals().warn_fg_color),
+        );
+    }
+    text.append(
+        name,
+        0.0,
+        egui::TextFormat::simple(body.clone(), tint_color(ui, tint)),
+    );
+    if !after.is_empty() {
+        text.append(
+            &format!(" {after}"),
+            0.0,
+            egui::TextFormat::simple(body, ui.visuals().weak_text_color()),
+        );
+    }
+    text
+}
+
+/// A row that picks a branch for the middle column.
+fn branch_row(
+    ui: &mut Ui,
+    view: &RepoView,
+    pick: BranchPick,
+    text: egui::text::LayoutJob,
+    hover: &str,
+    act: &mut Option<Act>,
+) -> egui::Response {
+    let picked = view.branches.pick.as_ref() == Some(&pick);
+    let response = ui
+        .add(egui::Button::selectable(picked, text).truncate())
+        .on_hover_text(hover);
+    if response.clicked() {
+        *act = Some(Act::PickBranch(pick));
+    }
+    response
+}
+
+/// The tag entries of a branch's tip commit.
+fn tip_tags(ui: &mut Ui, app: &App, hash: &str, act: &mut Option<Act>) {
+    ui.separator();
+    for entry in app.tag_entries_of(hash) {
+        if ui.button(&entry.label).clicked() {
+            *act = Some(Act::Tag(entry.act));
+        }
+    }
+}
+
+const SIGN_HOVER: &str = "\u{26a0} the main branch, \u{267b} merged into it";
+
+/// The left column: the local branches.
+fn local_list(ui: &mut Ui, app: &App, view: &RepoView, data: &BranchesData, act: &mut Option<Act>) {
+    ui.strong("Local branches");
+    let upstreams = app.upstream_choices();
+    let detached = app.view_detached();
+    egui::ScrollArea::vertical()
+        .id_salt("branches-local")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            if let Some(detached) = detached {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    detached.replace("detached at", "detached @"),
+                );
+            }
+            if data.locals.is_empty() {
+                ui.weak("no branches yet");
+            }
+            for branch in &data.locals {
+                // The window's font has no \u{2191} and \u{2193}.
+                let mut after = branch.arrows_with('\u{2b06}', '\u{2b07}');
+                if branch.current && app.view_dirty() {
+                    after = format!("{after} (dirty)").trim().to_owned();
+                }
+                let text = branch_text(
+                    ui,
+                    sign(branch.main, branch.merged),
+                    &branch.name,
+                    branch.tint(),
+                    &after,
+                );
+                let hover = match (&branch.upstream, branch.current) {
+                    (Some(up), true) => {
+                        format!("The checked-out branch, tracks {up}\n{SIGN_HOVER}")
+                    }
+                    (Some(up), false) => format!("Tracks {up}\n{SIGN_HOVER}"),
+                    (None, true) => format!("The checked-out branch, no upstream\n{SIGN_HOVER}"),
+                    (None, false) => format!("No upstream\n{SIGN_HOVER}"),
+                };
+                let mut text = text;
+                if branch.current {
+                    for section in &mut text.sections {
+                        section.format.underline = egui::Stroke::new(1.0, section.format.color);
+                    }
+                }
+                let shown = branch_row(
+                    ui,
+                    view,
+                    BranchPick::Local(branch.name.clone()),
+                    text,
+                    &hover,
+                    act,
+                );
+                shown.context_menu(|ui| {
+                    menu_entries(ui, app.local_branch_entries(&branch.name), &upstreams, act);
+                    tip_tags(ui, app, &branch.hash, act);
+                });
+            }
+        });
+}
+
+/// The middle column: the commits of the picked branch with their lanes.
+fn commit_list(
+    ui: &mut Ui,
+    view: &RepoView,
+    data: &BranchesData,
+    tag_remote: Option<&str>,
+    act: &mut Option<Act>,
+) {
+    let name = view
+        .branches
+        .pick
+        .as_ref()
+        .map(BranchPick::name)
+        .unwrap_or_default();
+    ui.strong(format!("Commits of {name}"));
+    let log = match &view.branches.log {
+        None => {
+            ui.weak("loading");
+            return;
+        }
+        Some(Err(error)) => {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+            return;
+        }
+        Some(Ok(log)) => log,
+    };
+    let head = data.current().map(|b| b.name.as_str());
+    let names = labels(&data.refs, head);
+    let rows = unfolded_rows(log, &names);
+    if rows.is_empty() {
+        ui.weak("no commits yet");
+        return;
+    }
+    let lanes = rows.iter().map(GraphRow::width).max().unwrap_or(1);
+    let pitch = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        egui::ScrollArea::both()
+            .id_salt(("branches-commits", name.to_owned()))
+            .auto_shrink([false, false])
+            .show_rows(ui, pitch, rows.len(), |ui, shown| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                for entry in rows.get(shown).unwrap_or_default() {
+                    ui.horizontal(|ui| {
+                        ui.set_height(pitch);
+                        let size = egui::vec2(lanes as f32 * LANE, pitch);
+                        let (gutter, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                        graph_lines(ui, gutter, entry);
+                        let RowKind::Commit {
+                            hash,
+                            author,
+                            subject,
+                            labels,
+                            ..
+                        } = &entry.kind
+                        else {
+                            return;
+                        };
+                        for label in labels {
+                            let fill = match label.kind {
+                                LabelKind::Local | LabelKind::Both => lane_color(ui, entry.lane),
+                                LabelKind::Remote => ui.visuals().weak_text_color(),
+                                LabelKind::Tag => ui.visuals().warn_fg_color,
+                            };
+                            let text = RichText::new(format!(" {} ", label.text))
+                                .monospace()
+                                .background_color(fill.gamma_multiply(0.3))
+                                .color(ui.visuals().strong_text_color());
+                            ui.label(text);
+                        }
+                        let target = DiffTarget::Commit(hash.clone());
+                        let hover = format!("{author}\n{subject}");
+                        let shown = row(ui, view, target, RichText::new(subject), &hover, act);
+                        let tags: Vec<String> = labels
+                            .iter()
+                            .filter(|l| l.kind == LabelKind::Tag)
+                            .map(|l| l.text.clone())
+                            .collect();
+                        shown.context_menu(|ui| tag_menu(ui, hash, &tags, tag_remote, act));
+                    });
+                }
+            });
+    });
+}
+
+/// The right column's heading: the remote's name, a click on which picks
+/// another one, adds one or removes one.
+fn remote_heading(ui: &mut Ui, data: &BranchesData, remote: Option<&str>, act: &mut Option<Act>) {
+    let title = remote.unwrap_or("no remote");
+    let button = egui::Button::new(RichText::new(format!("Remote: {title}")).strong());
+    let response = ui
+        .add(button)
+        .on_hover_text("Pick another remote, add one or remove one");
+    egui::Popup::menu(&response).show(|ui| {
+        for other in &data.remotes {
+            if ui
+                .add(egui::Button::selectable(
+                    Some(other.as_str()) == remote,
+                    other,
+                ))
+                .clicked()
+            {
+                *act = Some(Act::PickRemote(other.clone()));
+            }
+        }
+        ui.separator();
+        if ui.button("Add remote\u{2026}").clicked() {
+            *act = Some(Act::AddRemote);
+        }
+        if let Some(remote) = remote
+            && ui.button(format!("Remove {remote}\u{2026}")).clicked()
+        {
+            *act = Some(Act::RemoveRemote(remote.to_owned()));
+        }
+    });
+}
+
+/// The right column: the remote branches of the picked remote.
+fn remote_list(
+    ui: &mut Ui,
+    app: &App,
+    view: &RepoView,
+    data: &BranchesData,
+    act: &mut Option<Act>,
+) {
+    let remote = view.branches.remote.as_deref();
+    remote_heading(ui, data, remote, act);
+    let upstreams = app.upstream_choices();
+    egui::ScrollArea::vertical()
+        .id_salt(("branches-remote", remote.unwrap_or_default().to_owned()))
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            let Some(remote) = remote else {
+                ui.weak("This repository has no remote.");
+                return;
+            };
+            let mut any = false;
+            for branch in data.of_remote(remote) {
+                any = true;
+                let text = branch_text(
+                    ui,
+                    sign(branch.main, branch.merged),
+                    &branch.branch,
+                    branch.tint(),
+                    "",
+                );
+                let hover = match &branch.tracked_by {
+                    Some(local) => format!("{}: tracked by {local}\n{SIGN_HOVER}", branch.name),
+                    None => format!("{}: no local branch tracks it\n{SIGN_HOVER}", branch.name),
+                };
+                let shown = branch_row(
+                    ui,
+                    view,
+                    BranchPick::Remote(branch.name.clone()),
+                    text,
+                    &hover,
+                    act,
+                );
+                shown.context_menu(|ui| {
+                    menu_entries(ui, app.remote_branch_entries(&branch.name), &upstreams, act);
+                    tip_tags(ui, app, &branch.hash, act);
+                });
+            }
+            if !any {
+                ui.weak("no branches: fetch the remote");
+            }
+        });
+}
+
+impl App {
+    /// The Branches tab: its three columns, or the picked commit in place
+    /// of the right one.
+    pub(super) fn branches_tab(&self, ui: &mut Ui, view: &RepoView, act: &mut Option<Act>) {
+        let data = match &view.branches.data {
+            None => {
+                ui.weak("loading");
+                return;
+            }
+            Some(Err(error)) => {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+                return;
+            }
+            Some(Ok(data)) => data,
+        };
+        let width = ui.available_width();
+        egui::Panel::left(egui::Id::unique("branches-left"))
+            .resizable(true)
+            .default_size((width * 0.25).max(200.0))
+            .show(ui, |ui| {
+                ui.take_available_width();
+                local_list(ui, self, view, data, act);
+            });
+        egui::Panel::right(egui::Id::unique((
+            "branches-right",
+            self.branch_commit_shown(),
+        )))
+        .resizable(true)
+        .default_size((width * 0.35).max(240.0))
+        .show(ui, |ui| {
+            ui.take_available_width();
+            if self.branch_commit_shown() {
+                let back = format!(
+                    "Back to {}",
+                    view.branches.remote.as_deref().unwrap_or("remote branches")
+                );
+                if ui
+                    .link(back)
+                    .on_hover_text("Back to the remote branches (Esc)")
+                    .clicked()
+                {
+                    *act = Some(Act::CloseBranchCommit);
+                }
+                super::diff_pane(ui, view, false, act);
+            } else {
+                remote_list(ui, self, view, data, act);
+            }
+        });
+        let tag_remote = self.view_tag_remote();
+        egui::CentralPanel::default().show(ui, |ui| {
+            commit_list(ui, view, data, tag_remote.as_deref(), act)
+        });
+    }
+
+    /// The question for a new tag, when it is open.
+    pub(super) fn tag_prompt_window(&mut self, ui: &Ui) {
+        let Some(prompt) = &mut self.tag_prompt else {
+            return;
+        };
+        let (mut send, mut cancel) = (false, false);
+        egui::Modal::new(egui::Id::unique("tag-prompt")).show(ui.ctx(), |ui| {
+            ui.set_width(440.0);
+            let short: String = prompt.hash.chars().take(7).collect();
+            ui.heading(format!("Set tag on {short}"));
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut prompt.name)
+                    .hint_text("name, like v1.2.0")
+                    .desired_width(f32::INFINITY),
+            );
+            if !field.has_focus() && !field.lost_focus() && prompt.name.is_empty() {
+                field.request_focus();
+            }
+            ui.add(
+                egui::TextEdit::multiline(&mut prompt.message)
+                    .hint_text("message (empty: a lightweight tag)")
+                    .desired_rows(3)
+                    .desired_width(f32::INFINITY),
+            );
+            if let Some(remote) = &prompt.remote {
+                ui.checkbox(&mut prompt.push, format!("Also push to {remote}"));
+            }
+            send |= field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ui.horizontal(|ui| {
+                send |= ui.button("Set tag").clicked();
+                cancel |= ui.button("Cancel").clicked();
+            });
+            cancel |= ui.input(|i| i.key_pressed(egui::Key::Escape));
+        });
+        if send {
+            let prompt = prompt.clone();
+            self.set_tag(&prompt.hash, &prompt.name, &prompt.message, prompt.push);
+        } else if cancel {
+            self.cancel_tag_prompt();
+        }
+    }
+
+    /// The question for a branch's new name or a new remote, when it is
+    /// open.
+    pub(super) fn name_prompt_window(&mut self, ui: &Ui) {
+        let Some(prompt) = &mut self.name_prompt else {
+            return;
+        };
+        let (mut send, mut cancel) = (false, false);
+        egui::Modal::new(egui::Id::unique("name-prompt")).show(ui.ctx(), |ui| {
+            ui.set_width(440.0);
+            match prompt {
+                NamePrompt::Rename {
+                    old,
+                    name,
+                    upstream,
+                    remote_too,
+                } => {
+                    ui.heading(format!("Rename {old}"));
+                    let field = ui.add(
+                        egui::TextEdit::singleline(name)
+                            .hint_text("new name")
+                            .desired_width(f32::INFINITY),
+                    );
+                    if !field.has_focus() && !field.lost_focus() {
+                        field.request_focus();
+                    }
+                    send |= field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if let Some(upstream) = upstream {
+                        ui.colored_label(
+                            ui.visuals().warn_fg_color,
+                            format!("The remote branch {upstream} keeps its old name."),
+                        );
+                        ui.checkbox(
+                            remote_too,
+                            "Rename it there too: push the new name, then delete the old one",
+                        );
+                    }
+                }
+                NamePrompt::AddRemote { name, url } => {
+                    ui.heading("Add remote");
+                    let field = ui.add(
+                        egui::TextEdit::singleline(name)
+                            .hint_text("name, like upstream")
+                            .desired_width(f32::INFINITY),
+                    );
+                    if !field.has_focus()
+                        && !field.lost_focus()
+                        && name.is_empty()
+                        && url.is_empty()
+                    {
+                        field.request_focus();
+                    }
+                    let url_field = ui.add(
+                        egui::TextEdit::singleline(url)
+                            .hint_text("URL")
+                            .desired_width(f32::INFINITY),
+                    );
+                    send |= url_field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                }
+            }
+            ui.horizontal(|ui| {
+                send |= ui.button("OK").clicked();
+                cancel |= ui.button("Cancel").clicked();
+            });
+            cancel |= ui.input(|i| i.key_pressed(egui::Key::Escape));
+        });
+        if send {
+            match prompt.clone() {
+                NamePrompt::Rename {
+                    old,
+                    name,
+                    remote_too,
+                    ..
+                } => self.rename_branch(&old, &name, remote_too),
+                NamePrompt::AddRemote { name, url } => self.add_remote(&name, &url),
+            }
+        } else if cancel {
+            self.cancel_name_prompt();
+        }
+    }
+}

@@ -188,7 +188,7 @@ fn buttons_menu(app: &App) -> Menu {
             .enumerate()
             .map(|(i, button)| {
                 let label = if i < 9 {
-                    format!("{} {}", i + 1, button.label)
+                    format!("{} {}", i.saturating_add(1), button.label)
                 } else {
                     button.label.clone()
                 };
@@ -278,6 +278,20 @@ fn reset_commit(app: &App, row: &ViewRow) -> Option<String> {
     (listed && app.can_reset()).then(|| hash.clone())
 }
 
+/// The commit of a Commits or Graph row, which can be tagged.
+fn tag_commit(app: &App, row: &ViewRow) -> Option<String> {
+    let Pick::Select(DiffTarget::Commit(hash)) = &row.pick else {
+        return None;
+    };
+    let tab = app.repo_view.as_ref()?.tab;
+    matches!(tab, RepoTab::Commits | RepoTab::Graph).then(|| hash.clone())
+}
+
+/// "Tags…" in the menu of a commit: what `T` does.
+fn tags_item() -> Item {
+    Item::new("Tags\u{2026}", Action::Key(KeyCode::Char('T')))
+}
+
 /// "Reset to here…" in the menu of a commit: what `R` does.
 fn reset_item() -> Item {
     Item::new("Reset to here\u{2026}", Action::Key(KeyCode::Char('R')))
@@ -329,7 +343,7 @@ pub fn meld_menu(ask: &MeldAsk) -> Menu {
             .map(|label| Item::new(label, Action::Nothing)),
     );
     let mut menu = Menu::new(ask.title(), items);
-    menu.selected = offset + ask.selected;
+    menu.selected = offset.saturating_add(ask.selected);
     menu
 }
 
@@ -340,7 +354,9 @@ pub fn meld_key(app: &mut App, key: KeyEvent) {
     };
     let last = MeldKeep::ALL.len().saturating_sub(1);
     match key.code {
-        KeyCode::Char('j') | KeyCode::Down => ask.selected = (ask.selected + 1).min(last),
+        KeyCode::Char('j') | KeyCode::Down => {
+            ask.selected = ask.selected.saturating_add(1).min(last)
+        }
         KeyCode::Char('k') | KeyCode::Up => ask.selected = ask.selected.saturating_sub(1),
         KeyCode::Enter => {
             if let Some(keep) = MeldKeep::ALL.get(ask.selected).copied() {
@@ -393,7 +409,9 @@ pub fn run_ask_key(app: &mut App, key: KeyEvent) {
     // Cancel is the entry after the last.
     let last = ask.choices.len();
     match key.code {
-        KeyCode::Char('j') | KeyCode::Down => ask.selected = (ask.selected + 1).min(last),
+        KeyCode::Char('j') | KeyCode::Down => {
+            ask.selected = ask.selected.saturating_add(1).min(last)
+        }
         KeyCode::Char('k') | KeyCode::Up => ask.selected = ask.selected.saturating_sub(1),
         KeyCode::Enter => {
             let selected = ask.selected;
@@ -507,6 +525,8 @@ pub fn rows(app: &App) -> Vec<ViewRow> {
         Some(Ok(details)) => details,
     };
     match view.tab {
+        // Its columns are drawn by themselves.
+        RepoTab::Branches => Vec::new(),
         RepoTab::Files => {
             if details.files.is_empty() {
                 return vec![ViewRow::note("none: the working tree is clean")];
@@ -632,7 +652,7 @@ fn pane_lines(view: &RepoView) -> Vec<PaneRow> {
         (None, _) => {
             let hint = match view.tab {
                 RepoTab::Files => "Pick a file to see its changes.",
-                RepoTab::Commits | RepoTab::Graph => "Pick a commit to see it.",
+                RepoTab::Branches | RepoTab::Commits | RepoTab::Graph => "Pick a commit to see it.",
                 RepoTab::Stash => "Pick a stash to see it.",
                 RepoTab::Reflog => "Pick a step to see its commit.",
             };
@@ -805,11 +825,24 @@ pub fn key(app: &mut App, key: KeyEvent) {
             _ => {}
         }
     }
+    if branches_tab(app) {
+        if !super::branches::key(app, key) {
+            list_key(app, key);
+        }
+        return;
+    }
     if app.gui.pane_focus {
         pane_key(app, key);
     } else {
         list_key(app, key);
     }
+}
+
+/// The Branches tab is shown: its columns take the keys and the mouse.
+fn branches_tab(app: &App) -> bool {
+    app.repo_view
+        .as_ref()
+        .is_some_and(|v| v.tab == RepoTab::Branches)
 }
 
 /// The Files tab is shown.
@@ -831,10 +864,11 @@ fn list_key(app: &mut App, key: KeyEvent) {
             app.gui.pane_focus = false;
         }
         KeyCode::Char('1') => app.switch_repo_tab(RepoTab::Files),
-        KeyCode::Char('2') => app.switch_repo_tab(RepoTab::Commits),
-        KeyCode::Char('3') => app.switch_repo_tab(RepoTab::Graph),
-        KeyCode::Char('4') => app.switch_repo_tab(RepoTab::Stash),
-        KeyCode::Char('5') => app.switch_repo_tab(RepoTab::Reflog),
+        KeyCode::Char('2') => app.switch_repo_tab(RepoTab::Branches),
+        KeyCode::Char('3') => app.switch_repo_tab(RepoTab::Commits),
+        KeyCode::Char('4') => app.switch_repo_tab(RepoTab::Graph),
+        KeyCode::Char('5') => app.switch_repo_tab(RepoTab::Stash),
+        KeyCode::Char('6') => app.switch_repo_tab(RepoTab::Reflog),
         KeyCode::Char('[') | KeyCode::Backspace => app.repo_view_back(),
         KeyCode::Char(']') => app.repo_view_forward(),
         KeyCode::Char('r') => app.refresh_repo_view_and_chips(),
@@ -887,6 +921,13 @@ fn list_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('R') => {
             if let Some(hash) = all.get(at).and_then(|row| reset_commit(app, row)) {
                 app.gui.mode = Mode::Menu(reset_menu(&hash));
+            }
+        }
+        KeyCode::Char('T') => {
+            if let Some(hash) = all.get(at).and_then(|row| tag_commit(app, row)) {
+                let short: String = hash.chars().take(10).collect();
+                let items = super::actions::tag_items(app, &hash);
+                app.gui.mode = Mode::Menu(Menu::new(format!("tags of {short}"), items));
             }
         }
         KeyCode::Char('V') => {
@@ -1093,8 +1134,15 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         hints.push(("x remove from commit", KeyCode::Char('x')));
     }
     // The keys come before the path: it is left out when both do not fit.
-    let keys: usize = hints.iter().map(|(label, _)| cols(label) + 2).sum();
-    if width_of(&head_spans) + path.width() + keys <= usize::from(head.width) {
+    let keys: usize = hints
+        .iter()
+        .map(|(label, _)| cols(label).saturating_add(2))
+        .sum();
+    if width_of(&head_spans)
+        .saturating_add(path.width())
+        .saturating_add(keys)
+        <= usize::from(head.width)
+    {
         head_spans.insert(1, path);
     }
     let mut head_parts = Vec::new();
@@ -1148,13 +1196,20 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         record(&mut app.gui, head, head_parts);
         record(&mut app.gui, tabs, tab_parts);
     }
+    if view.tab == RepoTab::Branches {
+        super::branches::draw(frame, app, body);
+        draw_toast(frame, app, status);
+        return;
+    }
     // The graph needs room for lanes, names and titles.
-    let share = if view.tab == RepoTab::Graph { 60 } else { 40 };
-    let [list_area, pane_area] = Layout::horizontal([
-        Constraint::Percentage(share),
-        Constraint::Percentage(100 - share),
-    ])
-    .areas(body);
+    let (share, rest) = if view.tab == RepoTab::Graph {
+        (60, 40)
+    } else {
+        (40, 60)
+    };
+    let [list_area, pane_area] =
+        Layout::horizontal([Constraint::Percentage(share), Constraint::Percentage(rest)])
+            .areas(body);
     let all = rows(app);
     let at = cursor(app, all.len());
     let height = usize::from(list_area.height.saturating_sub(1));
@@ -1212,8 +1267,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if focused {
         if cursor_at < app.gui.pane_scroll {
             app.gui.pane_scroll = cursor_at;
-        } else if cursor_at >= app.gui.pane_scroll + room {
-            app.gui.pane_scroll = cursor_at + 1 - room.max(1);
+        } else if cursor_at >= app.gui.pane_scroll.saturating_add(room) {
+            app.gui.pane_scroll = cursor_at.saturating_add(1).saturating_sub(room.max(1));
         }
     }
     let scroll = app.gui.pane_scroll.min(pane.len().saturating_sub(room));
@@ -1267,6 +1322,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if live {
         record(&mut app.gui, inner, pane_parts);
     }
+    draw_toast(frame, app, status);
+}
+
+/// The newest toast on the last line.
+fn draw_toast(frame: &mut Frame, app: &App, status: ratatui::layout::Rect) {
     let toast = app
         .toasts
         .last()
@@ -1282,13 +1342,19 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 /// the wheel scrolls the list or the pane, whichever lies under the
 /// pointer.
 pub fn mouse(app: &mut App, column: u16, row: u16, kind: MouseAt) {
+    if branches_tab(app) && super::branches::mouse(app, column, row, kind) {
+        return;
+    }
     let area = app.gui.list_area;
     let in_list = area.contains((column, row).into());
     let in_pane = app.gui.pane_area.contains((column, row).into());
     let all = rows(app);
     let at = cursor(app, all.len());
     let last = all.len().saturating_sub(1);
-    let index = app.gui.list_top + usize::from(row.saturating_sub(area.y));
+    let index = app
+        .gui
+        .list_top
+        .saturating_add(usize::from(row.saturating_sub(area.y)));
     match kind {
         // Picking the commit to amend into: a click on a commit picks it.
         MouseAt::Click | MouseAt::RightClick if in_list && app.amend_picking() => {
@@ -1324,6 +1390,7 @@ pub fn mouse(app: &mut App, column: u16, row: u16, kind: MouseAt) {
                 if reset_commit(app, entry).is_some() {
                     items.push(reset_item());
                 }
+                items.push(tags_item());
                 app.gui.mode = Mode::Menu(Menu::new("check out", items));
                 return;
             }
@@ -1344,7 +1411,11 @@ pub fn mouse(app: &mut App, column: u16, row: u16, kind: MouseAt) {
                     amend_staged: rewrite_commit(app, entry, RewriteAct::AmendStaged).is_some(),
                     reset: reset_commit(app, entry).is_some(),
                 };
-                app.gui.mode = Mode::Menu(commit_menu(&hash, offered));
+                let mut menu = commit_menu(&hash, offered);
+                if tag_commit(app, entry).is_some() {
+                    menu.items.push(tags_item());
+                }
+                app.gui.mode = Mode::Menu(menu);
                 return;
             }
             if files_tab(app)

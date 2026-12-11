@@ -33,7 +33,7 @@ impl History {
         self.entries.retain(|e| e != line);
         self.entries.push(line.to_owned());
         if self.entries.len() > MAX_ENTRIES {
-            let excess = self.entries.len() - MAX_ENTRIES;
+            let excess = self.entries.len().saturating_sub(MAX_ENTRIES);
             self.entries.drain(..excess);
         }
     }
@@ -88,21 +88,24 @@ pub fn fuzzy_score(query: &str, candidate: &str) -> Option<i64> {
         if c != wanted {
             continue;
         }
-        score += 1;
+        score = score.saturating_add(1);
         let word_start = ci
             .checked_sub(1)
             .and_then(|prev| cand.get(prev))
             .is_none_or(|prev| matches!(prev, ' ' | '-' | '/' | '_' | '.' | '='));
         if word_start {
-            score += 3;
+            score = score.saturating_add(3);
         }
         match last_match {
-            Some(prev) if prev + 1 == ci => score += 5,
-            Some(prev) => score -= (ci - prev - 1).min(5) as i64,
+            Some(prev) if prev.saturating_add(1) == ci => score = score.saturating_add(5),
+            Some(prev) => {
+                let gap = ci.saturating_sub(prev).saturating_sub(1).min(5) as i64;
+                score = score.saturating_sub(gap);
+            }
             None => {}
         }
         last_match = Some(ci);
-        qi += 1;
+        qi = qi.saturating_add(1);
     }
     (qi == query.len()).then_some(score)
 }
@@ -130,7 +133,7 @@ impl HistoryNav {
     pub fn up(&mut self, history: &History, current: &str) -> Option<String> {
         let (needle, next) = match &self.needle {
             None => (current.to_owned(), 0),
-            Some(needle) => (needle.clone(), self.index + 1),
+            Some(needle) => (needle.clone(), self.index.saturating_add(1)),
         };
         let entry = (*Self::matches(history, &needle).get(next)?).to_owned();
         self.needle = Some(needle);
@@ -145,7 +148,7 @@ impl HistoryNav {
             self.reset();
             return Some(needle);
         }
-        self.index -= 1;
+        self.index = self.index.saturating_sub(1);
         Self::matches(history, &needle)
             .get(self.index)
             .map(|e| (*e).to_owned())

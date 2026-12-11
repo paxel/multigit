@@ -1,6 +1,13 @@
 //! Board state and the actions a front end triggers on it: no drawing and
 //! no toolkit here. The egui window and the terminal both drive an [`App`].
 
+mod branches;
+mod config_watch;
+mod tags;
+
+pub use branches::{BranchPick, BranchesView, NamePrompt};
+pub use tags::TagPrompt;
+
 use crate::application::desktop::Desktop;
 use crate::application::engine::{Backend, Engine, Event, FETCH_ARGS, Notify, ProbeCause};
 use crate::application::music::Music;
@@ -39,7 +46,7 @@ use crate::domain::rewrite::{
     reword_steps, reword_title, take_out_diff_args, take_out_question, take_out_steps,
     uncommitted_note, upstream_warning,
 };
-use crate::domain::services::{ChipQuery, ServiceChip};
+use crate::domain::services::{ChipQuery, MergedPr, ServiceChip};
 use crate::domain::songs::{STYLES, styles_on};
 use crate::domain::staging::{
     FileAct, FileState, Staged, StashAct, file_steps, files_of, staged, stash_push, states_of,
@@ -78,6 +85,9 @@ pub struct Card {
     pub last_command: Option<bool>,
     /// The PR and CI chips, as last read.
     pub chips: Vec<ServiceChip>,
+    /// The merged pull request of the branch on GitHub, as last read: the
+    /// card says `merged #12` and Back to main deletes the branch.
+    pub merged: Option<MergedPr>,
     /// What the chips were last read for; a new branch or remote reads
     /// them again.
     pub chips_for: Option<ChipQuery>,
@@ -91,8 +101,17 @@ impl Card {
             fetch_error: None,
             last_command: None,
             chips: Vec::new(),
+            merged: None,
             chips_for: None,
         }
+    }
+
+    /// The merged pull request the card shows as `merged #12`: only where
+    /// it takes the branch back to main, so never on the main branch.
+    pub fn shown_merged(&self) -> Option<&MergedPr> {
+        let merged = self.merged.as_ref()?;
+        let snap = self.snapshot()?;
+        can_go_back(snap, Some(merged)).then_some(merged)
     }
 
     pub fn snapshot(&self) -> Option<&Snapshot> {
@@ -176,6 +195,9 @@ enum AfterRun {
     /// The way back to main: when local changes stopped the switch, the
     /// offer to stash them and go.
     Back(BackToMain),
+    /// The same; when git refused to delete this local branch because it
+    /// is not merged, the offer to delete it anyway.
+    Delete(String),
 }
 
 /// A question whose every answer is a git command in one repository: how
@@ -380,6 +402,8 @@ pub struct RepoView {
     pub graph_open: HashSet<String>,
     /// The graph draws the old remote branches too.
     pub with_old: bool,
+    /// The Branches tab.
+    pub branches: BranchesView,
     /// The history goes on after the commits the list holds.
     pub more_commits: bool,
     /// The next page of commits is being read.
@@ -408,7 +432,11 @@ impl RepoView {
             (DiffTarget::Commit(hash), Some(Ok(graph))) => graph.holds(hash),
             _ => false,
         };
-        listed || drawn
+        let branched = match target {
+            DiffTarget::Commit(hash) => self.branches.holds(hash),
+            _ => false,
+        };
+        listed || drawn || branched
     }
 
     /// Take off the picks that what was read no longer has, in the shown
@@ -508,7 +536,9 @@ impl MarkBy {
             MarkBy::Behind => "the repositories with unpulled commits",
             MarkBy::Ahead => "the repositories with unpushed commits",
             MarkBy::New => "the repositories whose branch has no upstream",
-            MarkBy::Gone => "the repositories whose upstream is gone",
+            MarkBy::Gone => {
+                "the repositories whose upstream is gone or whose pull request is merged"
+            }
         }
     }
 
@@ -519,7 +549,9 @@ impl MarkBy {
             MarkBy::Behind => card.is_behind(),
             MarkBy::Ahead => card.is_ahead(),
             MarkBy::New => card.snapshot().is_some_and(can_publish),
-            MarkBy::Gone => card.snapshot().is_some_and(can_go_back),
+            MarkBy::Gone => card
+                .snapshot()
+                .is_some_and(|snap| can_go_back(snap, card.merged.as_ref())),
         }
     }
 }
@@ -643,6 +675,8 @@ pub struct App<G = ()> {
     /// Set when the config file could not be read; saving is then disabled so a
     /// hand-edited file is never overwritten.
     pub config_error: Option<String>,
+    /// When `config.toml` was last looked at for changes made outside.
+    config_checked: Option<Instant>,
     paths: Option<Paths>,
     pub cards: Vec<Card>,
     /// Marks of all cards, also of the ones the filter hides.
@@ -710,6 +744,10 @@ pub struct App<G = ()> {
     pub run_ask: Option<RunAsk>,
     /// The window's question for the message of a stash.
     pub stash_prompt: Option<StashPrompt>,
+    /// The window's question for a branch's new name or a new remote.
+    pub name_prompt: Option<NamePrompt>,
+    /// The window's question for a new tag.
+    pub tag_prompt: Option<TagPrompt>,
     /// The board picks the repositories a commit goes to.
     pub apply: Option<ApplyMode>,
     pub settings_open: bool,
@@ -763,6 +801,7 @@ impl<G: Default> App<G> {
             saved_config: config.clone(),
             config,
             config_error,
+            config_checked: None,
             paths,
             cards,
             marked: BTreeSet::new(),
@@ -800,6 +839,8 @@ impl<G: Default> App<G> {
             meld: None,
             run_ask: None,
             stash_prompt: None,
+            name_prompt: None,
+            tag_prompt: None,
             apply: None,
             settings_open: false,
             settings_page: SettingsPage::default(),
@@ -995,7 +1036,9 @@ impl<G: Default> App<G> {
     pub fn toast(&mut self, text: impl Into<String>) {
         self.toasts.push(Toast {
             text: text.into(),
-            until: Instant::now() + TOAST_DURATION,
+            until: Instant::now()
+                .checked_add(TOAST_DURATION)
+                .unwrap_or_else(Instant::now),
         });
     }
 
@@ -1035,12 +1078,12 @@ impl<G: Default> App<G> {
         // Picking a hidden repository itself, not a folder above it, asks
         // for it by name: that unhides it.
         let picked_itself = found.len() == 1 && is_repo(folder);
-        let (mut duplicates, mut hidden) = (0, 0);
+        let (mut duplicates, mut hidden) = (0usize, 0usize);
         for path in found {
             if self.cards.iter().any(|c| c.path == path) {
-                duplicates += 1;
+                duplicates = duplicates.saturating_add(1);
             } else if self.config.hidden.contains(&path) && !picked_itself {
-                hidden += 1;
+                hidden = hidden.saturating_add(1);
             } else {
                 self.config.hidden.retain(|h| *h != path);
                 self.put_on_board(path);
@@ -1132,6 +1175,7 @@ impl<G: Default> App<G> {
             graph: None,
             graph_open: HashSet::new(),
             with_old: false,
+            branches: BranchesView::default(),
             more_commits: true,
             loading_commits: false,
             diff: None,
@@ -1162,6 +1206,9 @@ impl<G: Default> App<G> {
             if view.graph.is_some() || view.tab == RepoTab::Graph {
                 self.engine.load_graph(view.repo.clone(), view.with_old);
             }
+            if view.branches.data.is_some() || view.tab == RepoTab::Branches {
+                self.engine.load_branches(view.repo.clone());
+            }
         }
     }
 
@@ -1179,8 +1226,12 @@ impl<G: Default> App<G> {
     /// `None` without a branch, a remote on a code host, or a service
     /// switched on.
     fn chip_query(&self, card: &Card) -> Option<ChipQuery> {
-        let (github, gitlab) = (self.config.chips_github, self.config.chips_gitlab);
-        if !github && !gitlab {
+        let (github, gitlab, bitbucket) = (
+            self.config.chips_github,
+            self.config.chips_gitlab,
+            self.config.chips_bitbucket,
+        );
+        if !github && !gitlab && !bitbucket {
             return None;
         }
         let snap = card.snapshot()?;
@@ -1203,6 +1254,7 @@ impl<G: Default> App<G> {
             branch,
             github,
             gitlab,
+            bitbucket,
         })
     }
 
@@ -1219,6 +1271,10 @@ impl<G: Default> App<G> {
             let Some(card) = self.card_mut(repo) else {
                 continue;
             };
+            if card.chips_for != query {
+                // A merged pull request of another branch says nothing here.
+                card.merged = None;
+            }
             card.chips_for = query.clone();
             match query {
                 Some(query) => load.push((repo.clone(), query)),
@@ -1254,6 +1310,9 @@ impl<G: Default> App<G> {
         view.tab = tab;
         if tab == RepoTab::Graph && view.graph.is_none() {
             self.engine.load_graph(view.repo.clone(), view.with_old);
+        }
+        if tab == RepoTab::Branches && view.branches.data.is_none() {
+            self.engine.load_branches(view.repo.clone());
         }
         view.selected = held.clone();
         view.amend_wanted = false;
@@ -1529,6 +1588,9 @@ impl<G: Default> App<G> {
                 pick_after: false,
                 lesson: Some(Lesson::StashAndCheckout),
             });
+        }
+        if let AfterRun::Delete(name) = &after {
+            self.after_delete(name, error.as_deref());
         }
         // The numbers Pull went by were old: the upstream moved meanwhile.
         if after == AfterRun::Pull
@@ -2191,12 +2253,9 @@ impl<G: Default> App<G> {
 
     /// The way back to main of `repo`, and what follows when it ends.
     fn back_run(&self, repo: &Path, changes: LocalChanges) -> Option<(PendingRun, AfterRun)> {
-        let snapshot = self
-            .cards
-            .iter()
-            .find(|card| card.path == repo)
-            .and_then(Card::snapshot)?;
-        let back = way_back(snapshot, changes)?;
+        let card = self.cards.iter().find(|card| card.path == repo)?;
+        let snapshot = card.snapshot()?;
+        let back = way_back(snapshot, card.merged.as_ref(), changes)?;
         let run = PendingRun {
             command: back_line(known_main(snapshot), &back),
             job: Job::BackToMain(back.clone()),
@@ -3611,13 +3670,15 @@ impl<G: Default> App<G> {
     /// snapshot: what to do there, or why it is skipped.
     fn sort_marked<T>(
         &self,
-        fit: impl Fn(&Snapshot) -> Result<T, &'static str>,
+        fit: impl Fn(&Card, &Snapshot) -> Result<T, &'static str>,
     ) -> Vec<(PathBuf, Result<T, &'static str>)> {
         self.shown_cards()
             .into_iter()
             .filter(|card| self.marked.contains(&card.path))
             .map(|card| {
-                let fits = card.snapshot().map_or(Err("no status"), &fit);
+                let fits = card
+                    .snapshot()
+                    .map_or(Err("no status"), |snap| fit(card, snap));
                 (card.path.clone(), fits)
             })
             .collect()
@@ -3648,7 +3709,7 @@ impl<G: Default> App<G> {
     pub fn publish_marked(&mut self) {
         let mut fitting = Vec::new();
         let mut skipped = Vec::new();
-        for (repo, fits) in self.sort_marked(publish_unasked) {
+        for (repo, fits) in self.sort_marked(|_, snap| publish_unasked(snap)) {
             match fits {
                 Ok(remote) => fitting.push((repo, remote)),
                 Err(reason) => skipped.push((repo, reason)),
@@ -3676,7 +3737,9 @@ impl<G: Default> App<G> {
     /// asked: one whose local changes stop the switch is left as it is and
     /// says so. The output panel names the other repositories as skipped.
     pub fn back_marked(&mut self) {
-        let fits = |snapshot: &Snapshot| back_skip(snapshot).map_or(Ok(()), Err);
+        let fits = |card: &Card, snapshot: &Snapshot| {
+            back_skip(snapshot, card.merged.as_ref()).map_or(Ok(()), Err)
+        };
         let mut fitting = Vec::new();
         let mut skipped = Vec::new();
         for (repo, fits) in self.sort_marked(fits) {
@@ -3804,7 +3867,8 @@ impl<G: Default> App<G> {
                 if let Some(card) = self.card_mut(&repo)
                     && card.chips_for.as_ref() == Some(&query)
                 {
-                    card.chips = chips;
+                    card.chips = chips.chips;
+                    card.merged = chips.merged;
                 }
             }
             Event::Log {
@@ -3814,6 +3878,10 @@ impl<G: Default> App<G> {
                 more,
             } => self.commits_loaded(&repo, skip, result, more),
             Event::Graph { repo, result } => self.graph_loaded(&repo, result),
+            Event::Branches { repo, result } => self.branches_loaded(&repo, result),
+            Event::BranchLog { repo, name, result } => {
+                self.branch_log_loaded(&repo, &name, result);
+            }
             Event::Diff {
                 repo,
                 target,
@@ -3943,7 +4011,7 @@ impl<G: Default> App<G> {
                 self.config.effective_fetch_cap(),
                 self.config.effective_fetch_pause_mins()
             ),
-            until: now + TOAST_DURATION,
+            until: now.checked_add(TOAST_DURATION).unwrap_or(now),
         });
     }
 
@@ -4000,9 +4068,9 @@ impl<G: Default> App<G> {
         let chips_every = Duration::from_secs(self.config.effective_chips_interval_secs());
         match self.chips_due {
             // The first read of each card follows its first probe.
-            None => self.chips_due = Some(now + chips_every),
+            None => self.chips_due = Some(now.checked_add(chips_every).unwrap_or(now)),
             Some(due) if now >= due => {
-                self.chips_due = Some(now + chips_every);
+                self.chips_due = Some(now.checked_add(chips_every).unwrap_or(now));
                 let repos: Vec<PathBuf> = self.cards.iter().map(|c| c.path.clone()).collect();
                 self.read_chips(&repos);
             }
@@ -4014,6 +4082,7 @@ impl<G: Default> App<G> {
             self.engine.set_concurrency(concurrency);
         }
         self.persist();
+        self.watch_config(now);
         self.sync_music();
         self.toasts.retain(|t| t.until > now);
         let next = self.schedule.until_next(now, fetch_interval);
@@ -4091,8 +4160,15 @@ pub(crate) mod tests {
         pub snapshot: Mutex<Option<Snapshot>>,
         /// What the chips were read for.
         pub chip_reads: Mutex<Vec<ChipQuery>>,
+        /// The merged pull request every chip read answers with.
+        pub merged: Mutex<Option<MergedPr>>,
         /// The commits that are on the upstream branch, by hash.
         pub pushed: Mutex<Vec<String>>,
+        /// What the Branches tab gets; an error while `None`.
+        pub branches: Mutex<Option<crate::domain::branches::BranchesData>>,
+        /// The branches whose history was read, in order. Each history is
+        /// one commit, whose hash is the branch's name.
+        pub branch_logs: Mutex<Vec<String>>,
     }
 
     pub fn snapshot(counts: Counts, upstream: Upstream, branches: &[&str]) -> Snapshot {
@@ -4146,14 +4222,17 @@ pub(crate) mod tests {
                 .clone()
                 .ok_or(ProbeError::NotARepo)
         }
-        fn chips(&self, query: &ChipQuery) -> Vec<ServiceChip> {
+        fn chips(&self, query: &ChipQuery) -> crate::domain::services::Chips {
             self.chip_reads.lock().unwrap().push(query.clone());
-            vec![ServiceChip {
-                text: format!("PR {}", query.branch),
-                light: crate::domain::services::Light::Green,
-                url: Some("https://example.org/pr".into()),
-                hint: String::new(),
-            }]
+            crate::domain::services::Chips {
+                chips: vec![ServiceChip {
+                    text: format!("PR {}", query.branch),
+                    light: crate::domain::services::Light::Green,
+                    url: Some("https://example.org/pr".into()),
+                    hint: String::new(),
+                }],
+                merged: self.merged.lock().unwrap().clone(),
+            }
         }
 
         fn on_upstream(&self, _dir: &Path, hash: &str) -> bool {
@@ -4258,6 +4337,26 @@ pub(crate) mod tests {
                 details.commits = (0..count).map(fake_commit).collect();
             }
             details.ok_or_else(|| "not a git repository".to_owned())
+        }
+        fn branches(&self, _dir: &Path) -> Result<crate::domain::branches::BranchesData, String> {
+            self.branches
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or_else(|| "no branches".to_owned())
+        }
+        fn branch_log(
+            &self,
+            _dir: &Path,
+            name: &str,
+        ) -> Result<Vec<crate::domain::graph::GraphCommit>, String> {
+            self.branch_logs.lock().unwrap().push(name.to_owned());
+            Ok(vec![crate::domain::graph::GraphCommit {
+                hash: name.to_owned(),
+                parents: vec![],
+                author: "Ada".into(),
+                subject: format!("tip of {name}"),
+            }])
         }
         fn graph(&self, _dir: &Path, with_old: bool) -> Result<GraphData, String> {
             *self.graphs_read.lock().unwrap() += 1;
@@ -4663,6 +4762,50 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_merged_pull_request_counts_as_gone_and_deletes_its_branch() {
+        let backend = Arc::new(FakeBackend::default());
+        *backend.merged.lock().unwrap() = Some(MergedPr {
+            number: 12,
+            url: String::new(),
+            head: "abc123".into(),
+        });
+        let mut app = app_with(backend.clone(), None);
+        app.cards.push(Card::new("/r".into()));
+        let tracking = Upstream::Tracking {
+            ahead: 0,
+            behind: 0,
+        };
+        let mut snap = snapshot(Counts::default(), tracking, &["main", "topic"]);
+        snap.status.head = Head::Branch("topic".into());
+        snap.status.tracking = Some("origin/topic".into());
+        snap.remotes = vec![crate::domain::remote::Remote {
+            name: "origin".into(),
+            url: "git@github.com:o/r.git".into(),
+        }];
+        assert_eq!(app.filter_count(MarkBy::Gone), 0);
+        app.handle_event(Event::Probed {
+            repo: "/r".into(),
+            result: Box::new(Ok(snap)),
+            cause: ProbeCause::Poll,
+        });
+        settle(&mut app, |a| a.cards[0].merged.is_some());
+        assert_eq!(app.filter_count(MarkBy::Gone), 1);
+        assert!(app.cards[0].shown_merged().is_some());
+        let (run, _) = app.back_run(Path::new("/r"), LocalChanges::Stop).unwrap();
+        assert!(
+            run.command.ends_with("git branch -D topic"),
+            "{}",
+            run.command
+        );
+        // On the main branch the merged pull request is not shown.
+        if let Some(Ok(snap)) = app.cards[0].probe.as_mut() {
+            snap.status.head = Head::Branch("main".into());
+            snap.remote_heads = vec!["origin/main".into()];
+        }
+        assert!(app.cards[0].shown_merged().is_none());
+    }
+
+    #[test]
     fn the_chips_are_read_for_the_tracked_branch_and_read_again_when_it_changes() {
         let backend = Arc::new(FakeBackend::default());
         let mut app = app_with(backend.clone(), None);
@@ -4719,9 +4862,10 @@ pub(crate) mod tests {
             }),
         });
         settle(&mut app, |_| reads(&backend).len() == 3);
-        // Both services off: nothing is read, and the chips go.
+        // Every service off: nothing is read, and the chips go.
         app.config.chips_github = false;
         app.config.chips_gitlab = false;
+        app.config.chips_bitbucket = false;
         app.read_chips(&[PathBuf::from("/r")]);
         assert!(app.cards[0].chips.is_empty());
         assert_eq!(reads(&backend).len(), 3);
@@ -7263,6 +7407,128 @@ pub(crate) mod tests {
             result: Err("other".into()),
         });
         assert!(matches!(view(&app).graph, Some(Ok(_))));
+    }
+
+    /// The Branches tab's data of a clone on `main` with a `topic` branch
+    /// that tracks `origin/topic`, and `origin/done` that nobody tracks.
+    pub fn branches_data() -> crate::domain::branches::BranchesData {
+        use crate::domain::branches::{Read, parse_branch_refs};
+        let refs = "refs/heads/main\tm\t300\torigin/main\t\t\n\
+refs/heads/topic\tt\t200\torigin/topic\tbehind 2\t\n\
+refs/remotes/origin/HEAD\tm\t300\t\t\trefs/remotes/origin/main\n\
+refs/remotes/origin/main\tm\t300\t\t\t\n\
+refs/remotes/origin/topic\tt2\t250\t\t\t\n\
+refs/remotes/origin/done\td\t100\t\t\t\n";
+        parse_branch_refs(&Read {
+            refs,
+            remotes: "origin\n",
+            merged: &["refs/remotes/origin/done".to_owned()]
+                .into_iter()
+                .collect(),
+            current: Some("main"),
+        })
+    }
+
+    #[test]
+    fn the_branches_tab_reads_its_branches_and_the_picked_one_s_commits() {
+        use crate::domain::branches::BranchAct;
+        let backend = Arc::new(FakeBackend::default());
+        *backend.details.lock().unwrap() = Some(Details::default());
+        *backend.branches.lock().unwrap() = Some(branches_data());
+        let mut app = app_with(backend.clone(), None);
+        let view = |app: &App| app.repo_view.clone().unwrap();
+        app.open_repo_view(Path::new("/x/a"));
+        settle(&mut app, |a| view(a).details.is_some());
+        assert_eq!(view(&app).branches.data, None, "nobody looked yet");
+        app.switch_repo_tab(RepoTab::Branches);
+        settle(&mut app, |a| matches!(view(a).branches.log, Some(Ok(_))));
+        // The checked-out branch and the remote of its upstream come first.
+        assert_eq!(
+            view(&app).branches.pick,
+            Some(BranchPick::Local("main".into()))
+        );
+        assert_eq!(view(&app).branches.remote.as_deref(), Some("origin"));
+        app.pick_branch(BranchPick::Remote("origin/done".into()));
+        settle(&mut app, |a| matches!(view(a).branches.log, Some(Ok(_))));
+        assert_eq!(
+            *backend.branch_logs.lock().unwrap(),
+            ["main", "origin/done"]
+        );
+        // A commit of the middle column takes the right column's place
+        // until Esc, and outlives a reload.
+        app.select_in_repo_view(DiffTarget::Commit("origin/done".into()));
+        assert!(app.branch_commit_shown());
+        app.refresh_repo_view();
+        settle(&mut app, |_| backend.branch_logs.lock().unwrap().len() == 3);
+        app.handle_events();
+        assert!(app.branch_commit_shown());
+        app.close_branch_commit();
+        assert!(!app.branch_commit_shown());
+
+        // The menus' entries run their git commands in the repository.
+        app.branch_act(BranchAct::FastForward("topic".into()));
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 1);
+        app.branch_act(BranchAct::Merge("origin/done".into()));
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 2);
+        app.branch_act(BranchAct::RebaseOntoMain);
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 4);
+        let runs: Vec<String> = backend
+            .runs
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, args)| args.join(" "))
+            .collect();
+        assert_eq!(
+            runs,
+            [
+                "fetch origin topic:topic",
+                "merge --no-edit origin/done",
+                "fetch origin",
+                "rebase --rebase-merges --autostash origin/main"
+            ]
+        );
+        // Deleting on the remote asks first; so does renaming there too.
+        app.branch_act(BranchAct::DeleteRemote("origin/done".into()));
+        let (_, question) = app.confirm.clone().unwrap().ask.unwrap();
+        assert!(question.contains("done on origin"), "{question}");
+        app.cancel_run();
+        app.branch_act(BranchAct::Rename("topic".into()));
+        assert!(matches!(
+            &app.name_prompt,
+            Some(NamePrompt::Rename { upstream: Some(up), .. }) if up == "origin/topic"
+        ));
+        app.rename_branch("topic", "bad name", true);
+        assert!(app.toasts.iter().any(|t| t.text == "A name has no spaces"));
+        app.rename_branch("topic", "feature", true);
+        let steps = match app.confirm.clone().unwrap().job {
+            Job::Steps(steps) => steps,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(steps.len(), 3);
+        assert_eq!(
+            steps[2].join(" "),
+            ["push", "origin", "--delete", "topic"].join(" ")
+        );
+        app.cancel_run();
+        // A branch git does not delete because it is not merged is offered
+        // to be deleted anyway.
+        app.after_delete(
+            "topic",
+            Some("error: the branch 'topic' is not fully merged"),
+        );
+        assert_eq!(app.confirm.clone().unwrap().command, "branch -D topic");
+        app.cancel_run();
+        app.after_delete("topic", Some("error: something else"));
+        assert!(app.confirm.is_none());
+        // A new remote is shown once it is added.
+        app.start_add_remote();
+        app.add_remote("up", "");
+        assert!(app.toasts.iter().any(|t| t.text == "The URL is empty"));
+        app.add_remote("up", "https://example.com/r.git");
+        assert_eq!(view(&app).branches.remote.as_deref(), Some("up"));
+        app.remove_remote("up");
+        assert_eq!(app.confirm.clone().unwrap().command, "remote remove up");
     }
 
     /// An app with sounds on, one card, and what its fake player was given.

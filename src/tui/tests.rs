@@ -27,6 +27,7 @@ pub fn card(name: &str, counts: Counts, upstream: Upstream) -> Card {
         fetch_error: None,
         last_command: None,
         chips: Vec::new(),
+        merged: None,
         chips_for: None,
     }
 }
@@ -988,7 +989,7 @@ fn graph_app() -> (App, Arc<FakeBackend>) {
 fn the_graph_tab_draws_the_branches_and_unfolds_a_run() {
     let (mut app, _) = graph_app();
     open_view(&mut app);
-    press(&mut app, KeyCode::Char('3'));
+    press(&mut app, KeyCode::Char('4'));
     crate::app::tests::settle(&mut app, |app| {
         app.repo_view.as_ref().is_some_and(|v| v.graph.is_some())
     });
@@ -1537,7 +1538,7 @@ fn the_repository_view_takes_the_mouse_and_scrolls_its_pane() {
     press(&mut app, KeyCode::Char('?'));
     assert!(app.gui.help);
     press(&mut app, KeyCode::Esc);
-    press(&mut app, KeyCode::Char('2'));
+    press(&mut app, KeyCode::Char('3'));
     let lines = screen(&mut app, 120, 30);
     assert!(shown(&lines, " Commits "));
     press(&mut app, KeyCode::Char('G'));
@@ -1792,7 +1793,7 @@ fn the_board_names_every_state_of_a_card() {
     assert_eq!(board::branch_text(&snap), "detached @ abc1234");
     assert_eq!(board::tag_text(&snap), "v2 +1");
     assert_eq!(board::tree_text(&snap), "clean rebasing");
-    assert_eq!(board::sync_text(&snap), "upstream gone");
+    assert_eq!(board::sync_text(&snap, None), "upstream gone");
     snap.status.head = Head::Unborn("main".into());
     snap.state = RepoState::Merging;
     snap.tags = vec!["v1".into()];
@@ -1915,9 +1916,9 @@ fn the_stash_tab_lists_the_stashes_and_space_applies_one() {
         });
     }
     open_view(&mut app);
-    press(&mut app, KeyCode::Char('4'));
+    press(&mut app, KeyCode::Char('5'));
     let lines = screen(&mut app, 120, 30);
-    assert!(shown(&lines, " 4 Stash "));
+    assert!(shown(&lines, " 5 Stash "));
     assert!(shown(&lines, "stash@{0} On main: src/"));
     press(&mut app, KeyCode::Char(' '));
     crate::app::tests::settle(&mut app, |_| !backend.runs.lock().unwrap().is_empty());
@@ -1930,7 +1931,7 @@ fn the_stash_tab_lists_the_stashes_and_space_applies_one() {
 }
 
 #[test]
-fn five_shows_where_head_has_been() {
+fn six_shows_where_head_has_been() {
     use crate::domain::details::parse_reflog;
     let (mut app, backend) = repo_app();
     if let Some(details) = backend.details.lock().unwrap().as_mut() {
@@ -1938,9 +1939,9 @@ fn five_shows_where_head_has_been() {
             parse_reflog("aaaabbbb\taaaabbb\tHEAD@{0}\tcheckout: moving from main to side\n");
     }
     open_view(&mut app);
-    press(&mut app, KeyCode::Char('5'));
+    press(&mut app, KeyCode::Char('6'));
     let lines = screen(&mut app, 120, 30);
-    assert!(shown(&lines, " 5 Reflog "));
+    assert!(shown(&lines, " 6 Reflog "));
     assert!(shown(&lines, "aaaabbb checkout moving from main to side"));
     press(&mut app, KeyCode::Enter);
     settle_diff(&mut app);
@@ -2115,7 +2116,7 @@ fn the_stash_tab_applies_pops_and_drops_a_stash() {
         }];
     }
     open_view(&mut app);
-    press(&mut app, KeyCode::Char('4'));
+    press(&mut app, KeyCode::Char('5'));
     put_cursor(&mut app, "WIP on main: try");
     press(&mut app, KeyCode::Char(' '));
     settle_runs(&mut app, &backend, 1);
@@ -2151,7 +2152,7 @@ fn the_stash_tab_applies_pops_and_drops_a_stash() {
 fn o_checks_out_the_one_branch_of_a_graph_row_and_a_right_click_lists_the_ways() {
     let (mut app, backend) = graph_app();
     open_view(&mut app);
-    press(&mut app, KeyCode::Char('3'));
+    press(&mut app, KeyCode::Char('4'));
     crate::app::tests::settle(&mut app, |app| {
         app.repo_view.as_ref().is_some_and(|v| v.graph.is_some())
     });
@@ -2968,7 +2969,7 @@ fn the_repository_view_takes_clicks_on_its_head_and_tab_lines() {
     let (mut app, backend) = dirty_view();
     let tab = |app: &App| app.repo_view.as_ref().unwrap().tab;
     press(&mut app, KeyCode::Char('1'));
-    click_label(&mut app, " 2 Commits ");
+    click_label(&mut app, " 3 Commits ");
     assert_eq!(tab(&app), RepoTab::Commits);
     let lines = screen(&mut app, 100, 30);
     assert!(!shown(&lines, "c commit"), "only the Files tab commits");
@@ -3001,7 +3002,7 @@ fn the_repository_view_takes_clicks_on_its_head_and_tab_lines() {
     click_label(&mut app, "c commit");
     assert!(app.confirm.is_some());
     let lines = screen(&mut app, 100, 30);
-    let column = column_of(&lines[1], " 2 Commits ");
+    let column = column_of(&lines[1], " 3 Commits ");
     click(&mut app, column + 1, 1);
     assert!(app.confirm.is_some());
     assert_eq!(tab(&app), RepoTab::Files);
@@ -3019,7 +3020,7 @@ fn the_commits_tab_names_the_rewrite_keys_and_takes_their_clicks() {
     for key in rewrites {
         assert!(!shown(&lines, key), "only the Commits tab names {key}");
     }
-    press(&mut app, KeyCode::Char('2'));
+    press(&mut app, KeyCode::Char('3'));
     // They come last: a narrow line cuts them first.
     let lines = screen(&mut app, 120, 30);
     let at = |label: &str| column_of(&lines[0], label);
@@ -3041,7 +3042,7 @@ fn a_click_on_the_repository_views_top_takes_the_keys_back_from_the_pane() {
     press(&mut app, KeyCode::Char('1'));
     click_label(&mut app, "Tab pane");
     assert!(app.gui.pane_focus);
-    click_label(&mut app, " 2 Commits ");
+    click_label(&mut app, " 3 Commits ");
     assert!(!app.gui.pane_focus, "the list has the keys again");
     assert_eq!(tab(&app), RepoTab::Commits);
     click_label(&mut app, "Tab pane");
@@ -3130,7 +3131,7 @@ fn shift_a_amends_the_newest_commit_and_its_menu_offers_it() {
     *backend.snapshot.lock().unwrap() = Some(rebasing.clone());
     app.cards[0].probe = Some(Ok(rebasing));
     open_view(&mut app);
-    press(&mut app, KeyCode::Char('2'));
+    press(&mut app, KeyCode::Char('3'));
     press(&mut app, KeyCode::Char('A'));
     assert!(app.commit_dialog.is_none());
     assert!(!app.repo_view.as_ref().unwrap().amend_wanted);
@@ -3311,7 +3312,7 @@ fn a_right_click_on_a_commit_or_a_reflog_step_offers_what_its_keys_do() {
     app.cards
         .push(card("beta", Counts::default(), Upstream::None));
     open_view(&mut app);
-    for tab in ['5', '2'] {
+    for tab in ['6', '3'] {
         press(&mut app, KeyCode::Char(tab));
         screen(&mut app, 120, 34);
         let list = app.gui.list_area;
@@ -3328,12 +3329,16 @@ fn a_right_click_on_a_commit_or_a_reflog_step_offers_what_its_keys_do() {
         ];
         // The newest commit of the branch can be amended, a step cannot.
         // It is the first of the repository too: reworded, not dropped.
-        if tab == '2' {
+        if tab == '3' {
             offered.push("Amend\u{2026}");
             offered.push("Revert");
             offered.push("Reword\u{2026}");
         }
         offered.push("Reset to here\u{2026}");
+        // A commit of Commits has tags, a step of the Reflog does not.
+        if tab == '3' {
+            offered.push("Tags\u{2026}");
+        }
         assert_eq!(labels, offered);
         assert_eq!(
             app.repo_view.as_ref().unwrap().selected,
@@ -3371,7 +3376,7 @@ fn a_right_click_on_a_commit_or_a_reflog_step_offers_what_its_keys_do() {
 fn the_menu_of_a_graph_row_applies_its_commit_too() {
     let (mut app, _) = graph_app();
     open_view(&mut app);
-    press(&mut app, KeyCode::Char('3'));
+    press(&mut app, KeyCode::Char('4'));
     crate::app::tests::settle(&mut app, |app| {
         app.repo_view.as_ref().is_some_and(|v| v.graph.is_some())
     });
@@ -3385,8 +3390,12 @@ fn the_menu_of_a_graph_row_applies_its_commit_too() {
     };
     let labels: Vec<String> = menu.shown().iter().map(|i| i.label.clone()).collect();
     assert_eq!(
-        labels[labels.len() - 2..],
-        ["Apply to repositories\u{2026}", "Reset to here\u{2026}"]
+        labels[labels.len() - 3..],
+        [
+            "Apply to repositories\u{2026}",
+            "Reset to here\u{2026}",
+            "Tags\u{2026}"
+        ]
     );
     pick(&mut app, "Apply to repositories\u{2026}");
     assert!(app.repo_view.is_none());
@@ -3433,7 +3442,7 @@ fn shift_r_resets_the_branch_to_the_commit_of_the_row_and_hard_asks_first() {
     // In a rebase the branch is not reset: no key, no entry.
     in_state(&mut app, RepoState::Rebasing);
     open_view(&mut app);
-    press(&mut app, KeyCode::Char('2'));
+    press(&mut app, KeyCode::Char('3'));
     press(&mut app, KeyCode::Char('R'));
     assert_eq!(app.gui.mode, Mode::Board);
     screen(&mut app, 120, 30);
@@ -3494,12 +3503,12 @@ fn shift_r_resets_the_branch_to_the_commit_of_the_row_and_hard_asks_first() {
     // A step of the Reflog and a commit of the Graph take the key too; the
     // menu of a Graph row has the entry after its checkouts.
     in_state(&mut app, RepoState::Normal);
-    press(&mut app, KeyCode::Char('5'));
+    press(&mut app, KeyCode::Char('6'));
     put_cursor(&mut app, "commit (amend)");
     press(&mut app, KeyCode::Char('R'));
     assert_eq!(menu_of(&app).0, "reset to ccccdddd");
     press(&mut app, KeyCode::Esc);
-    press(&mut app, KeyCode::Char('3'));
+    press(&mut app, KeyCode::Char('4'));
     crate::app::tests::settle(&mut app, |app| {
         app.repo_view.as_ref().is_some_and(|v| v.graph.is_some())
     });
@@ -3513,7 +3522,7 @@ fn shift_r_resets_the_branch_to_the_commit_of_the_row_and_hard_asks_first() {
     press(&mut app, KeyCode::Esc);
 
     // A stash is no place for the branch.
-    press(&mut app, KeyCode::Char('4'));
+    press(&mut app, KeyCode::Char('5'));
     put_cursor(&mut app, "stash@{0}");
     press(&mut app, KeyCode::Char('R'));
     assert_eq!(app.gui.mode, Mode::Board);
@@ -3552,7 +3561,7 @@ fn shift_v_reverts_the_commit_of_the_row_at_once_and_a_merge_is_not_offered() {
     // In a rebase nothing is reverted: no key, no entry.
     in_state(&mut app, RepoState::Rebasing);
     open_view(&mut app);
-    press(&mut app, KeyCode::Char('2'));
+    press(&mut app, KeyCode::Char('3'));
     press(&mut app, KeyCode::Char('V'));
     screen(&mut app, 120, 30);
     let list = app.gui.list_area;
@@ -3576,13 +3585,14 @@ fn shift_v_reverts_the_commit_of_the_row_at_once_and_a_merge_is_not_offered() {
     right_click(&mut app, list.x + 1, list.y);
     let offered = labels(&app);
     assert_eq!(
-        offered[offered.len() - 5..],
+        offered[offered.len() - 6..],
         [
             "Amend\u{2026}",
             "Revert",
             "Reword\u{2026}",
             "Drop\u{2026}",
-            "Reset to here\u{2026}"
+            "Reset to here\u{2026}",
+            "Tags\u{2026}"
         ]
     );
     pick(&mut app, "Revert");
@@ -3604,7 +3614,7 @@ fn shift_v_reverts_the_commit_of_the_row_at_once_and_a_merge_is_not_offered() {
     press(&mut app, KeyCode::Esc);
 
     // Nor is a step of the Reflog, though its commit is one of the branch.
-    press(&mut app, KeyCode::Char('5'));
+    press(&mut app, KeyCode::Char('6'));
     press(&mut app, KeyCode::Char('V'));
     screen(&mut app, 120, 30);
     let list = app.gui.list_area;
@@ -3664,7 +3674,7 @@ fn shift_w_rewords_and_shift_d_drops_the_commit_of_the_row_after_asking() {
     // In a rebase nothing is rewritten: no key, no entry.
     in_state(&mut app, RepoState::Rebasing);
     open_view(&mut app);
-    press(&mut app, KeyCode::Char('2'));
+    press(&mut app, KeyCode::Char('3'));
     press(&mut app, KeyCode::Char('W'));
     press(&mut app, KeyCode::Char('D'));
     assert!(!waits(&app));
@@ -3717,13 +3727,14 @@ fn shift_w_rewords_and_shift_d_drops_the_commit_of_the_row_after_asking() {
     menu_of(&mut app, "Older one");
     let offered = labels(&app);
     assert_eq!(
-        offered[offered.len() - 5..],
+        offered[offered.len() - 6..],
         [
             "Revert",
             "Reword\u{2026}",
             "Drop\u{2026}",
             "Fixup into parent\u{2026}",
-            "Reset to here\u{2026}"
+            "Reset to here\u{2026}",
+            "Tags\u{2026}"
         ]
     );
     pick(&mut app, "Drop\u{2026}");
@@ -3775,7 +3786,7 @@ fn shift_w_rewords_and_shift_d_drops_the_commit_of_the_row_after_asking() {
     press(&mut app, KeyCode::Esc);
 
     // Nor is a step of the Reflog, though its commit is one of the branch.
-    press(&mut app, KeyCode::Char('5'));
+    press(&mut app, KeyCode::Char('6'));
     press(&mut app, KeyCode::Char('W'));
     press(&mut app, KeyCode::Char('D'));
     assert!(!waits(&app));
@@ -4027,7 +4038,7 @@ fn shift_m_amends_the_commit_of_the_row_with_what_is_staged() {
     // amended says what is missing; the menu leaves the entry out.
     in_state(&mut app, RepoState::Normal);
     open_view(&mut app);
-    press(&mut app, KeyCode::Char('2'));
+    press(&mut app, KeyCode::Char('3'));
     put_cursor(&mut app, "Merge side");
     press(&mut app, KeyCode::Char('M'));
     assert!(!told(&app));
@@ -4081,11 +4092,12 @@ fn shift_m_amends_the_commit_of_the_row_with_what_is_staged() {
     menu_of(&mut app, "Older one");
     let offered = labels(&app);
     assert_eq!(
-        offered[offered.len() - 3..],
+        offered[offered.len() - 4..],
         [
             "Fixup into parent\u{2026}",
             "Amend with staged",
-            "Reset to here\u{2026}"
+            "Reset to here\u{2026}",
+            "Tags\u{2026}"
         ]
     );
     pick(&mut app, "Amend with staged");
@@ -4132,7 +4144,7 @@ fn shift_m_amends_the_commit_of_the_row_with_what_is_staged() {
     assert!(app.confirm.is_none());
 
     // Nor is a step of the Reflog, though its commit is one of the branch.
-    press(&mut app, KeyCode::Char('5'));
+    press(&mut app, KeyCode::Char('6'));
     press(&mut app, KeyCode::Char('M'));
     assert!(!waits(&app) && !told(&app));
     screen(&mut app, 120, 30);
@@ -4202,7 +4214,7 @@ fn shift_f_melds_the_commit_of_the_row_into_its_parent_with_the_picked_message()
     // In a rebase nothing is melded: no key, no entry.
     in_state(&mut app, RepoState::Rebasing);
     open_view(&mut app);
-    press(&mut app, KeyCode::Char('2'));
+    press(&mut app, KeyCode::Char('3'));
     press(&mut app, KeyCode::Char('F'));
     assert!(!waits(&app));
     menu_of(&mut app, "Fix a typo");
@@ -4272,8 +4284,13 @@ fn shift_f_melds_the_commit_of_the_row_into_its_parent_with_the_picked_message()
     menu_of(&mut app, "Older one");
     let offered = labels(&app);
     assert_eq!(
-        offered[offered.len() - 3..],
-        ["Drop\u{2026}", fixup.as_str(), "Reset to here\u{2026}"]
+        offered[offered.len() - 4..],
+        [
+            "Drop\u{2026}",
+            fixup.as_str(),
+            "Reset to here\u{2026}",
+            "Tags\u{2026}"
+        ]
     );
     pick(&mut app, &fixup);
     asked(&mut app);
@@ -4331,7 +4348,7 @@ fn shift_f_melds_the_commit_of_the_row_into_its_parent_with_the_picked_message()
     }
 
     // Nor is a step of the Reflog, though its commit is one of the branch.
-    press(&mut app, KeyCode::Char('5'));
+    press(&mut app, KeyCode::Char('6'));
     press(&mut app, KeyCode::Char('F'));
     assert!(!waits(&app));
     screen(&mut app, 120, 30);
@@ -4575,7 +4592,7 @@ fn m_lists_the_card_buttons_of_the_repository_view_and_a_digit_runs_one() {
     };
 
     // In the view itself the digits stay the tabs.
-    press(&mut app, KeyCode::Char('2'));
+    press(&mut app, KeyCode::Char('3'));
     assert_eq!(app.repo_view.as_ref().unwrap().tab, RepoTab::Commits);
     assert!(backend.runs.lock().unwrap().is_empty());
 
@@ -5305,4 +5322,157 @@ fn the_teach_box_shows_what_runs_and_settings_switch_it_on_and_show_all_again() 
     settings_to(&mut app, Row::TeachAgain);
     press(&mut app, KeyCode::Enter);
     assert!(app.config.taught.is_empty());
+}
+
+#[test]
+fn the_branches_tab_draws_three_columns_and_tab_moves_between_them() {
+    use super::state::Mode;
+    let (mut app, backend) = repo_app();
+    *backend.branches.lock().unwrap() = Some(crate::app::tests::branches_data());
+    open_view(&mut app);
+    press(&mut app, KeyCode::Char('2'));
+    crate::app::tests::settle(&mut app, |app| {
+        app.repo_view
+            .as_ref()
+            .is_some_and(|v| matches!(v.branches.log, Some(Ok(_))))
+    });
+    let lines = screen(&mut app, 140, 30);
+    assert!(shown(&lines, " 2 Branches "));
+    assert!(shown(&lines, " Local branches "));
+    assert!(shown(&lines, " Commits of main "));
+    assert!(shown(&lines, " origin \u{25be} (o) "));
+    // main is the main branch; topic is behind its upstream.
+    assert!(shown(&lines, "\u{26a0} main"));
+    assert!(shown(&lines, "topic \u{2193}2"));
+    assert!(shown(&lines, "tip of main"));
+    assert!(shown(&lines, "\u{267b} done"));
+    // Space opens the row's menu; Tab goes to the next column.
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char(' '));
+    let Mode::Menu(menu) = &app.gui.mode else {
+        panic!("no menu is open");
+    };
+    assert_eq!(menu.title, "topic");
+    let labels: Vec<String> = menu.shown().iter().map(|i| i.label.clone()).collect();
+    assert_eq!(labels[0], "Fast-forward");
+    assert!(labels.contains(&"Set tag\u{2026}".to_owned()));
+    press(&mut app, KeyCode::Esc);
+    // A commit of the middle column has a menu of its tags.
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char(' '));
+    let Mode::Menu(menu) = &app.gui.mode else {
+        panic!("no menu is open");
+    };
+    assert!(menu.title.starts_with("tags of "), "{}", menu.title);
+    assert_eq!(menu.shown()[0].label, "Set tag\u{2026}");
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::BackTab);
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.gui.branch_column, 2);
+    // The newest first: origin/main, then origin/topic.
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Enter);
+    crate::app::tests::settle(&mut app, |app| {
+        backend.branch_logs.lock().unwrap().len() == 2
+            && app
+                .repo_view
+                .as_ref()
+                .is_some_and(|v| matches!(v.branches.log, Some(Ok(_))))
+    });
+    let lines = screen(&mut app, 140, 30);
+    assert!(shown(&lines, " Commits of origin/topic "));
+    // A commit takes the right column's place until Esc.
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Enter);
+    assert!(app.branch_commit_shown());
+    let lines = screen(&mut app, 140, 30);
+    assert!(shown(&lines, "\u{2190} origin (Esc)"));
+    press(&mut app, KeyCode::Esc);
+    assert!(!app.branch_commit_shown());
+    assert!(app.repo_view.is_some(), "Esc only took the commit away");
+    // o lists the remotes to pick, add and remove.
+    press(&mut app, KeyCode::Char('o'));
+    let Mode::Menu(menu) = &app.gui.mode else {
+        panic!("no menu is open");
+    };
+    let labels: Vec<String> = menu.shown().iter().map(|i| i.label.clone()).collect();
+    assert_eq!(
+        labels,
+        [
+            "origin (shown)",
+            "Add remote\u{2026}",
+            "Remove origin\u{2026}"
+        ]
+    );
+}
+
+#[test]
+fn t_sets_pushes_and_deletes_the_tags_of_a_commit() {
+    use super::state::Mode;
+    use crate::domain::details::parse_log;
+    let (mut app, backend) = repo_app();
+    if let Some(details) = backend.details.lock().unwrap().as_mut() {
+        details.commits = parse_log(
+            "aaaabbbb\taaaabbb\tAda Lovelace\t1700000000\t2023-11-14 22:13\ttag: v0\tFix the thing\n",
+        );
+    }
+    let mut snap = snapshot(Counts::default(), Upstream::None, &["main"]);
+    snap.remotes = vec![crate::domain::remote::Remote {
+        name: "origin".into(),
+        url: "git@github.com:o/r.git".into(),
+    }];
+    *backend.snapshot.lock().unwrap() = Some(snap.clone());
+    app.cards[0].probe = Some(Ok(snap));
+    let ran = |at: usize| backend.runs.lock().unwrap()[at].1.join(" ");
+    let labels = |app: &App| -> Vec<String> {
+        let Mode::Menu(menu) = &app.gui.mode else {
+            panic!("no menu is open");
+        };
+        menu.shown().iter().map(|i| i.label.clone()).collect()
+    };
+    open_view(&mut app);
+    press(&mut app, KeyCode::Char('3'));
+    put_cursor(&mut app, "Fix the thing");
+    press(&mut app, KeyCode::Char('T'));
+    assert_eq!(
+        labels(&app),
+        [
+            "Set tag\u{2026}",
+            "Push tag v0 to origin",
+            "Delete tag v0\u{2026}",
+            "Delete tag v0 on origin\u{2026}",
+            "Delete tag v0 here and on origin\u{2026}",
+        ]
+    );
+    // A name and a message make an annotated tag; it goes to origin too.
+    pick(&mut app, "Set tag\u{2026}");
+    assert!(matches!(app.gui.mode, Mode::Prompt(_)));
+    type_line(&mut app, "v1 First release");
+    press(&mut app, KeyCode::Enter);
+    pick(&mut app, "Set tag v1 and push it to origin");
+    crate::app::tests::settle(&mut app, |_| backend.runs.lock().unwrap().len() >= 2);
+    assert_eq!(ran(0), "tag -a v1 -m First release aaaabbbb");
+    assert_eq!(ran(1), "push origin refs/tags/v1");
+
+    // Deleting asks first.
+    crate::app::tests::settle(&mut app, |app| {
+        app.repo_view.as_ref().is_some_and(|v| v.details.is_some())
+    });
+    put_cursor(&mut app, "Fix the thing");
+    press(&mut app, KeyCode::Char('T'));
+    pick(&mut app, "Delete tag v0 here and on origin\u{2026}");
+    assert!(app.confirm.is_some());
+    let lines = screen(&mut app, 120, 30);
+    assert!(shown(&lines, "Delete the tag v0 here and on origin?"));
+    press(&mut app, KeyCode::Enter);
+    crate::app::tests::settle(&mut app, |_| backend.runs.lock().unwrap().len() >= 4);
+    assert_eq!(ran(2), "push origin --delete refs/tags/v0");
+    assert_eq!(ran(3), "tag -d v0");
+
+    // A right click on a commit offers the tags too.
+    let list = app.gui.list_area;
+    right_click(&mut app, list.x + 1, list.y);
+    assert!(labels(&app).contains(&"Tags\u{2026}".to_owned()));
 }

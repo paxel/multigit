@@ -132,7 +132,7 @@ pub fn drawn_refs(refs: Vec<GraphRef>, now: i64, with_old: bool) -> (Vec<GraphRe
     let old = |r: &GraphRef| {
         r.kind == RefKind::Remote
             && !locals.contains(local_name(&r.name))
-            && now - r.time > OLD_DAYS * 86_400
+            && now.saturating_sub(r.time) > OLD_DAYS * 86_400
     };
     let hidden = refs.iter().filter(|r| old(r)).count();
     if with_old {
@@ -248,7 +248,10 @@ impl GraphRow {
     /// One more than the rightmost lane the row draws in.
     pub fn width(&self) -> usize {
         let others = self.through.iter().chain(&self.into).chain(&self.out);
-        others.copied().fold(self.lane, usize::max) + 1
+        others
+            .copied()
+            .fold(self.lane, usize::max)
+            .saturating_add(1)
     }
 }
 
@@ -263,7 +266,8 @@ pub fn graph_rows(
     let known: HashSet<&str> = commits.iter().map(|c| c.hash.as_str()).collect();
     let mut children: HashMap<&str, usize> = HashMap::new();
     for parent in commits.iter().flat_map(|c| &c.parents) {
-        *children.entry(parent.as_str()).or_default() += 1;
+        let count = children.entry(parent.as_str()).or_default();
+        *count = count.saturating_add(1);
     }
     // Which commit each lane waits for.
     let mut lanes: Vec<Option<&str>> = Vec::new();
@@ -324,13 +328,23 @@ pub fn graph_rows(
     fold(rows, unfolded)
 }
 
+/// The rows of a history with every commit a row of its own: nothing is
+/// folded.
+pub fn unfolded_rows(
+    commits: &[GraphCommit],
+    labels: &HashMap<String, Vec<Label>>,
+) -> Vec<GraphRow> {
+    let all: HashSet<String> = commits.iter().map(|c| c.hash.clone()).collect();
+    graph_rows(commits, labels, &all)
+}
+
 /// The first lane nothing waits in; a new one when all are taken.
 fn free(lanes: &mut Vec<Option<&str>>) -> usize {
     match lanes.iter().position(Option::is_none) {
         Some(lane) => lane,
         None => {
             lanes.push(None);
-            lanes.len() - 1
+            lanes.len().saturating_sub(1)
         }
     }
 }

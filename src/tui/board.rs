@@ -8,12 +8,13 @@ use super::output;
 use super::state::{Mode, Tui, selected_index};
 use super::widgets::{Input, Menu, Spot, Target, button, plain};
 use crate::app::{Card, MarkBy};
-use crate::domain::back::can_go_back;
+use crate::domain::back::{can_go_back, merged_text};
 use crate::domain::board::SortKey;
 use crate::domain::command::{Job, display};
 use crate::domain::naming::title;
 use crate::domain::remote::short_url;
 use crate::domain::repo::Snapshot;
+use crate::domain::services::MergedPr;
 use crate::domain::status::{Head, RepoState, Upstream};
 use crate::domain::sync::can_publish;
 use ratatui::Frame;
@@ -22,7 +23,7 @@ use ratatui::layout::{Constraint, Flex, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// Columns of the Kawaii theme's critters in front of the rows.
 pub const KAWAII_WIDTH: u16 = 16;
@@ -36,7 +37,14 @@ pub const HELP: &[(&str, &str)] = &[
     ("g / G, Home / End", "first / last row"),
     ("space, click", "mark or unmark the row"),
     ("Enter, double click", "open the repository view"),
-    ("  1 .. 5", "tabs Files, Commits, Graph, Stash, Reflog"),
+    (
+        "  1 .. 6",
+        "tabs Files, Branches, Commits, Graph, Stash, Reflog",
+    ),
+    (
+        "  Tab / space / o",
+        "Branches: next column / the row's menu / the remotes",
+    ),
     ("  j / k, Enter", "move / pick or fold (a click too)"),
     ("  J / K, PgDn / PgUp", "scroll the right pane"),
     ("  [ / ]", "back / forward"),
@@ -60,6 +68,10 @@ pub const HELP: &[(&str, &str)] = &[
         "Commits pane: remove the file, folder or lines from the commit",
     ),
     ("  R", "a commit: reset the branch to it (not in Stash)"),
+    (
+        "  T",
+        "a commit of Commits or Graph: set, push and delete its tags",
+    ),
     (
         "  C / S / X",
         "a stopped rebase or the like: continue / skip / abort",
@@ -562,8 +574,12 @@ pub fn tree_text(snap: &Snapshot) -> String {
     text
 }
 
-/// Unpushed and unpulled commits, or why there are none to count.
-pub fn sync_text(snap: &Snapshot) -> String {
+/// Unpushed and unpulled commits, or why there are none to count; a
+/// merged pull request of the branch says so before anything else.
+pub fn sync_text(snap: &Snapshot, merged: Option<&MergedPr>) -> String {
+    if let Some(pr) = merged {
+        return merged_text(pr);
+    }
     match snap.status.upstream {
         Upstream::None => "no upstream".to_owned(),
         Upstream::Gone => "upstream gone".to_owned(),
@@ -622,7 +638,7 @@ fn table_row(app: &App, card: &Card) -> Row<'static> {
                 Cell::from(branch_text(snap)),
                 Cell::from(Span::styled(tag_text(snap), dim())),
                 Cell::from(Span::styled(tree_text(snap), tree_style)),
-                Cell::from(sync_text(snap)),
+                Cell::from(sync_text(snap, card.shown_merged())),
                 Cell::from(Span::styled(last, last_style)),
             ]
         }
@@ -646,8 +662,8 @@ fn draw_table(frame: &mut Frame, app: &mut App, area: Rect) {
         .iter()
         .filter_map(|c| {
             let snap = c.snapshot()?;
-            let width = u16::try_from(cols(&sync_text(snap))).unwrap_or(u16::MAX);
-            Some((c.path.clone(), width, sync_click(&c.path, snap)?))
+            let width = u16::try_from(cols(&sync_text(snap, c.shown_merged()))).unwrap_or(u16::MAX);
+            Some((c.path.clone(), width, sync_click(c, snap)?))
         })
         .collect();
     let kawaii = app.is_kawaii();
@@ -744,14 +760,14 @@ fn draw_table(frame: &mut Frame, app: &mut App, area: Rect) {
     }
 }
 
-/// What a click on the sync text of the row of `path` does: `no upstream`
-/// publishes the branch, `upstream gone` takes the repository back to
-/// main. `None` where the text is only text.
-fn sync_click(path: &Path, snap: &Snapshot) -> Option<Action> {
-    if can_publish(snap) {
-        Some(Action::Publish(path.to_path_buf()))
-    } else if can_go_back(snap) {
-        Some(Action::BackToMain(path.to_path_buf()))
+/// What a click on the sync text of the row of `card` does: `no upstream`
+/// publishes the branch, `upstream gone` or `merged #12` takes the
+/// repository back to main. `None` where the text is only text.
+fn sync_click(card: &Card, snap: &Snapshot) -> Option<Action> {
+    if card.shown_merged().is_none() && can_publish(snap) {
+        Some(Action::Publish(card.path.clone()))
+    } else if can_go_back(snap, card.merged.as_ref()) {
+        Some(Action::BackToMain(card.path.clone()))
     } else {
         None
     }
@@ -827,18 +843,18 @@ pub fn detail_lines(app: &App, card: &Card) -> (Vec<Line<'static>>, Vec<Part>) {
         Span::raw(tree_text(snap)),
         Span::raw("   "),
     ];
-    if let Some(action) = sync_click(&card.path, snap) {
+    if let Some(action) = sync_click(card, snap) {
         // As on the row: a click on `no upstream` publishes the branch,
         // one on `upstream gone` goes back to main.
         parts.push(Part::act(
             u16::try_from(lines.len()).unwrap_or(u16::MAX),
             width_of(&status),
-            cols(&sync_text(snap)),
+            cols(&sync_text(snap, card.shown_merged())),
             MouseButton::Left,
             action,
         ));
     }
-    status.push(Span::raw(sync_text(snap)));
+    status.push(Span::raw(sync_text(snap, card.shown_merged())));
     let (last, style) = last_text(card, app.is_busy(&card.path));
     if !last.is_empty() {
         status.push(Span::styled(format!("   last command: {last}"), style));
@@ -974,19 +990,25 @@ pub fn draw_menu(frame: &mut Frame, menu: &Menu) -> Vec<(u16, usize)> {
     let widest = shown
         .iter()
         .map(|item| item.label.chars().count())
-        .chain([menu.title.chars().count() + 2, 24])
+        .chain([menu.title.chars().count().saturating_add(2), 24])
         .max()
         .unwrap_or(24);
     let screen = frame.area();
-    let width = u16::try_from(widest + 4)
+    let width = u16::try_from(widest.saturating_add(4))
         .unwrap_or(u16::MAX)
         .min(screen.width);
     let filter_lines: u16 = if menu.filter.is_some() { 1 } else { 0 };
-    let room = screen.height.saturating_sub(2 + filter_lines).max(1);
+    let room = screen
+        .height
+        .saturating_sub(filter_lines.saturating_add(2))
+        .max(1);
     let listed = u16::try_from(shown.len().max(1))
         .unwrap_or(u16::MAX)
         .min(room);
-    let height = (listed + 2 + filter_lines).min(screen.height);
+    let height = listed
+        .saturating_add(2)
+        .saturating_add(filter_lines)
+        .min(screen.height);
     let area = Rect {
         x: screen.width.saturating_sub(width) / 2,
         y: screen.height.saturating_sub(height) / 2,
@@ -1084,7 +1106,8 @@ fn draw_cli(frame: &mut Frame, app: &mut App, area: Rect) {
     } else {
         ("Enter: run", "Esc: board")
     };
-    let wide = u16::try_from(enter.len() + esc.len() + 2).unwrap_or(u16::MAX);
+    let wide =
+        u16::try_from(enter.len().saturating_add(esc.len()).saturating_add(2)).unwrap_or(u16::MAX);
     if used.saturating_add(2).saturating_add(wide) <= area.width {
         let room = Rect {
             x: area.right().saturating_sub(wide),
@@ -1095,7 +1118,7 @@ fn draw_cli(frame: &mut Frame, app: &mut App, area: Rect) {
         let room = button(frame, targets, room, enter, vec![plain(KeyCode::Enter)]);
         button(frame, targets, room, esc, vec![plain(KeyCode::Esc)]);
     }
-    let start = u16::try_from(label.chars().count() + 1).unwrap_or(u16::MAX);
+    let start = u16::try_from(label.chars().count().saturating_add(1)).unwrap_or(u16::MAX);
     let x = area
         .x
         .saturating_add(start)
@@ -1116,7 +1139,7 @@ fn draw_cli(frame: &mut Frame, app: &mut App, area: Rect) {
         height,
     };
     let listed = usize::from(height.saturating_sub(2));
-    let selected = popup.selected % rows.len().max(1);
+    let selected = popup.selected.checked_rem(rows.len()).unwrap_or(0);
     let skip = selected.saturating_sub(listed.saturating_sub(1));
     let mut lines: Vec<Line> = rows
         .iter()
@@ -1155,9 +1178,9 @@ fn draw_cli(frame: &mut Frame, app: &mut App, area: Rect) {
     let shown = rows.len().saturating_sub(skip).min(listed);
     for (at, y) in (skip..skip.saturating_add(shown)).zip(popup_area.y.saturating_add(1)..) {
         let (step, steps) = if at < selected {
-            (KeyCode::Up, selected - at)
+            (KeyCode::Up, selected.saturating_sub(at))
         } else {
-            (KeyCode::Down, at - selected)
+            (KeyCode::Down, at.saturating_sub(selected))
         };
         let mut keys = vec![plain(step); steps];
         keys.push(plain(KeyCode::Enter));
@@ -1266,7 +1289,7 @@ fn draw_teach(frame: &mut Frame, app: &mut App) {
         .iter()
         .map(|line| line.width().div_ceil(inner_width).max(1))
         .sum();
-    let wanted = u16::try_from(rows + 3).unwrap_or(u16::MAX);
+    let wanted = u16::try_from(rows.saturating_add(3)).unwrap_or(u16::MAX);
     let height = wanted.min(screen.height);
     let area = Rect {
         x: screen.width.saturating_sub(width) / 2,
@@ -1345,8 +1368,8 @@ fn draw_output(frame: &mut Frame, app: &mut App, area: Rect) {
         top = all.len().saturating_sub(height);
     } else if at < top {
         top = at;
-    } else if at >= top + height {
-        top = at + 1 - height;
+    } else if at >= top.saturating_add(height) {
+        top = at.saturating_add(1).saturating_sub(height);
     }
     let lines: Vec<Line> = all
         .iter()

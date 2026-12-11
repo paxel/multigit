@@ -41,20 +41,20 @@ pub fn ticket_key(text: &str) -> Option<std::ops::Range<usize>> {
     let alnum = |at: usize| bytes.get(at).is_some_and(u8::is_ascii_alphanumeric);
     for start in 0..bytes.len() {
         let first = bytes.get(start).is_some_and(u8::is_ascii_alphabetic);
-        if !first || (start > 0 && alnum(start - 1)) {
+        if !first || start.checked_sub(1).is_some_and(alnum) {
             continue;
         }
-        let mut at = start + 1;
+        let mut at = start.saturating_add(1);
         while alnum(at) {
-            at += 1;
+            at = at.saturating_add(1);
         }
-        if at - start < 2 || bytes.get(at) != Some(&b'-') {
+        if at.saturating_sub(start) < 2 || bytes.get(at) != Some(&b'-') {
             continue;
         }
-        let digits = at + 1;
+        let digits = at.saturating_add(1);
         let mut end = digits;
         while bytes.get(end).is_some_and(u8::is_ascii_digit) {
-            end += 1;
+            end = end.saturating_add(1);
         }
         if end > digits && !alnum(end) {
             return Some(start..end);

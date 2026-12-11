@@ -4,6 +4,7 @@
 
 pub mod actions;
 pub mod board;
+pub mod branches;
 pub mod card_menu;
 pub mod cli;
 pub mod clipboard;

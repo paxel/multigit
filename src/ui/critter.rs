@@ -18,7 +18,7 @@ pub const HOP_HEIGHT: f32 = 34.0;
 /// its face, when it is near enough to be looked at.
 pub fn paint(painter: &Painter, feet: Pos2, critter: &Critter, pose: &Pose, look: Option<Vec2>) {
     let (r, g, b) = PASTELS
-        .get(critter.color % PASTELS.len())
+        .get(critter.color.checked_rem(PASTELS.len()).unwrap_or(0))
         .copied()
         .unwrap_or((255, 255, 255));
     let fur = Color32::from_rgb(r, g, b);
@@ -31,7 +31,7 @@ pub fn paint(painter: &Painter, feet: Pos2, critter: &Critter, pose: &Pose, look
     } else {
         vec2(11.0, 9.5 * pose.squash)
     };
-    let center = feet - vec2(-pose.sway * 2.0, radius.y);
+    let center = offset(feet, pose.sway * 2.0, -radius.y);
     let top = center.y - radius.y;
 
     // The tail, behind the body.
@@ -42,8 +42,8 @@ pub fn paint(painter: &Painter, feet: Pos2, critter: &Critter, pose: &Pose, look
         }
         Species::Cat => {
             let from = pos2(center.x + radius.x - 2.0, feet.y - 3.0);
-            let bend = from + vec2(6.0, -3.0);
-            let tip = from + vec2(5.0, if pose.curled { -4.0 } else { -11.0 });
+            let bend = offset(from, 6.0, -3.0);
+            let tip = offset(from, 5.0, if pose.curled { -4.0 } else { -11.0 });
             painter.line(vec![from, bend, tip], Stroke::new(3.0, fur));
             painter.line(vec![from, bend, tip], Stroke::new(1.0, line));
         }
@@ -63,7 +63,11 @@ pub fn paint(painter: &Painter, feet: Pos2, critter: &Critter, pose: &Pose, look
                 let ear = vec2(2.6, length);
                 painter.add(Shape::ellipse_filled(at, ear, fur));
                 painter.add(Shape::ellipse_stroke(at, ear, outline));
-                painter.add(Shape::ellipse_filled(at, ear * 0.45, KAWAII_PINK));
+                painter.add(Shape::ellipse_filled(
+                    at,
+                    vec2(ear.x * 0.45, ear.y * 0.45),
+                    KAWAII_PINK,
+                ));
             }
             Species::Cat => {
                 let height = 7.0 - 5.0 * hang;
@@ -84,35 +88,45 @@ pub fn paint(painter: &Painter, feet: Pos2, critter: &Critter, pose: &Pose, look
     painter.add(Shape::ellipse_stroke(center, radius, outline));
 
     // The face: eyes, cheeks, nose.
-    let glance = look.map_or(Vec2::ZERO, |to| to.normalized() * 1.2);
+    let glance = look.map_or(Vec2::ZERO, |to| {
+        let unit = to.normalized();
+        vec2(unit.x * 1.2, unit.y * 1.2)
+    });
     for side in [-1.0_f32, 1.0] {
-        let eye = center + vec2(side * 4.0, -1.0);
+        let eye = offset(center, side * 4.0, -1.0);
         match pose.eyes {
             Eyes::Open => {
-                painter.circle_filled(eye + glance, 1.6, dark);
+                painter.circle_filled(offset(eye, glance.x, glance.y), 1.6, dark);
             }
             Eyes::Up => {
-                painter.circle_filled(eye + vec2(0.0, -1.8), 1.6, dark);
+                painter.circle_filled(offset(eye, 0.0, -1.8), 1.6, dark);
             }
             Eyes::Closed => {
-                let half = vec2(1.8, 0.0);
-                painter.line_segment([eye - half, eye + half], Stroke::new(1.2, dark));
+                painter.line_segment(
+                    [offset(eye, -1.8, 0.0), offset(eye, 1.8, 0.0)],
+                    Stroke::new(1.2, dark),
+                );
             }
         }
-        let cheek = center + vec2(side * 7.0, 2.5);
+        let cheek = offset(center, side * 7.0, 2.5);
         painter.circle_filled(cheek, 1.8, KAWAII_PINK.gamma_multiply(0.6));
     }
-    painter.circle_filled(center + vec2(0.0, 1.8), 0.9, KAWAII_PINK);
+    painter.circle_filled(offset(center, 0.0, 1.8), 0.9, KAWAII_PINK);
 
     if pose.curled {
         let font = egui::FontId::proportional(10.0);
-        let at = center + vec2(12.0, -12.0);
+        let at = offset(center, 12.0, -12.0);
         painter.text(at, egui::Align2::CENTER_CENTER, "z", font, line);
     }
     if let Some(risen) = pose.heart {
-        let at = feet - vec2(0.0, HEIGHT + 6.0 + risen * 20.0);
+        let at = offset(feet, 0.0, -(HEIGHT + 6.0 + risen * 20.0));
         let color = KAWAII_PINK.gamma_multiply(1.0 - risen);
         let font = egui::FontId::proportional(14.0);
         painter.text(at, egui::Align2::CENTER_CENTER, HEART, font, color);
     }
+}
+
+/// `p` moved by `dx` and `dy`.
+fn offset(p: Pos2, dx: f32, dy: f32) -> Pos2 {
+    pos2(p.x + dx, p.y + dy)
 }

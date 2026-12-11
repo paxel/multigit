@@ -3,19 +3,23 @@
 //! rule of the automatic ones: no program the repository's own config names
 //! is run for a diff or a signature.
 
+use crate::domain::branches::{
+    BRANCH_FORMAT, BRANCH_LOG_LIMIT, BranchesData, Read, parse_branch_refs,
+};
 use crate::domain::details::{
     COMMIT_FORMAT, ChangeKind, Details, DiffTarget, LOG_DATE, LOG_FORMAT, LOG_NAMES, LOG_PAGE,
     LogEntry, REFLOG_FORMAT, REFLOG_LIMIT, STASH_FORMAT, cut_diff, parse_branches, parse_changes,
     parse_log, parse_reflog, parse_stashes,
 };
 use crate::domain::graph::{
-    GRAPH_FORMAT, GRAPH_LIMIT, GraphData, REF_FORMAT, RefKind, drawn_refs, parse_graph_log,
-    parse_refs,
+    GRAPH_FORMAT, GRAPH_LIMIT, GraphCommit, GraphData, REF_FORMAT, RefKind, drawn_refs,
+    parse_graph_log, parse_refs,
 };
 use crate::domain::output::ProcessOutput;
 use crate::domain::staging::parse_states;
 use crate::domain::status::{Head, parse_porcelain_v2};
 use crate::infrastructure::git::GitRunner;
+use std::collections::HashSet;
 use std::path::Path;
 
 /// Options of every diff: no external diff program, no textconv filter, no
@@ -118,6 +122,76 @@ pub fn graph(
         hidden,
         cut,
     })
+}
+
+/// The branches of the Branches tab of the repository at `dir`.
+pub fn branches(runner: &GitRunner, dir: &Path) -> Result<BranchesData, String> {
+    let refs = stdout(
+        runner,
+        dir,
+        &["for-each-ref", BRANCH_FORMAT, "refs/heads", "refs/remotes"],
+    )?;
+    let remotes = stdout(runner, dir, &["remote"])?;
+    let current = stdout(runner, dir, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .ok()
+        .map(|out| out.trim().to_owned())
+        .filter(|name| !name.is_empty());
+    let read = |merged: &HashSet<String>| {
+        parse_branch_refs(&Read {
+            refs: &refs,
+            remotes: &remotes,
+            merged,
+            current: current.as_deref(),
+        })
+    };
+    // What is merged is known once the main branch is.
+    let mut data = read(&HashSet::new());
+    if let Some(main) = data.main.clone() {
+        let merged: HashSet<String> = stdout(
+            runner,
+            dir,
+            &[
+                "for-each-ref",
+                "--format=%(refname)",
+                "--merged",
+                &format!("refs/remotes/{main}"),
+                "refs/heads",
+                "refs/remotes",
+            ],
+        )
+        .map(|out| out.lines().map(str::to_owned).collect())
+        .unwrap_or_default();
+        data = read(&merged);
+    }
+    let names = stdout(
+        runner,
+        dir,
+        &[
+            "for-each-ref",
+            REF_FORMAT,
+            "refs/heads",
+            "refs/remotes",
+            "refs/tags",
+        ],
+    )?;
+    data.refs = parse_refs(&names);
+    Ok(data)
+}
+
+/// The history of the branch `name` (a local or a remote one), newest
+/// first, as the graph reads it.
+pub fn branch_log(runner: &GitRunner, dir: &Path, name: &str) -> Result<Vec<GraphCommit>, String> {
+    let limit = format!("-{BRANCH_LOG_LIMIT}");
+    let args = [
+        "log",
+        "--topo-order",
+        &limit,
+        "--no-show-signature",
+        GRAPH_FORMAT,
+        name,
+        "--",
+    ];
+    stdout(runner, dir, &args).map(|out| parse_graph_log(&out))
 }
 
 /// The lists of the view for the repository at `dir`, with at least the
@@ -457,6 +531,41 @@ mod tests {
         let commit = ways.last().unwrap();
         assert!(run(&commit.args).success());
         assert_eq!(repo.git(&["branch", "--show-current"]).trim(), "");
+    }
+
+    #[test]
+    fn branches_are_read_with_upstreams_the_main_branch_and_what_is_merged() {
+        let remote = TestRepo::bare();
+        let pusher = TestRepo::clone_of(&remote);
+        pusher.commit("a.txt", "one\n");
+        pusher.git(&["push", "-q", "origin", "HEAD:main"]);
+        pusher.git(&["push", "-q", "origin", "HEAD:done"]);
+        pusher.git(&["checkout", "-q", "-b", "topic"]);
+        pusher.commit("b.txt", "two\n");
+        pusher.git(&["push", "-q", "origin", "topic"]);
+        let repo = TestRepo::clone_of(&remote);
+        repo.git(&["remote", "set-head", "origin", "main"]);
+        repo.git(&["switch", "-q", "--track", "origin/topic"]);
+        repo.commit("c.txt", "three\n");
+        repo.git(&["branch", "lone"]);
+        let runner = isolated_runner();
+        let data = branches(&runner, repo.path()).unwrap();
+        assert_eq!(data.remotes, ["origin"]);
+        assert_eq!(data.main.as_deref(), Some("origin/main"));
+        let topic = data.local("topic").unwrap();
+        assert!(topic.current);
+        assert_eq!(data.locals[0].name, "topic");
+        assert_eq!((topic.ahead, topic.behind), (1, 0));
+        assert_eq!(topic.upstream.as_deref(), Some("origin/topic"));
+        assert!(data.local("lone").unwrap().upstream.is_none());
+        let done = data.remote_branch("origin/done").unwrap();
+        assert!(done.merged && done.tracked_by.is_none());
+        assert!(data.remote_branch("origin/main").unwrap().main);
+        assert!(!data.remote_branch("origin/topic").unwrap().merged);
+        assert!(data.refs.iter().any(|r| r.name == "topic"));
+        let log = branch_log(&runner, repo.path(), "origin/topic").unwrap();
+        assert_eq!(log.len(), 2);
+        assert_eq!(log[0].subject, "b.txt");
     }
 
     #[test]

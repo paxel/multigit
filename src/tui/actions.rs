@@ -89,6 +89,21 @@ pub enum Action {
     /// Give the keys to the repository view's right pane and pick this row
     /// of it.
     PaneRow(usize),
+    /// What a branch's menu entry in the Branches tab says.
+    Branch(crate::domain::branches::BranchAct),
+    /// Show the branches of this remote in the Branches tab.
+    PickRemote(String),
+    /// Ask for the name and URL of a new remote.
+    StartAddRemote,
+    /// Remove this remote, after asking.
+    RemoveRemote(String),
+    /// Rename the local branch to the new name; with `true` its remote
+    /// branch too.
+    RenameBranch(String, String, bool),
+    /// What a tag entry says.
+    Tag(crate::domain::tags::TagAct),
+    /// Set the tag on the commit, with its message; with `true` push it too.
+    SetTag(String, String, String, bool),
 }
 
 /// What a line typed into a [`Prompt`] is for.
@@ -106,6 +121,12 @@ pub enum PromptFor {
     Stash(String),
     /// The editor command.
     Editor,
+    /// The new name of this local branch.
+    RenameBranch(String),
+    /// A new remote: its name and URL, a space between.
+    AddRemote,
+    /// A new tag on this commit: its name, then its message.
+    SetTag(String),
 }
 
 /// A question that wants a line of text.
@@ -135,6 +156,16 @@ pub fn answer(app: &mut App, purpose: PromptFor, text: &str) {
             }
         }
         PromptFor::Stash(path) => app.stash_files(&path, text),
+        PromptFor::RenameBranch(old) => renamed(app, &old, text),
+        PromptFor::SetTag(hash) => tag_named(app, &hash, text),
+        PromptFor::AddRemote => {
+            let mut parts = text.split_whitespace();
+            let (name, url) = (
+                parts.next().unwrap_or_default(),
+                parts.next().unwrap_or_default(),
+            );
+            app.add_remote(name, url);
+        }
         PromptFor::Editor => app.config.editor = text.trim().to_owned(),
         PromptFor::AddFolder => {
             if text.trim().is_empty() {
@@ -244,6 +275,94 @@ pub fn perform(app: &mut App, action: Action) {
         Action::Reset(mode, hash) => app.reset_to(mode, &hash),
         Action::Key(code) => super::repo::key(app, super::widgets::plain(code)),
         Action::PaneRow(index) => super::repo::pick_pane_row(app, index),
+        Action::Branch(act) => super::branches::act(app, act),
+        Action::PickRemote(remote) => app.pick_remote(&remote),
+        Action::StartAddRemote => {
+            app.gui.mode = Mode::Prompt(Prompt {
+                title: "add remote: name and URL, like upstream https://host/repo.git".to_owned(),
+                input: Input::default(),
+                purpose: PromptFor::AddRemote,
+            });
+        }
+        Action::RemoveRemote(remote) => app.remove_remote(&remote),
+        Action::RenameBranch(old, new, remote_too) => app.rename_branch(&old, &new, remote_too),
+        Action::Tag(crate::domain::tags::TagAct::Set(hash)) => {
+            let short: String = hash.chars().take(7).collect();
+            app.gui.mode = Mode::Prompt(Prompt {
+                title: format!("tag {short}: name, then the message (none: a lightweight tag)"),
+                input: Input::default(),
+                purpose: PromptFor::SetTag(hash),
+            });
+        }
+        Action::Tag(tag_act) => app.tag_act(tag_act),
+        Action::SetTag(hash, name, message, push) => app.set_tag(&hash, &name, &message, push),
+    }
+}
+
+/// The tag entries of the commit `hash`, as menu items.
+pub fn tag_items(app: &App, hash: &str) -> Vec<Item> {
+    app.tag_entries_of(hash)
+        .into_iter()
+        .map(|e| Item::new(e.label, Action::Tag(e.act)))
+        .collect()
+}
+
+/// The name and message of a new tag were typed: with a remote, a menu
+/// asks whether it goes there too.
+fn tag_named(app: &mut App, hash: &str, text: &str) {
+    let text = text.trim();
+    let (name, message) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+    let (hash, name, message) = (hash.to_owned(), name.to_owned(), message.trim().to_owned());
+    match app.view_tag_remote() {
+        Some(remote) if crate::domain::tags::bad_tag(&name).is_none() => {
+            let items = vec![
+                Item::new(
+                    format!("Set tag {name} here only"),
+                    Action::SetTag(hash.clone(), name.clone(), message.clone(), false),
+                ),
+                Item::new(
+                    format!("Set tag {name} and push it to {remote}"),
+                    Action::SetTag(hash, name.clone(), message, true),
+                ),
+            ];
+            app.gui.mode = Mode::Menu(Menu::new(format!("tag {name}"), items));
+        }
+        _ => app.set_tag(&hash, &name, &message, false),
+    }
+}
+
+/// "Rename…" on a local branch: the question for its new name.
+pub fn start_rename(app: &mut App, old: &str) {
+    app.gui.mode = Mode::Prompt(Prompt {
+        title: format!("rename {old} to"),
+        input: Input::new(old.to_owned()),
+        purpose: PromptFor::RenameBranch(old.to_owned()),
+    });
+}
+
+/// The new name of `old` was typed: a branch with an upstream asks
+/// whether the remote branch is renamed too.
+fn renamed(app: &mut App, old: &str, new: &str) {
+    let upstream = app
+        .branches_data()
+        .and_then(|d| d.local(old))
+        .and_then(|b| b.upstream.clone());
+    match upstream {
+        Some(upstream) => {
+            let (old, new) = (old.to_owned(), new.trim().to_owned());
+            let items = vec![
+                Item::new(
+                    format!("Rename here only ({upstream} keeps its name)"),
+                    Action::RenameBranch(old.clone(), new.clone(), false),
+                ),
+                Item::new(
+                    format!("Rename {upstream} too"),
+                    Action::RenameBranch(old, new, true),
+                ),
+            ];
+            app.gui.mode = Mode::Menu(Menu::new("the remote branch keeps its old name", items));
+        }
+        None => app.rename_branch(old, new, false),
     }
 }
 

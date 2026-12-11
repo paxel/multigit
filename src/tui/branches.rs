@@ -1,0 +1,525 @@
+//! The Branches tab in the terminal
+//! ([mgit-1069](https://github.com/paxel/multigit/issues/153)): three
+//! columns, the local branches, the commits of the picked branch, and the
+//! remote branches of one remote or the picked commit. Tab moves between
+//! the columns.
+
+use super::App;
+use super::actions::{Action, copy};
+use super::graph::{gutter, lane_color};
+use super::repo::MouseAt;
+use super::state::Mode;
+use super::widgets::{Item, Menu};
+use crate::app::BranchPick;
+use crate::domain::branches::{BranchAct, BranchEntry, Tint, sign};
+use crate::domain::details::DiffTarget;
+use crate::domain::graph::{GraphRow, LabelKind, RowKind, labels, unfolded_rows};
+use ratatui::Frame;
+use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Paragraph};
+
+/// The columns: local branches, commits, remote branches.
+pub const LOCAL: usize = 0;
+pub const COMMITS: usize = 1;
+pub const REMOTE: usize = 2;
+
+/// What a row of a column stands for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    Nothing,
+    Local(String),
+    Commit(String),
+    Remote(String),
+}
+
+/// One row of a column.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Row {
+    pub line: Line<'static>,
+    pub target: Target,
+}
+
+fn dim() -> Style {
+    Style::new().fg(Color::DarkGray)
+}
+
+fn note(text: impl Into<String>) -> Row {
+    Row {
+        line: Line::styled(text.into(), dim()),
+        target: Target::Nothing,
+    }
+}
+
+fn tint_color(tint: Tint) -> Color {
+    match tint {
+        Tint::Green => Color::Green,
+        Tint::Blue => Color::Blue,
+        Tint::Red => Color::Red,
+    }
+}
+
+fn name_spans(sign: Option<&str>, name: &str, tint: Tint, current: bool) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    if let Some(sign) = sign {
+        spans.push(Span::styled(
+            format!("{sign} "),
+            Style::new().fg(Color::Yellow),
+        ));
+    }
+    let mut style = Style::new().fg(tint_color(tint));
+    if current {
+        style = style.add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
+    }
+    spans.push(Span::styled(name.to_owned(), style));
+    spans
+}
+
+/// The rows of a column.
+pub fn rows(app: &App, column: usize) -> Vec<Row> {
+    let Some(view) = &app.repo_view else {
+        return Vec::new();
+    };
+    let data = match &view.branches.data {
+        None => return vec![note("loading")],
+        Some(Err(error)) => {
+            return vec![Row {
+                line: Line::styled(error.clone(), Style::new().fg(Color::Red)),
+                target: Target::Nothing,
+            }];
+        }
+        Some(Ok(data)) => data,
+    };
+    match column {
+        LOCAL => {
+            let mut out = Vec::new();
+            if let Some(detached) = app.view_detached() {
+                out.push(Row {
+                    line: Line::styled(
+                        detached.replace("detached at", "detached @"),
+                        Style::new().fg(Color::Yellow),
+                    ),
+                    target: Target::Nothing,
+                });
+            }
+            if data.locals.is_empty() {
+                out.push(note("no branches yet"));
+            }
+            for branch in &data.locals {
+                let mut spans = name_spans(
+                    sign(branch.main, branch.merged),
+                    &branch.name,
+                    branch.tint(),
+                    branch.current,
+                );
+                let mut after = branch.arrows();
+                if branch.current && app.view_dirty() {
+                    after = format!("{after} (dirty)").trim().to_owned();
+                }
+                if !after.is_empty() {
+                    spans.push(Span::styled(format!(" {after}"), dim()));
+                }
+                out.push(Row {
+                    line: Line::from(spans),
+                    target: Target::Local(branch.name.clone()),
+                });
+            }
+            out
+        }
+        COMMITS => {
+            let log = match &view.branches.log {
+                None => return vec![note("loading")],
+                Some(Err(error)) => {
+                    return vec![Row {
+                        line: Line::styled(error.clone(), Style::new().fg(Color::Red)),
+                        target: Target::Nothing,
+                    }];
+                }
+                Some(Ok(log)) => log,
+            };
+            let head = data.current().map(|b| b.name.as_str());
+            let names = labels(&data.refs, head);
+            let rows = unfolded_rows(log, &names);
+            if rows.is_empty() {
+                return vec![note("no commits yet")];
+            }
+            let lanes = rows.iter().map(GraphRow::width).max().unwrap_or(1);
+            rows.iter()
+                .filter_map(|entry| {
+                    let RowKind::Commit {
+                        hash,
+                        subject,
+                        labels,
+                        ..
+                    } = &entry.kind
+                    else {
+                        return None;
+                    };
+                    let mut spans = vec![Span::styled(
+                        gutter(entry, lanes),
+                        Style::new().fg(lane_color(entry.lane)),
+                    )];
+                    for label in labels {
+                        let color = match label.kind {
+                            LabelKind::Local | LabelKind::Both => lane_color(entry.lane),
+                            LabelKind::Remote => Color::DarkGray,
+                            LabelKind::Tag => Color::Yellow,
+                        };
+                        spans.push(Span::styled(
+                            format!("({}) ", label.text),
+                            Style::new().fg(color),
+                        ));
+                    }
+                    spans.push(Span::raw(subject.clone()));
+                    Some(Row {
+                        line: Line::from(spans),
+                        target: Target::Commit(hash.clone()),
+                    })
+                })
+                .collect()
+        }
+        _ => {
+            let Some(remote) = view.branches.remote.as_deref() else {
+                return vec![note("This repository has no remote.")];
+            };
+            let out: Vec<Row> = data
+                .of_remote(remote)
+                .map(|branch| Row {
+                    line: Line::from(name_spans(
+                        sign(branch.main, branch.merged),
+                        &branch.branch,
+                        branch.tint(),
+                        false,
+                    )),
+                    target: Target::Remote(branch.name.clone()),
+                })
+                .collect();
+            if out.is_empty() {
+                return vec![note("no branches: fetch the remote")];
+            }
+            out
+        }
+    }
+}
+
+fn cursor(app: &App, column: usize, count: usize) -> usize {
+    app.gui
+        .branch_cursor
+        .get(column)
+        .copied()
+        .unwrap_or(0)
+        .min(count.saturating_sub(1))
+}
+
+fn set_cursor(app: &mut App, column: usize, at: usize) {
+    if let Some(place) = app.gui.branch_cursor.get_mut(column) {
+        *place = at;
+    }
+}
+
+/// Pick what the row stands for.
+fn pick(app: &mut App, target: &Target) {
+    match target {
+        Target::Nothing => {}
+        Target::Local(name) => app.pick_branch(BranchPick::Local(name.clone())),
+        Target::Remote(name) => app.pick_branch(BranchPick::Remote(name.clone())),
+        Target::Commit(hash) => {
+            app.select_in_repo_view(DiffTarget::Commit(hash.clone()));
+            app.gui.pane_scroll = 0;
+        }
+    }
+}
+
+/// A menu of branch entries.
+fn entries_menu(title: String, entries: Vec<BranchEntry>) -> Menu {
+    let items = entries
+        .into_iter()
+        .map(|e| Item::new(e.label, Action::Branch(e.act)))
+        .collect();
+    Menu::new(title, items)
+}
+
+/// The menu of a row, if it has one.
+fn menu_of(app: &App, target: &Target) -> Option<Menu> {
+    match target {
+        Target::Local(name) => {
+            let mut menu = entries_menu(name.clone(), app.local_branch_entries(name));
+            if let Some(branch) = app.branches_data().and_then(|d| d.local(name)) {
+                menu.items
+                    .extend(super::actions::tag_items(app, &branch.hash));
+            }
+            Some(menu)
+        }
+        Target::Remote(name) => {
+            let mut menu = entries_menu(name.clone(), app.remote_branch_entries(name));
+            if let Some(branch) = app.branches_data().and_then(|d| d.remote_branch(name)) {
+                menu.items
+                    .extend(super::actions::tag_items(app, &branch.hash));
+            }
+            Some(menu)
+        }
+        Target::Commit(hash) => {
+            let short: String = hash.chars().take(10).collect();
+            let items = super::actions::tag_items(app, hash);
+            Some(Menu::new(format!("tags of {short}"), items))
+        }
+        Target::Nothing => None,
+    }
+}
+
+/// The remotes to pick from, and adding and removing one.
+pub fn remote_menu(app: &App) -> Menu {
+    let shown = app
+        .repo_view
+        .as_ref()
+        .and_then(|v| v.branches.remote.clone());
+    let mut items: Vec<Item> = app
+        .branches_data()
+        .map(|d| d.remotes.clone())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|remote| {
+            let label = if Some(&remote) == shown.as_ref() {
+                format!("{remote} (shown)")
+            } else {
+                remote.clone()
+            };
+            Item::new(label, Action::PickRemote(remote))
+        })
+        .collect();
+    items.push(Item::new("Add remote\u{2026}", Action::StartAddRemote));
+    if let Some(remote) = shown {
+        items.push(Item::new(
+            format!("Remove {remote}\u{2026}"),
+            Action::RemoveRemote(remote),
+        ));
+    }
+    Menu::new("remotes", items)
+}
+
+/// The remote branches the local branch `local` can track.
+pub fn upstream_menu(app: &App, local: &str) -> Menu {
+    let items = app
+        .upstream_choices()
+        .into_iter()
+        .map(|upstream| {
+            Item::new(
+                upstream.clone(),
+                Action::Branch(BranchAct::SetUpstream(local.to_owned(), upstream)),
+            )
+        })
+        .collect();
+    Menu::new(format!("upstream of {local}"), items).filtered("no remote branch")
+}
+
+/// A branch entry picked in a menu: the ones the terminal does itself, and
+/// the rest by the app.
+pub fn act(app: &mut App, act: BranchAct) {
+    match act {
+        BranchAct::PickUpstream(local) => app.gui.mode = Mode::Menu(upstream_menu(app, &local)),
+        BranchAct::CopyName(name) => copy(app, name),
+        BranchAct::Rename(old) => super::actions::start_rename(app, &old),
+        other => app.branch_act(other),
+    }
+}
+
+/// A key in the Branches tab; `false` leaves it to the view.
+pub fn key(app: &mut App, key: KeyEvent) -> bool {
+    let column = app.gui.branch_column.min(REMOTE);
+    let all = rows(app, column);
+    let at = cursor(app, column, all.len());
+    let last = all.len().saturating_sub(1);
+    match key.code {
+        KeyCode::Esc if app.branch_commit_shown() => app.close_branch_commit(),
+        KeyCode::Tab => app.gui.branch_column = column.saturating_add(1) % 3,
+        KeyCode::BackTab => app.gui.branch_column = column.saturating_add(2) % 3,
+        KeyCode::Char('j') | KeyCode::Down => {
+            set_cursor(app, column, at.saturating_add(1).min(last))
+        }
+        KeyCode::Char('k') | KeyCode::Up => set_cursor(app, column, at.saturating_sub(1)),
+        KeyCode::Char('g') | KeyCode::Home => set_cursor(app, column, 0),
+        KeyCode::Char('G') | KeyCode::End => set_cursor(app, column, last),
+        KeyCode::Enter => {
+            if let Some(row) = all.get(at) {
+                pick(app, &row.target.clone());
+            }
+        }
+        KeyCode::Char(' ') => {
+            if let Some(menu) = all.get(at).and_then(|row| menu_of(app, &row.target)) {
+                app.gui.mode = Mode::Menu(menu);
+            }
+        }
+        KeyCode::Char('o') => app.gui.mode = Mode::Menu(remote_menu(app)),
+        _ => return false,
+    }
+    true
+}
+
+/// A click, right click or wheel in one of the columns; `false` when the
+/// pointer is in none.
+pub fn mouse(app: &mut App, x: u16, y: u16, kind: MouseAt) -> bool {
+    let Some(column) = app
+        .gui
+        .branch_areas
+        .iter()
+        .position(|area| area.contains((x, y).into()))
+    else {
+        // The remote's name over the right column picks the remote.
+        if kind == MouseAt::Click && app.gui.branch_heading.contains((x, y).into()) {
+            if app.branch_commit_shown() {
+                app.close_branch_commit();
+            } else {
+                app.gui.mode = Mode::Menu(remote_menu(app));
+            }
+            return true;
+        }
+        return false;
+    };
+    // The picked commit's pane takes no pick of its own here.
+    if column == REMOTE && app.branch_commit_shown() {
+        match kind {
+            MouseAt::Down => app.gui.pane_scroll = app.gui.pane_scroll.saturating_add(3),
+            MouseAt::Up => app.gui.pane_scroll = app.gui.pane_scroll.saturating_sub(3),
+            _ => {}
+        }
+        return true;
+    }
+    let all = rows(app, column);
+    let top = app.gui.branch_tops.get(column).copied().unwrap_or(0);
+    let area = app
+        .gui
+        .branch_areas
+        .get(column)
+        .copied()
+        .unwrap_or_default();
+    let index = top.saturating_add(usize::from(y.saturating_sub(area.y)));
+    let at = cursor(app, column, all.len());
+    let last = all.len().saturating_sub(1);
+    app.gui.branch_column = column;
+    match kind {
+        MouseAt::Click => {
+            if let Some(row) = all.get(index) {
+                set_cursor(app, column, index);
+                pick(app, &row.target.clone());
+            }
+        }
+        MouseAt::RightClick => {
+            if let Some(row) = all.get(index) {
+                set_cursor(app, column, index);
+                if let Some(menu) = menu_of(app, &row.target) {
+                    app.gui.mode = Mode::Menu(menu);
+                }
+            }
+        }
+        MouseAt::Down => set_cursor(app, column, at.saturating_add(3).min(last)),
+        MouseAt::Up => set_cursor(app, column, at.saturating_sub(3)),
+    }
+    true
+}
+
+/// Draw the three columns into `body`.
+pub fn draw(frame: &mut Frame, app: &mut App, body: Rect) {
+    let Some(view) = app.repo_view.clone() else {
+        return;
+    };
+    let areas = Layout::horizontal([
+        Constraint::Percentage(25),
+        Constraint::Percentage(40),
+        Constraint::Percentage(35),
+    ])
+    .split(body);
+    let focus = app.gui.branch_column.min(REMOTE);
+    let commit_shown = app.branch_commit_shown();
+    let remote = view
+        .branches
+        .remote
+        .clone()
+        .unwrap_or_else(|| "no remote".to_owned());
+    let pick_name = view
+        .branches
+        .pick
+        .as_ref()
+        .map(|p| p.name().to_owned())
+        .unwrap_or_default();
+    let headings = [
+        " Local branches ".to_owned(),
+        format!(" Commits of {pick_name} "),
+        if commit_shown {
+            format!(" \u{2190} {remote} (Esc) ")
+        } else {
+            format!(" {remote} \u{25be} (o) ")
+        },
+    ];
+    for (column, area) in areas.iter().enumerate() {
+        let border = if column == focus {
+            Style::new().fg(Color::Cyan)
+        } else {
+            dim()
+        };
+        let mut borders = Borders::TOP;
+        if column < REMOTE {
+            borders |= Borders::RIGHT;
+        }
+        let heading = headings.get(column).cloned().unwrap_or_default();
+        let block = Block::new()
+            .borders(borders)
+            .border_style(border)
+            .title(Line::styled(heading.clone(), border));
+        let inner = block.inner(*area);
+        if column == REMOTE {
+            let width = u16::try_from(heading.chars().count()).unwrap_or(u16::MAX);
+            app.gui.branch_heading = Rect::new(area.x, area.y, width.min(area.width), 1);
+        }
+        if column == REMOTE && commit_shown {
+            let pane = super::repo::pane_rows(&view);
+            let room = usize::from(inner.height);
+            let scroll = app.gui.pane_scroll.min(pane.len().saturating_sub(room));
+            app.gui.pane_scroll = scroll;
+            let shown: Vec<Line> = pane
+                .into_iter()
+                .skip(scroll)
+                .take(room)
+                .map(|row| row.line)
+                .collect();
+            frame.render_widget(Paragraph::new(shown).block(block), *area);
+        } else {
+            let all = rows(app, column);
+            let at = cursor(app, column, all.len());
+            let height = usize::from(inner.height.max(1));
+            let top = at.saturating_sub(height.saturating_sub(1));
+            let picked = |target: &Target| match target {
+                Target::Local(name) => view.branches.pick == Some(BranchPick::Local(name.clone())),
+                Target::Remote(name) => {
+                    view.branches.pick == Some(BranchPick::Remote(name.clone()))
+                }
+                Target::Commit(hash) => view.selected == Some(DiffTarget::Commit(hash.clone())),
+                Target::Nothing => false,
+            };
+            let lines: Vec<Line> = all
+                .iter()
+                .enumerate()
+                .skip(top)
+                .take(height)
+                .map(|(i, row)| {
+                    let mut line = row.line.clone();
+                    if picked(&row.target) {
+                        line = line.patch_style(Style::new().add_modifier(Modifier::BOLD));
+                    }
+                    if i == at && column == focus {
+                        line = line.patch_style(Style::new().add_modifier(Modifier::REVERSED));
+                    }
+                    line
+                })
+                .collect();
+            frame.render_widget(Paragraph::new(lines).block(block), *area);
+            if let Some(place) = app.gui.branch_tops.get_mut(column) {
+                *place = top;
+            }
+        }
+        if let Some(place) = app.gui.branch_areas.get_mut(column) {
+            *place = inner;
+        }
+    }
+}

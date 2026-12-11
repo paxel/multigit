@@ -23,7 +23,7 @@ pub fn lane_color(lane: usize) -> Color {
         Color::Red,
     ];
     COLORS
-        .get(lane % COLORS.len())
+        .get(lane.checked_rem(COLORS.len()).unwrap_or(0))
         .copied()
         .unwrap_or(Color::White)
 }
@@ -43,11 +43,17 @@ fn bend(cells: &mut [char], dot: usize, lane: usize, from_above: bool) {
         (true, false) => '\u{256e}',
         (false, false) => '\u{256d}',
     };
-    put(cells, lane * 2, corner);
+    put(cells, lane.saturating_mul(2), corner);
     let (from, to) = if lane > dot {
-        (dot * 2 + 1, lane * 2)
+        (
+            dot.saturating_mul(2).saturating_add(1),
+            lane.saturating_mul(2),
+        )
     } else {
-        (lane * 2 + 1, dot * 2)
+        (
+            lane.saturating_mul(2).saturating_add(1),
+            dot.saturating_mul(2),
+        )
     };
     for at in from..to {
         let crossed = match cells.get(at) {
@@ -61,9 +67,9 @@ fn bend(cells: &mut [char], dot: usize, lane: usize, from_above: bool) {
 /// The lines of a row in `lanes` lanes, two cells each: the lane's line or
 /// dot, then what runs to the right of it.
 pub fn gutter(entry: &GraphRow, lanes: usize) -> String {
-    let mut cells = vec![' '; lanes * 2];
+    let mut cells = vec![' '; lanes.saturating_mul(2)];
     for &lane in &entry.through {
-        put(&mut cells, lane * 2, '\u{2502}');
+        put(&mut cells, lane.saturating_mul(2), '\u{2502}');
     }
     let dot = entry.lane;
     for &lane in &entry.into {
@@ -77,7 +83,7 @@ pub fn gutter(entry: &GraphRow, lanes: usize) -> String {
         RowKind::Commit { .. } => '\u{25cf}',
         RowKind::Fold { .. } => '\u{2506}',
     };
-    put(&mut cells, dot * 2, mark);
+    put(&mut cells, dot.saturating_mul(2), mark);
     cells.into_iter().collect()
 }
 

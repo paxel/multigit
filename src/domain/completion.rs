@@ -43,12 +43,13 @@ impl RepoValues {
         fn add(target: &mut Counted, values: &[String]) {
             let unique: BTreeSet<&String> = values.iter().collect();
             for v in unique {
-                *target.entry(v.clone()).or_default() += 1;
+                let count = target.entry(v.clone()).or_default();
+                *count = count.saturating_add(1);
             }
         }
         let mut result = Self::default();
         for r in repos {
-            result.total += 1;
+            result.total = result.total.saturating_add(1);
             add(&mut result.branches, &r.branches);
             add(&mut result.remote_branches, &r.remote_branches);
             add(&mut result.remotes, &r.remotes);
@@ -111,22 +112,25 @@ pub fn git_prefix_len(line: &str) -> usize {
     if !rest.starts_with(char::is_whitespace) {
         return 0;
     }
-    line.len() - rest.trim_start().len()
+    line.len().saturating_sub(rest.trim_start().len())
 }
 
 /// The line without a leading `git` word.
 pub fn strip_git_prefix(line: &str) -> &str {
-    &line[git_prefix_len(line)..]
+    line.get(git_prefix_len(line)..).unwrap_or(line)
 }
 
 /// Split the text before the cursor into finished words and the partial word.
 fn split_words(before_cursor: &str) -> (Vec<&str>, usize, &str) {
     let word_start = before_cursor
-        .rfind(char::is_whitespace)
-        .map(|i| i + before_cursor[i..].chars().next().map_or(1, char::len_utf8))
-        .unwrap_or(0);
-    let words = before_cursor[..word_start].split_whitespace().collect();
-    (words, word_start, &before_cursor[word_start..])
+        .char_indices()
+        .rfind(|(_, c)| c.is_whitespace())
+        .map_or(0, |(i, c)| i.saturating_add(c.len_utf8()));
+    let (finished, partial) = before_cursor
+        .split_at_checked(word_start)
+        .unwrap_or((before_cursor, ""));
+    let words = finished.split_whitespace().collect();
+    (words, word_start, partial)
 }
 
 /// Compute completion candidates for the word ending at `cursor` (byte offset).
@@ -143,11 +147,12 @@ pub fn complete(line: &str, cursor: usize, vocab: &Vocabulary, values: &RepoValu
     // A typed leading `git` is ignored (the label already says git).
     let skip = git_prefix_len(line);
     if skip > 0 && cursor >= skip {
-        let mut c = complete(&line[skip..], cursor - skip, vocab, values);
-        c.word_start += skip;
+        let rest = line.get(skip..).unwrap_or_default();
+        let mut c = complete(rest, cursor.saturating_sub(skip), vocab, values);
+        c.word_start = c.word_start.saturating_add(skip);
         return c;
     }
-    let before = &line[..cursor.min(line.len())];
+    let before = line.get(..cursor.min(line.len())).unwrap_or(line);
     let (words, word_start, partial) = split_words(before);
     let mut missing_options_for = None;
 
@@ -255,7 +260,9 @@ fn kind_candidates(
             .filter(|(s, _)| s.starts_with(partial))
             .map(|(s, d)| Candidate::plain(s, Some(d)))
             .collect(),
-        ValueKind::Subcommands(_, then) => kind_candidates(*then, positional - 1, values, partial),
+        ValueKind::Subcommands(_, then) => {
+            kind_candidates(*then, positional.saturating_sub(1), values, partial)
+        }
         ValueKind::Nothing => Vec::new(),
     }
 }
@@ -298,7 +305,7 @@ fn common_prefix<'a, I: Iterator<Item = &'a str>>(mut words: I) -> String {
             .zip(w.chars())
             .take_while(|((_, a), b)| a == b)
             .last()
-            .map_or(0, |((i, a), _)| i + a.len_utf8());
+            .map_or(0, |((i, a), _)| i.saturating_add(a.len_utf8()));
         prefix.truncate(shared);
     }
     prefix
@@ -308,11 +315,11 @@ fn common_prefix<'a, I: Iterator<Item = &'a str>>(mut words: I) -> String {
 /// Returns the new line and the new cursor position (byte offset).
 pub fn replace_word(line: &str, word_start: usize, cursor: usize, text: &str) -> (String, usize) {
     let cursor = cursor.min(line.len());
-    let mut out = String::with_capacity(line.len() + text.len());
-    out.push_str(&line[..word_start]);
+    let mut out = String::with_capacity(line.len().saturating_add(text.len()));
+    out.push_str(line.get(..word_start).unwrap_or(line));
     out.push_str(text);
     let new_cursor = out.len();
-    out.push_str(&line[cursor..]);
+    out.push_str(line.get(cursor..).unwrap_or_default());
     (out, new_cursor)
 }
 

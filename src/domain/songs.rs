@@ -42,7 +42,9 @@ pub fn motto_notes(motto: &[MottoNote], root: u8) -> Vec<(f32, f32, u8)> {
     motto
         .iter()
         .map(|n| {
-            let midi = (i16::from(root) + i16::from(n.above)).clamp(0, 127) as u8;
+            let midi = i16::from(root)
+                .wrapping_add(i16::from(n.above))
+                .clamp(0, 127) as u8;
             (f32::from(n.at) / 4.0, f32::from(n.length) / 4.0, midi)
         })
         .collect()
@@ -215,13 +217,13 @@ impl Variation {
         let inner = bars.saturating_sub(2).max(1) as u64;
         Self {
             swap: a % 2 == 1,
-            turn: (a >> 8) as usize % SHAPES.len(),
+            turn: ((a >> 8) as usize).checked_rem(SHAPES.len()).unwrap_or(0),
             fill: match b % 3 {
                 0 => Fill::None,
                 1 => Fill::Roll,
                 _ => Fill::Kicks,
             },
-            skip: 1 + ((b >> 8) % inner) as usize,
+            skip: ((b >> 8).checked_rem(inner).unwrap_or(0) as usize).wrapping_add(1),
             mirror: c % 2 == 1,
             // In about one song of two.
             motto: match (d >> 4) % 6 {
@@ -252,10 +254,13 @@ pub fn far_events(seed: u64, seconds: f32, beat: f32) -> FarEvents {
     let mut random = shuffle(shuffle(
         (seed ^ 0xB0B5_FA11).wrapping_mul(0x9E37_79B9_7F4A_7C15),
     ));
-    let beats = (((seconds - 9.0) / beat) as u64).max(3) - 2;
+    let beats = (((seconds - 9.0) / beat) as u64).max(3).wrapping_sub(2);
     let place = |random: &mut u64| {
         *random = shuffle(*random);
-        let on = 2 + (*random >> 8) % beats;
+        let on = (*random >> 8)
+            .checked_rem(beats)
+            .unwrap_or(0)
+            .wrapping_add(2);
         *random = shuffle(*random);
         let off = 0.3 + 0.4 * ((*random >> 8) % 1000) as f32 / 1000.0;
         (on as f32 + off) * beat
@@ -350,12 +355,16 @@ impl Shape {
 
 /// `motif` moved by `shift` semitones.
 fn moved(motif: [u8; 4], shift: i8) -> [u8; 4] {
-    motif.map(|midi| (i16::from(midi) + i16::from(shift)).clamp(0, 127) as u8)
+    motif.map(|midi| i16::from(midi).wrapping_add(i16::from(shift)).clamp(0, 127) as u8)
 }
 
 /// A long tune sings above the melody, but not shrill.
 fn sung(midi: u8) -> u8 {
-    if midi < 64 { midi + 12 } else { midi }
+    if midi < 64 {
+        midi.wrapping_add(12)
+    } else {
+        midi
+    }
 }
 
 /// A bar of a song: its number, its part, and its number within the part.
@@ -395,7 +404,7 @@ impl Song {
                     number: bars.len(),
                     part,
                     within,
-                    closes: within + 1 == usize::from(part.bars),
+                    closes: within.wrapping_add(1) == usize::from(part.bars),
                 });
             }
         }
@@ -427,10 +436,14 @@ impl Song {
                 second_stated = true;
                 Shape::Statement
             } else {
-                let at = (usize::from(self.motif[0]) + variation.turn + sung_bars) % SHAPES.len();
+                let at = usize::from(self.motif[0])
+                    .wrapping_add(variation.turn)
+                    .wrapping_add(sung_bars)
+                    .checked_rem(SHAPES.len())
+                    .unwrap_or(0);
                 SHAPES.get(at).copied().unwrap_or(Shape::Answer)
             };
-            sung_bars += 1;
+            sung_bars = sung_bars.saturating_add(1);
             for (at, beats, midi) in shape.notes(self.theme(bar.part)) {
                 notes.push(Note {
                     at: bar.number as f32 * 4.0 + at,
@@ -447,7 +460,7 @@ impl Song {
     /// eight beats long, as many notes as the part has room for.
     pub fn long_tune(&self, variation: &Variation) -> Vec<Note> {
         let mut notes = Vec::new();
-        let mut start = 0;
+        let mut start = 0usize;
         for part in self.parts {
             if let Under::Long { backwards } = part.under {
                 let mut motif = self.theme(part);
@@ -460,14 +473,14 @@ impl Song {
                     .enumerate()
                 {
                     notes.push(Note {
-                        at: (start * 4 + i * 8) as f32,
+                        at: start.saturating_mul(4).saturating_add(i.saturating_mul(8)) as f32,
                         beats: 8.0,
                         midi: sung(midi),
                         second: false,
                     });
                 }
             }
-            start += usize::from(part.bars);
+            start = start.saturating_add(usize::from(part.bars));
         }
         notes
     }
@@ -479,18 +492,20 @@ impl Song {
     pub fn motto_place(&self, variation: &Variation) -> Option<(usize, u8)> {
         variation.motto?;
         let mut places = Vec::new();
-        let mut start = 0;
+        let mut start = 0usize;
         for part in self.parts {
             if part.lead == Lead::Tacet && part.bars >= 2 && start > 0 {
                 let [root, ..] = moved(self.motif, part.shift);
                 places.push((start, root));
             }
-            start += usize::from(part.bars);
+            start = start.saturating_add(usize::from(part.bars));
         }
         let shift = self.parts.last().map_or(0, |p| p.shift);
         let [home, ..] = moved(self.motif, shift);
         places.push((self.bars().saturating_sub(2), home));
-        places.get(variation.spot % places.len()).copied()
+        places
+            .get(variation.spot.checked_rem(places.len()).unwrap_or(0))
+            .copied()
     }
 
     /// The motto as the one who plays it in this playing of the song.
@@ -887,24 +902,38 @@ impl Link {
                 }
             }
             Link::Arp => {
-                let run = [a, b, c, d, a + 12, b + 12, c + 12, d + 12];
+                let run = [
+                    a,
+                    b,
+                    c,
+                    d,
+                    a.wrapping_add(12),
+                    b.wrapping_add(12),
+                    c.wrapping_add(12),
+                    d.wrapping_add(12),
+                ];
                 for (i, midi) in run.into_iter().enumerate() {
                     let sound = kit.first.play(midi, beat * 0.3);
                     add(&mut mix, beat * (0.75 + i as f32 * 0.25), &sound, 0.26);
                 }
-                add(&mut mix, beat * 2.75, &kit.first.play(a + 24, beat), 0.26);
+                add(
+                    &mut mix,
+                    beat * 2.75,
+                    &kit.first.play(a.wrapping_add(24), beat),
+                    0.26,
+                );
             }
             Link::Coin => {
                 add(
                     &mut mix,
                     beat * 1.5,
-                    &kit.second.play(d + 12, beat * 0.2),
+                    &kit.second.play(d.wrapping_add(12), beat * 0.2),
                     0.3,
                 );
                 add(
                     &mut mix,
                     beat * 1.7,
-                    &kit.second.play(d + 17, beat * 1.2),
+                    &kit.second.play(d.wrapping_add(17), beat * 1.2),
                     0.3,
                 );
             }
@@ -913,10 +942,12 @@ impl Link {
                     let start = beat * (f32::from(bar) * 4.0 + 0.5);
                     add(&mut mix, start, &kick, 0.9);
                     add(&mut mix, start + beat * 2.0, &snare, 0.65);
-                    let low = kit.bass.play(a.saturating_sub(24) + bar, beat * 2.0);
+                    let low = kit
+                        .bass
+                        .play(a.saturating_sub(24).wrapping_add(bar), beat * 2.0);
                     add(&mut mix, start, &low, 0.3);
                     for (i, midi) in [a, b, c, d, c, b].into_iter().enumerate() {
-                        let sound = kit.second.play(midi + bar, beat * 0.45);
+                        let sound = kit.second.play(midi.wrapping_add(bar), beat * 0.45);
                         add(&mut mix, start + beat * i as f32 * 0.5, &sound, 0.26);
                     }
                 }
@@ -975,7 +1006,18 @@ impl Link {
                 add(&mut mix, beat * 6.6, &distant(&bomb(u64::from(d))), 0.12);
             }
             Link::Rolls => {
-                let picked = [a, c, d, a + 12, c, d, a, c, d, a + 12];
+                let picked = [
+                    a,
+                    c,
+                    d,
+                    a.wrapping_add(12),
+                    c,
+                    d,
+                    a,
+                    c,
+                    d,
+                    a.wrapping_add(12),
+                ];
                 for (i, midi) in picked.into_iter().enumerate() {
                     let sound = kit.first.play(midi, beat * 0.6);
                     add(&mut mix, beat * (0.5 + i as f32 * 0.25), &sound, 0.26);
@@ -1016,7 +1058,12 @@ impl Link {
                     let sound = kit.first.play(midi, beat * 0.7);
                     add(&mut mix, beat * (8.5 + i as f32 * 0.5), &sound, 0.26);
                 }
-                add(&mut mix, beat * 14.5, &kit.first.play(a + 12, beat), 0.26);
+                add(
+                    &mut mix,
+                    beat * 14.5,
+                    &kit.first.play(a.wrapping_add(12), beat),
+                    0.26,
+                );
             }
             Link::Chant => {
                 let sung_notes = [a, b, c, d, c, b, a, a, b, c, d, d];
@@ -1039,7 +1086,7 @@ impl Link {
         if kit.space == Space::Far {
             // The record crackles through every break of the far space,
             // and a long one has room for a bomb and its echo.
-            let seed = u64::from(a) + u64::from(d);
+            let seed = u64::from(a).wrapping_add(u64::from(d));
             add(&mut mix, 0.0, &crackle(self.seconds(next), seed), CRACKLE);
             if self.bars() >= 3.0 && self != Link::Battlefield {
                 add(&mut mix, beat * 1.37, &distant(&bomb(seed)), 0.14);
@@ -1252,7 +1299,7 @@ impl Change {
                 for (i, slot) in mix.iter_mut().enumerate() {
                     let t = i as f32 / RATE;
                     // A new data bit 300 times a second.
-                    if i % (RATE as usize / 300) == 0 {
+                    if i.is_multiple_of(RATE as usize / 300) {
                         bit = noise.sample() > 0.0;
                     }
                     let (one, two, hiss) = modem_line(t, bit);
@@ -2332,7 +2379,9 @@ impl Program {
 
     fn draw(&mut self, below: usize) -> usize {
         self.random = shuffle(self.random);
-        ((self.random >> 16) % below.max(1) as u64) as usize
+        ((self.random >> 16)
+            .checked_rem(below.max(1) as u64)
+            .unwrap_or(0)) as usize
     }
 
     /// Take one number out of `bag`; an empty bag is first filled with

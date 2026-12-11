@@ -188,6 +188,7 @@ fn settings_page(app: &mut App, ui: &mut Ui) {
                 );
                 ui.checkbox(&mut config.chips_github, "GitHub (gh)");
                 ui.checkbox(&mut config.chips_gitlab, "GitLab (glab)");
+                ui.checkbox(&mut config.chips_bitbucket, "Bitbucket (twg)");
             });
             ui.end_row();
             ui.label("Theme");
@@ -317,7 +318,7 @@ fn settings_page(app: &mut App, ui: &mut Ui) {
                     action = Some(RowAction::Up(i));
                 }
                 if ui
-                    .add_enabled(i + 1 < count, egui::Button::new("Down"))
+                    .add_enabled(i.saturating_add(1) < count, egui::Button::new("Down"))
                     .clicked()
                 {
                     action = Some(RowAction::Down(i));
@@ -329,8 +330,8 @@ fn settings_page(app: &mut App, ui: &mut Ui) {
             }
         });
     match action {
-        Some(RowAction::Up(i)) => config.buttons.swap(i, i - 1),
-        Some(RowAction::Down(i)) => config.buttons.swap(i, i + 1),
+        Some(RowAction::Up(i)) => config.buttons.swap(i, i.saturating_sub(1)),
+        Some(RowAction::Down(i)) => config.buttons.swap(i, i.saturating_add(1)),
         Some(RowAction::Remove(i)) => {
             config.buttons.remove(i);
         }

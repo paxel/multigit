@@ -468,7 +468,10 @@ emoji. A repository can be in several.
   that brings news, and on **Refresh** in the repository view. A company
   server counts when the tool is logged into it. On github.com or gitlab.com
   a grey chip says when the tool is missing or not logged in; Settings
-  switches the chips off per service.
+  switches the chips off per service. A repository on bitbucket.org gets
+  its open pull request and newest pipeline through Atlassian's `twg`
+  (`twg setup bitbucket` logs it in); without `twg` or its login a grey
+  chip says so.
 - **Copying**: a click on a card's folder name, branch name (or the sha of a
   detached HEAD) or tag copies it to the clipboard instead of marking the
   card; a click on the path line copies the repository's full path, and a

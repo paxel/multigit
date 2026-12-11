@@ -1218,8 +1218,12 @@ impl<G: Default> App<G> {
     /// `None` without a branch, a remote on a code host, or a service
     /// switched on.
     fn chip_query(&self, card: &Card) -> Option<ChipQuery> {
-        let (github, gitlab) = (self.config.chips_github, self.config.chips_gitlab);
-        if !github && !gitlab {
+        let (github, gitlab, bitbucket) = (
+            self.config.chips_github,
+            self.config.chips_gitlab,
+            self.config.chips_bitbucket,
+        );
+        if !github && !gitlab && !bitbucket {
             return None;
         }
         let snap = card.snapshot()?;
@@ -1242,6 +1246,7 @@ impl<G: Default> App<G> {
             branch,
             github,
             gitlab,
+            bitbucket,
         })
     }
 

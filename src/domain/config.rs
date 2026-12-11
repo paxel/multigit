@@ -189,6 +189,10 @@ pub struct Config {
     /// The chips of repositories on GitLab (through `glab`).
     #[serde(default = "default_true")]
     pub chips_gitlab: bool,
+    /// The chips of repositories on bitbucket.org (through `twg`,
+    /// [mgit-1084](https://github.com/paxel/multigit/issues/168)).
+    #[serde(default = "default_true")]
+    pub chips_bitbucket: bool,
     /// Teach mode: a built-in action first shows the git commands it runs
     /// and what each does ([mgit-1065](https://github.com/paxel/multigit/issues/148)).
     #[serde(default)]
@@ -228,6 +232,7 @@ impl Default for Config {
             chips_interval_secs: default_chips_interval(),
             chips_github: true,
             chips_gitlab: true,
+            chips_bitbucket: true,
             teach: false,
             taught: BTreeSet::new(),
         }
@@ -437,6 +442,16 @@ mod tests {
         let back = Config::from_toml(&config.to_toml().unwrap()).unwrap();
         assert!(back.output_hidden);
         assert_eq!(back, config);
+    }
+
+    #[test]
+    fn bitbucket_chips_are_on_unless_switched_off() {
+        // A file of an older version has no such key: the chips are read.
+        let mut config = Config::from_toml("concurrency = 2\n").unwrap();
+        assert!(config.chips_bitbucket);
+        config.chips_bitbucket = false;
+        let back = Config::from_toml(&config.to_toml().unwrap()).unwrap();
+        assert!(!back.chips_bitbucket);
     }
 
     #[test]

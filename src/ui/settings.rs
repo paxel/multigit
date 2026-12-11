@@ -188,6 +188,7 @@ fn settings_page(app: &mut App, ui: &mut Ui) {
                 );
                 ui.checkbox(&mut config.chips_github, "GitHub (gh)");
                 ui.checkbox(&mut config.chips_gitlab, "GitLab (glab)");
+                ui.checkbox(&mut config.chips_bitbucket, "Bitbucket (twg)");
             });
             ui.end_row();
             ui.label("Theme");

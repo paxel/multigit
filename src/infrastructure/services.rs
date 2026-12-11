@@ -1,11 +1,11 @@
-//! Reads the chips of a card through `gh` and `glab`, the command line
-//! tools of GitHub and GitLab, as the user has them installed and logged
-//! in. multigit keeps no token of its own.
+//! Reads the chips of a card through `gh`, `glab` and `twg`, the command
+//! line tools of GitHub, GitLab and Bitbucket, as the user has them
+//! installed and logged in. multigit keeps no token of its own.
 
 use crate::domain::output::ProcessOutput;
 use crate::domain::services::{
-    ChipQuery, Chips, Forge, ServiceChip, encoded, failed_chip, github_merged, github_pr,
-    github_run, gitlab_mr, gitlab_pipeline, tool_chip,
+    ChipQuery, Chips, Forge, ServiceChip, bitbucket_pipeline, bitbucket_pr, encoded, failed_chip,
+    github_merged, github_pr, github_run, gitlab_mr, gitlab_pipeline, tool_chip,
 };
 use std::collections::BTreeSet;
 use std::io;
@@ -46,6 +46,12 @@ enum Login {
     Yes,
     NotLoggedIn,
     Missing,
+}
+
+/// twg says it is not logged in for Bitbucket.
+fn logged_out(out: &ProcessOutput) -> bool {
+    let said = format!("{}{}", out.stdout, out.stderr);
+    said.contains("AUTH_") || said.contains("twg setup bitbucket") || said.contains("401")
 }
 
 /// Nothing but this one chip.
@@ -98,6 +104,15 @@ impl<T: Tools> ChipReader<T> {
     /// the tool is missing or not logged in, on another host only when a
     /// tool is logged into it.
     pub fn read(&self, query: &ChipQuery) -> Chips {
+        // Bitbucket Cloud only, through twg, which has no login per host
+        // to ask: its answer says whether it is logged in.
+        if query.host == Forge::Bitbucket.public_host() {
+            return if query.bitbucket {
+                self.bitbucket(query)
+            } else {
+                Chips::default()
+            };
+        }
         for (forge, on) in [(Forge::GitHub, query.github), (Forge::GitLab, query.gitlab)] {
             if !on {
                 continue;
@@ -111,6 +126,7 @@ impl<T: Tools> ChipReader<T> {
                             chips: self.gitlab(query),
                             merged: None,
                         },
+                        Forge::Bitbucket => self.bitbucket(query),
                     };
                 }
                 Login::Missing if public => return only(tool_chip(forge, false)),
@@ -181,6 +197,53 @@ impl<T: Tools> ChipReader<T> {
                 .flatten()
                 .collect(),
             merged,
+        }
+    }
+
+    /// The chips of a repository on bitbucket.org through `twg`: the open
+    /// pull request of the branch and its newest pipeline.
+    fn bitbucket(&self, query: &ChipQuery) -> Chips {
+        let Some((workspace, repo)) = query.path.split_once('/') else {
+            return Chips::default();
+        };
+        let scope = |rest: &[&str]| {
+            let mut args = words(rest);
+            args.extend(words(&[
+                "--workspace",
+                workspace,
+                "--repo",
+                repo,
+                "--branch",
+                &query.branch,
+                "--limit",
+                "1",
+                "-o",
+                "json",
+                "--output-summary",
+                "none",
+            ]));
+            args
+        };
+        let pr = scope(&["bitbucket", "pull-requests", "query", "--state", "OPEN"]);
+        match self.tools.run("twg", &pr) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return only(tool_chip(Forge::Bitbucket, false));
+            }
+            Ok(out) if !out.success() && logged_out(&out) => {
+                return only(tool_chip(Forge::Bitbucket, true));
+            }
+            _ => {}
+        }
+        let pipeline = scope(&["bitbucket", "pipeline", "query"]);
+        Chips {
+            chips: [
+                self.chip("PR", "twg", &pr, "", bitbucket_pr),
+                self.chip("CI", "twg", &pipeline, "", bitbucket_pipeline),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+            merged: None,
         }
     }
 
@@ -256,7 +319,62 @@ mod tests {
             branch: "feature/x".into(),
             github: true,
             gitlab: true,
+            bitbucket: true,
         }
+    }
+
+    #[test]
+    fn bitbucket_gives_the_pr_and_the_pipeline_through_twg() {
+        let fake = Fake {
+            answers: vec![
+                (
+                    "twg",
+                    "bitbucket pull-requests query --state OPEN --workspace o --repo r --branch feature/x",
+                    ok(r#"{"values":[{"id":3,"state":"OPEN"}]}"#),
+                ),
+                (
+                    "twg",
+                    "bitbucket pipeline query --workspace o --repo r --branch feature/x",
+                    ok(r#"{"values":[{"state":{"name":"COMPLETED","result":{"name":"FAILED"}}}]}"#),
+                ),
+            ],
+            ..Fake::default()
+        };
+        let chips = ChipReader::new(fake).read(&query("bitbucket.org")).chips;
+        let shown: Vec<(&str, Light)> = chips.iter().map(|c| (c.text.as_str(), c.light)).collect();
+        assert_eq!(shown, [("PR #3", Light::Green), ("CI", Light::Red)]);
+
+        // No twg, or twg without a Bitbucket login: a grey chip says so.
+        let missing = Fake {
+            answers: vec![("twg", "", None)],
+            ..Fake::default()
+        };
+        let chips = ChipReader::new(missing).read(&query("bitbucket.org")).chips;
+        assert_eq!(chips[0].text, "twg missing");
+        let logged_out = Fake {
+            answers: vec![(
+                "twg",
+                "",
+                failed(r#"{"ok":false,"error":{"code":"AUTH_INVALID"}}"#),
+            )],
+            ..Fake::default()
+        };
+        let chips = ChipReader::new(logged_out)
+            .read(&query("bitbucket.org"))
+            .chips;
+        assert_eq!(chips[0].text, "twg not logged in");
+        assert!(
+            chips[0].hint.contains("twg setup bitbucket"),
+            "{}",
+            chips[0].hint
+        );
+
+        // Switched off: nothing is read.
+        let off = ChipReader::new(Fake::default());
+        let mut q = query("bitbucket.org");
+        q.bitbucket = false;
+        assert!(off.read(&q).chips.is_empty());
+        assert!(off.tools.calls.lock().unwrap().is_empty());
     }
 
     #[test]

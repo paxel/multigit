@@ -34,6 +34,9 @@ pub struct ServiceChip {
 pub enum Forge {
     GitHub,
     GitLab,
+    /// Bitbucket Cloud, read through Atlassian's `twg`
+    /// ([mgit-1084](https://github.com/paxel/multigit/issues/168)).
+    Bitbucket,
 }
 
 impl Forge {
@@ -42,6 +45,7 @@ impl Forge {
         match self {
             Forge::GitHub => "gh",
             Forge::GitLab => "glab",
+            Forge::Bitbucket => "twg",
         }
     }
 
@@ -50,6 +54,16 @@ impl Forge {
         match self {
             Forge::GitHub => "github.com",
             Forge::GitLab => "gitlab.com",
+            Forge::Bitbucket => "bitbucket.org",
+        }
+    }
+
+    /// The command that logs the tool in for this forge.
+    pub fn login_command(self) -> &'static str {
+        match self {
+            Forge::GitHub => "gh auth login",
+            Forge::GitLab => "glab auth login",
+            Forge::Bitbucket => "twg setup bitbucket",
         }
     }
 
@@ -57,6 +71,7 @@ impl Forge {
         match self {
             Forge::GitHub => "GitHub",
             Forge::GitLab => "GitLab",
+            Forge::Bitbucket => "Bitbucket",
         }
     }
 }
@@ -72,6 +87,7 @@ pub struct ChipQuery {
     /// The services switched on in the settings.
     pub github: bool,
     pub gitlab: bool,
+    pub bitbucket: bool,
 }
 
 /// The grey chip of a tool that is not there or not logged in.
@@ -83,7 +99,8 @@ pub fn tool_chip(forge: Forge, installed: bool) -> ServiceChip {
             light: Light::Grey,
             url: None,
             hint: format!(
-                "Run `{cli} auth login` to see the pull request and CI of {} here",
+                "Run `{}` to see the pull request and CI of {} here",
+                forge.login_command(),
                 forge.name()
             ),
         }
@@ -345,6 +362,124 @@ pub fn gitlab_pipeline(json: &str) -> Result<Option<ServiceChip>, String> {
 
 /// A GitLab project path for its REST API: every byte that is not a
 /// letter, a digit or `-._~` written as `%XX`, the slashes too.
+/// The pull requests in what `twg bitbucket pull-requests query` prints:
+/// a list, or an object holding it under `values`, `pullRequests`, `data`
+/// or `items`.
+fn listed(value: &Value) -> &[Value] {
+    if let Some(list) = value.as_array() {
+        return list;
+    }
+    [
+        "values",
+        "pullRequests",
+        "pull_requests",
+        "data",
+        "items",
+        "results",
+    ]
+    .iter()
+    .find_map(|key| value.get(key).and_then(Value::as_array))
+    .map_or(&[][..], Vec::as_slice)
+}
+
+/// A field that is a string itself or an object with a `name`, as
+/// Bitbucket writes a state.
+fn named<'a>(value: &'a Value, key: &str) -> &'a str {
+    match value.get(key) {
+        Some(Value::String(text)) => text,
+        Some(object) => text(object, "name"),
+        None => "",
+    }
+}
+
+/// The chip of the newest open pull request in what `twg bitbucket
+/// pull-requests query` printed: red when a reviewer asks for changes,
+/// orange for a draft, green otherwise.
+pub fn bitbucket_pr(json: &str) -> Result<Option<ServiceChip>, String> {
+    let value: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let Some(pr) = listed(&value)
+        .iter()
+        .find(|pr| named(pr, "state").eq_ignore_ascii_case("OPEN"))
+    else {
+        return Ok(None);
+    };
+    let participants = pr
+        .get("participants")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let changes = participants
+        .iter()
+        .any(|p| text(p, "state").eq_ignore_ascii_case("changes_requested"));
+    let draft = pr.get("draft").and_then(Value::as_bool) == Some(true);
+    let (light, why) = if changes {
+        (Light::Red, vec!["changes are requested"])
+    } else if draft {
+        (Light::Orange, vec!["it is a draft"])
+    } else {
+        (Light::Green, Vec::new())
+    };
+    let number = pr.get("id").and_then(Value::as_u64).unwrap_or(0);
+    let url = pr
+        .get("links")
+        .and_then(|l| l.get("html"))
+        .map(|h| text(h, "href"))
+        .filter(|u| !u.is_empty())
+        .or_else(|| Some(text(pr, "url")).filter(|u| !u.is_empty()))
+        .map(str::to_owned);
+    Ok(Some(ServiceChip {
+        text: format!("PR #{number}"),
+        light,
+        url,
+        hint: hint(&format!("Pull request #{number}"), light, &why),
+    }))
+}
+
+/// The CI chip of the newest pipeline in what `twg bitbucket pipeline
+/// query` printed; `None` where it lists none.
+pub fn bitbucket_pipeline(json: &str) -> Result<Option<ServiceChip>, String> {
+    let value: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let Some(pipeline) = listed(&value).first() else {
+        return Ok(None);
+    };
+    let state = pipeline.get("state");
+    let (stage, result) = match state {
+        Some(Value::String(text)) => (text.as_str(), ""),
+        Some(object) => (
+            text(object, "name"),
+            object.get("result").map_or("", |r| named_self(r)),
+        ),
+        None => ("", ""),
+    };
+    let light = match (
+        stage.to_ascii_uppercase().as_str(),
+        result.to_ascii_uppercase().as_str(),
+    ) {
+        (_, "SUCCESSFUL") | ("SUCCESSFUL", _) => Light::Green,
+        (_, "FAILED" | "ERROR") | ("FAILED" | "ERROR", _) => Light::Red,
+        _ => Light::Orange,
+    };
+    let shown = if result.is_empty() { stage } else { result };
+    Ok(Some(ServiceChip {
+        text: "CI".to_owned(),
+        light,
+        url: pipeline
+            .get("links")
+            .and_then(|l| l.get("html"))
+            .map(|h| text(h, "href"))
+            .filter(|u| !u.is_empty())
+            .map(str::to_owned),
+        hint: format!(
+            "Last pipeline: {}. Click to open it.",
+            shown.to_ascii_lowercase().replace('_', " ")
+        ),
+    }))
+}
+
+/// A value that is a name itself or an object with a `name`.
+fn named_self(value: &Value) -> &str {
+    value.as_str().unwrap_or_else(|| text(value, "name"))
+}
+
 pub fn encoded(path: &str) -> String {
     let mut out = String::new();
     for byte in path.bytes() {
@@ -360,6 +495,44 @@ pub fn encoded(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bitbucket_pr_and_pipeline_become_chips() {
+        let prs = r#"{"values":[{"id":7,"state":"OPEN","draft":false,
+            "links":{"html":{"href":"https://bitbucket.org/w/r/pull-requests/7"}},
+            "participants":[{"state":"approved"}]}]}"#;
+        let chip = bitbucket_pr(prs).unwrap().unwrap();
+        assert_eq!(chip.text, "PR #7");
+        assert_eq!(chip.light, Light::Green);
+        assert_eq!(
+            chip.url.as_deref(),
+            Some("https://bitbucket.org/w/r/pull-requests/7")
+        );
+        let changes = r#"[{"id":7,"state":"OPEN","participants":[{"state":"changes_requested"}]}]"#;
+        assert_eq!(bitbucket_pr(changes).unwrap().unwrap().light, Light::Red);
+        let draft = r#"[{"id":7,"state":{"name":"OPEN"},"draft":true}]"#;
+        assert_eq!(bitbucket_pr(draft).unwrap().unwrap().light, Light::Orange);
+        assert_eq!(bitbucket_pr(r#"[{"id":7,"state":"MERGED"}]"#), Ok(None));
+        assert_eq!(bitbucket_pr("[]"), Ok(None));
+        assert!(bitbucket_pr("nope").is_err());
+
+        let run = |state: &str| {
+            bitbucket_pipeline(&format!(r#"{{"values":[{{"state":{state}}}]}}"#))
+                .unwrap()
+                .unwrap()
+                .light
+        };
+        assert_eq!(
+            run(r#"{"name":"COMPLETED","result":{"name":"SUCCESSFUL"}}"#),
+            Light::Green
+        );
+        assert_eq!(
+            run(r#"{"name":"COMPLETED","result":{"name":"FAILED"}}"#),
+            Light::Red
+        );
+        assert_eq!(run(r#"{"name":"IN_PROGRESS"}"#), Light::Orange);
+        assert_eq!(bitbucket_pipeline(r#"{"values":[]}"#), Ok(None));
+    }
 
     #[test]
     fn a_merged_github_pr_names_its_number_and_last_commit() {

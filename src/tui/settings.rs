@@ -39,6 +39,7 @@ pub enum Row {
     ChipsInterval,
     ChipsGitHub,
     ChipsGitLab,
+    ChipsBitbucket,
     Button(usize),
     AddButton,
     AddPreset,
@@ -79,6 +80,7 @@ pub fn rows(app: &App) -> Vec<Row> {
                 Row::ChipsInterval,
                 Row::ChipsGitHub,
                 Row::ChipsGitLab,
+                Row::ChipsBitbucket,
                 Row::Heading("Card buttons".to_owned()),
             ];
             rows.extend((0..app.config.buttons.len()).map(Row::Button));
@@ -174,6 +176,10 @@ pub fn line(app: &App, row: &Row) -> Line<'static> {
         Row::ChipsGitLab => {
             let mark = if config.chips_gitlab { "[x]" } else { "[ ]" };
             Line::raw(format!("{mark} Chips for GitLab (glab)"))
+        }
+        Row::ChipsBitbucket => {
+            let mark = if config.chips_bitbucket { "[x]" } else { "[ ]" };
+            Line::raw(format!("{mark} Chips for Bitbucket (twg)"))
         }
         Row::ScanDepth => value("Folder scan depth", config.scan_depth.to_string()),
         Row::Theme => value("Theme", config.theme.label().to_owned()),
@@ -359,6 +365,7 @@ fn step(app: &mut App, row: &Row, up: bool) {
         }
         Row::ChipsGitHub => config.chips_github = !config.chips_github,
         Row::ChipsGitLab => config.chips_gitlab = !config.chips_gitlab,
+        Row::ChipsBitbucket => config.chips_bitbucket = !config.chips_bitbucket,
         Row::ScanDepth => config.scan_depth = by(config.scan_depth, 1, 10),
         Row::Theme => {
             let at = Theme::ALL
@@ -410,6 +417,7 @@ fn enter(app: &mut App, row: &Row) {
         | Row::Theme
         | Row::ChipsGitHub
         | Row::ChipsGitLab
+        | Row::ChipsBitbucket
         | Row::Autofetch => step(app, row, true),
         Row::TeachAgain => app.teach_again(),
         Row::Editor => {

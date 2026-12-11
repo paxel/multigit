@@ -8,7 +8,7 @@ use crate::domain::graph::{GraphCommit, GraphData};
 use crate::domain::output::ProcessOutput;
 use crate::domain::repo::{ProbeError, Snapshot};
 use crate::domain::rewrite::{MeldFacts, on_upstream_args};
-use crate::domain::services::{ChipQuery, ServiceChip};
+use crate::domain::services::{ChipQuery, Chips};
 use crate::infrastructure::details;
 use crate::infrastructure::git::GitRunner;
 use crate::infrastructure::probe::{self, Probed};
@@ -159,7 +159,7 @@ impl Backend for GitBackend {
         crate::infrastructure::apply::apply_commit(&self.runner, dir, source, hash)
     }
 
-    fn chips(&self, query: &ChipQuery) -> Vec<ServiceChip> {
+    fn chips(&self, query: &ChipQuery) -> Chips {
         self.chips.read(query)
     }
 

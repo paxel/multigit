@@ -8,12 +8,13 @@ use super::output;
 use super::state::{Mode, Tui, selected_index};
 use super::widgets::{Input, Menu, Spot, Target, button, plain};
 use crate::app::{Card, MarkBy};
-use crate::domain::back::can_go_back;
+use crate::domain::back::{can_go_back, merged_text};
 use crate::domain::board::SortKey;
 use crate::domain::command::{Job, display};
 use crate::domain::naming::title;
 use crate::domain::remote::short_url;
 use crate::domain::repo::Snapshot;
+use crate::domain::services::MergedPr;
 use crate::domain::status::{Head, RepoState, Upstream};
 use crate::domain::sync::can_publish;
 use ratatui::Frame;
@@ -22,7 +23,7 @@ use ratatui::layout::{Constraint, Flex, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// Columns of the Kawaii theme's critters in front of the rows.
 pub const KAWAII_WIDTH: u16 = 16;
@@ -573,8 +574,12 @@ pub fn tree_text(snap: &Snapshot) -> String {
     text
 }
 
-/// Unpushed and unpulled commits, or why there are none to count.
-pub fn sync_text(snap: &Snapshot) -> String {
+/// Unpushed and unpulled commits, or why there are none to count; a
+/// merged pull request of the branch says so before anything else.
+pub fn sync_text(snap: &Snapshot, merged: Option<&MergedPr>) -> String {
+    if let Some(pr) = merged {
+        return merged_text(pr);
+    }
     match snap.status.upstream {
         Upstream::None => "no upstream".to_owned(),
         Upstream::Gone => "upstream gone".to_owned(),
@@ -633,7 +638,7 @@ fn table_row(app: &App, card: &Card) -> Row<'static> {
                 Cell::from(branch_text(snap)),
                 Cell::from(Span::styled(tag_text(snap), dim())),
                 Cell::from(Span::styled(tree_text(snap), tree_style)),
-                Cell::from(sync_text(snap)),
+                Cell::from(sync_text(snap, card.merged.as_ref())),
                 Cell::from(Span::styled(last, last_style)),
             ]
         }
@@ -657,8 +662,9 @@ fn draw_table(frame: &mut Frame, app: &mut App, area: Rect) {
         .iter()
         .filter_map(|c| {
             let snap = c.snapshot()?;
-            let width = u16::try_from(cols(&sync_text(snap))).unwrap_or(u16::MAX);
-            Some((c.path.clone(), width, sync_click(&c.path, snap)?))
+            let width =
+                u16::try_from(cols(&sync_text(snap, c.merged.as_ref()))).unwrap_or(u16::MAX);
+            Some((c.path.clone(), width, sync_click(c, snap)?))
         })
         .collect();
     let kawaii = app.is_kawaii();
@@ -755,14 +761,14 @@ fn draw_table(frame: &mut Frame, app: &mut App, area: Rect) {
     }
 }
 
-/// What a click on the sync text of the row of `path` does: `no upstream`
-/// publishes the branch, `upstream gone` takes the repository back to
-/// main. `None` where the text is only text.
-fn sync_click(path: &Path, snap: &Snapshot) -> Option<Action> {
-    if can_publish(snap) {
-        Some(Action::Publish(path.to_path_buf()))
-    } else if can_go_back(snap) {
-        Some(Action::BackToMain(path.to_path_buf()))
+/// What a click on the sync text of the row of `card` does: `no upstream`
+/// publishes the branch, `upstream gone` or `merged #12` takes the
+/// repository back to main. `None` where the text is only text.
+fn sync_click(card: &Card, snap: &Snapshot) -> Option<Action> {
+    if card.merged.is_none() && can_publish(snap) {
+        Some(Action::Publish(card.path.clone()))
+    } else if can_go_back(snap, card.merged.as_ref()) {
+        Some(Action::BackToMain(card.path.clone()))
     } else {
         None
     }
@@ -838,18 +844,18 @@ pub fn detail_lines(app: &App, card: &Card) -> (Vec<Line<'static>>, Vec<Part>) {
         Span::raw(tree_text(snap)),
         Span::raw("   "),
     ];
-    if let Some(action) = sync_click(&card.path, snap) {
+    if let Some(action) = sync_click(card, snap) {
         // As on the row: a click on `no upstream` publishes the branch,
         // one on `upstream gone` goes back to main.
         parts.push(Part::act(
             u16::try_from(lines.len()).unwrap_or(u16::MAX),
             width_of(&status),
-            cols(&sync_text(snap)),
+            cols(&sync_text(snap, card.merged.as_ref())),
             MouseButton::Left,
             action,
         ));
     }
-    status.push(Span::raw(sync_text(snap)));
+    status.push(Span::raw(sync_text(snap, card.merged.as_ref())));
     let (last, style) = last_text(card, app.is_busy(&card.path));
     if !last.is_empty() {
         status.push(Span::styled(format!("   last command: {last}"), style));

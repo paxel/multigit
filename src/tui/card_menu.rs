@@ -45,16 +45,14 @@ pub fn card_menu(app: &App, path: &Path) -> Menu {
             Action::Remotes(own.clone()),
         ));
     }
-    let snapshot = app
-        .cards
-        .iter()
-        .find(|c| c.path == path)
-        .and_then(|c| c.snapshot());
+    let card = app.cards.iter().find(|c| c.path == path);
+    let snapshot = card.and_then(|c| c.snapshot());
+    let merged = card.and_then(|c| c.merged.as_ref());
     if snapshot.is_some_and(can_publish) {
         // The click on the row's `no upstream`, for the keys.
         items.push(Item::new("Publish", Action::Publish(own)));
-    } else if snapshot.is_some_and(can_go_back) {
-        // The click on the row's `upstream gone`, for the keys.
+    } else if snapshot.is_some_and(|snap| can_go_back(snap, merged)) {
+        // The click on the row's `upstream gone` or `merged #12`, for the keys.
         items.push(Item::new("Back to main", Action::BackToMain(own)));
     }
     for (i, favorite) in app.config.favorites.iter().enumerate() {

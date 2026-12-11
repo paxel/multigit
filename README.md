@@ -52,7 +52,13 @@ Each card shows:
   git does not see as merged, a squashed one for example, stays, and the
   output panel names it. The main branch is the default branch of the
   remote (what `origin/HEAD` names); a clone that does not know it asks the
-  remote once (`remote set-head <remote> --auto`). When local changes stop
+  remote once (`remote set-head <remote> --auto`). On GitHub a merged pull
+  request of the branch shows as `merged #12` instead, before any fetch
+  prunes the remote branch, and its click goes back to main the same way;
+  when the branch's tip is the pull request's last commit, the branch is
+  deleted with `branch -D`, a squashed one too, and when it has commits
+  after that, it is only deleted when git sees it as merged and the output
+  panel says why. When local changes stop
   the switch, multigit offers to stash them and switch, as a checkout in
   the Graph tab does. A pull that cannot fast-forward stops there with what
   git says. The text takes no click on the main branch itself or while an
@@ -437,7 +443,8 @@ emoji. A repository can be in several.
   after pull requests in many repositories at once. **Publish** does in
   every marked repository with a new branch what a click on its
   `no upstream` does, **Back to main** in every marked repository whose
-  upstream is gone what a click on its `upstream gone` does. Each skips the
+  upstream is gone or whose pull request is merged what a click on its
+  `upstream gone` or `merged #12` does. Each skips the
   marked repositories it does not fit, and nothing asks: Publish skips a
   repository with several remotes and no `origin`, Back to main leaves a
   repository alone whose local changes stop the switch. The output panel
@@ -575,7 +582,7 @@ Plain keys act on the board; `?` shows them all:
 | space             | Mark or unmark the row                                 |
 | Enter             | Open the repository view (a double click too)          |
 | a, d, b, p        | Mark all, dirty, behind, ahead rows (p for push)       |
-| n, u              | Mark new (no upstream), gone (upstream gone) rows      |
+| n, u              | Mark new (no upstream), gone (gone or merged) rows     |
 | Alt+a, d, b, p    | Mark the other rows (Alt+a: none); Alt+n, Alt+u too    |
 | A, D, B, P        | Filter: all, dirty, behind, ahead rows                 |
 | N, U              | Filter: new, gone rows                                 |
@@ -604,7 +611,7 @@ reversed, struck through when a second press marked the other rows. A click
 on a row selects and marks it. A click on a row's `no upstream`, or on the
 one under the table, publishes the branch of that repository instead, as
 on the card in the window, whatever is marked; the key for it is **Publish**
-in the row's menu. A click on a row's `upstream gone`, or on the one under
+in the row's menu. A click on a row's `upstream gone` or `merged #12`, or on the one under
 the table, takes that repository back to main in the same way; the key for
 it is **Back to main** in the row's menu.
 

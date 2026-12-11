@@ -1,6 +1,6 @@
 //! Drawing of the board: toolbar, cards, output panel, CLI, toasts, dialogs.
 
-use crate::domain::back::{LocalChanges, back_hint, can_go_back};
+use crate::domain::back::{LocalChanges, back_hint, can_go_back, merged_text};
 use crate::domain::board::SortKey;
 use crate::domain::command::{Job, display, shell_name, shell_program};
 use crate::domain::critters::{self, Troupe};
@@ -1737,7 +1737,7 @@ fn row_cell(
         (1, _) => some_buttons(ui, card, buttons, 0..half, actions),
         (2, _) => favorite_rows(ui, chips, actions, anchors),
         (3, Some(snap)) => tree_part(ui, snap),
-        (4, Some(snap)) => sync_part(ui, &card.path, snap, actions),
+        (4, Some(snap)) => sync_part(ui, card, snap, actions),
         (5, Some(snap)) => {
             // The tag line leaves room for the remote.
             let tags = egui::vec2(ui.available_width() / 2.0, ui.available_height());
@@ -2279,7 +2279,7 @@ fn status_lines(ui: &mut Ui, card: &Card, actions: &mut Vec<BoardAction>) {
     }
     ui.horizontal(|ui| tree_part(ui, snap));
     remote_lines(ui, &card.path, snap, actions);
-    ui.horizontal(|ui| sync_part(ui, &card.path, snap, actions));
+    ui.horizontal(|ui| sync_part(ui, card, snap, actions));
 }
 
 /// The snapshot of the card's repository; without one, says why.
@@ -2386,9 +2386,26 @@ fn tree_part(ui: &mut Ui, snap: &Snapshot) {
 }
 
 /// The unpushed and unpulled commits, or what the upstream lacks. A click
-/// on `no upstream` publishes the branch and one on `upstream gone` takes
-/// the repository back to main, where that can be done.
-fn sync_part(ui: &mut Ui, path: &Path, snap: &Snapshot, actions: &mut Vec<BoardAction>) {
+/// on `no upstream` publishes the branch and one on `upstream gone` or
+/// `merged #12` takes the repository back to main, where that can be done.
+fn sync_part(ui: &mut Ui, card: &Card, snap: &Snapshot, actions: &mut Vec<BoardAction>) {
+    let path = card.path.as_path();
+    if let Some(pr) = &card.merged {
+        // Before any prune: the merged pull request is news enough.
+        let text = RichText::new(merged_text(pr)).color(ui.visuals().warn_fg_color);
+        if can_go_back(snap, Some(pr)) {
+            let response = ui
+                .add(egui::Label::new(text).sense(egui::Sense::click()))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(back_hint(snap));
+            if response.clicked() {
+                actions.push(BoardAction::BackToMain(path.to_path_buf()));
+            }
+        } else {
+            ui.label(text);
+        }
+        return;
+    }
     match snap.status.upstream {
         Upstream::None if can_publish(snap) => {
             let text = egui::Label::new(weak("no upstream")).sense(egui::Sense::click());
@@ -2405,7 +2422,7 @@ fn sync_part(ui: &mut Ui, path: &Path, snap: &Snapshot, actions: &mut Vec<BoardA
         }
         Upstream::Gone => {
             let text = RichText::new("upstream gone").color(ui.visuals().warn_fg_color);
-            if can_go_back(snap) {
+            if can_go_back(snap, None) {
                 let response = ui
                     .add(egui::Label::new(text).sense(egui::Sense::click()))
                     .on_hover_cursor(egui::CursorIcon::PointingHand)

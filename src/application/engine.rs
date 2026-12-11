@@ -17,7 +17,7 @@ use crate::domain::graph::{GraphCommit, GraphData};
 use crate::domain::output::{ProcessOutput, SectionState};
 use crate::domain::repo::{FetchError, ProbeError, Snapshot};
 use crate::domain::rewrite::MeldFacts;
-use crate::domain::services::{ChipQuery, ServiceChip};
+use crate::domain::services::{ChipQuery, Chips};
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -76,10 +76,11 @@ pub trait Backend: Send + Sync + 'static {
         Err(io::Error::other("applying commits is not supported here"))
     }
     /// The chips of a card: its PR and last CI run, through `gh` or
-    /// `glab`. Slow; never on the UI thread.
-    fn chips(&self, query: &ChipQuery) -> Vec<ServiceChip> {
+    /// `glab`, and the merged pull request of its branch on GitHub. Slow;
+    /// never on the UI thread.
+    fn chips(&self, query: &ChipQuery) -> Chips {
         let _ = query;
-        Vec::new()
+        Chips::default()
     }
     /// Whether the commit `hash` is on the upstream branch of the
     /// checked-out one. Read-only; same rule as the lists.
@@ -182,7 +183,7 @@ pub enum Event {
         /// What they were read for: an answer for a branch the card is no
         /// longer on is dropped.
         query: ChipQuery,
-        chips: Vec<ServiceChip>,
+        chips: Chips,
     },
     /// A diff for the repository view was read.
     Diff {

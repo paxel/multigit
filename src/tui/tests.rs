@@ -27,6 +27,7 @@ pub fn card(name: &str, counts: Counts, upstream: Upstream) -> Card {
         fetch_error: None,
         last_command: None,
         chips: Vec::new(),
+        merged: None,
         chips_for: None,
     }
 }
@@ -1792,7 +1793,7 @@ fn the_board_names_every_state_of_a_card() {
     assert_eq!(board::branch_text(&snap), "detached @ abc1234");
     assert_eq!(board::tag_text(&snap), "v2 +1");
     assert_eq!(board::tree_text(&snap), "clean rebasing");
-    assert_eq!(board::sync_text(&snap), "upstream gone");
+    assert_eq!(board::sync_text(&snap, None), "upstream gone");
     snap.status.head = Head::Unborn("main".into());
     snap.state = RepoState::Merging;
     snap.tags = vec!["v1".into()];

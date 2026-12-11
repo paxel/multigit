@@ -2,7 +2,9 @@
 //! the built-in actions, and what each git command they run does, in one
 //! sentence.
 
-use crate::domain::back::{BackToMain, LocalChanges, delete_args, pull_args, switch_args};
+use crate::domain::back::{
+    BackToMain, LocalChanges, delete_args, force_delete_args, pull_args, switch_args,
+};
 use crate::domain::checkout::stash_before;
 use crate::domain::rewrite::{meld_commit_args, meld_rebase_args};
 
@@ -524,7 +526,11 @@ pub fn back_steps(main: Option<&str>, back: &BackToMain) -> Vec<Vec<String>> {
     }
     steps.push(switch_args(main, &back.remote, true));
     steps.push(pull_args());
-    steps.push(delete_args(&back.old));
+    steps.push(if back.merged_head.is_some() {
+        force_delete_args(&back.old)
+    } else {
+        delete_args(&back.old)
+    });
     steps
 }
 
@@ -633,6 +639,7 @@ mod tests {
             remote: "origin".into(),
             old: "topic".into(),
             changes: LocalChanges::Stash,
+            merged_head: None,
         };
         all.extend(back_steps(Some("main"), &back));
         let remotes = vec!["origin".to_owned()];
@@ -736,6 +743,7 @@ mod tests {
             remote: "origin".into(),
             old: "topic".into(),
             changes: LocalChanges::Stop,
+            merged_head: None,
         };
         assert_eq!(
             back_steps(None, &back)

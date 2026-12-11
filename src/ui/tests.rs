@@ -45,6 +45,7 @@ fn marked_app(backend: Arc<FakeBackend>, history: &[&str]) -> App {
         fetch_error: None,
         last_command: None,
         chips: Vec::new(),
+        merged: None,
         chips_for: None,
     };
     card.probe = Some(Ok(snapshot(
@@ -209,6 +210,7 @@ fn bulk_destructive_shows_confirm_dialog() {
         fetch_error: None,
         last_command: None,
         chips: Vec::new(),
+        merged: None,
         chips_for: None,
     });
     app.marked.insert(PathBuf::from("/other"));
@@ -1993,6 +1995,7 @@ fn card(path: &str) -> Card {
         fetch_error: None,
         last_command: None,
         chips: Vec::new(),
+        merged: None,
         chips_for: None,
     }
 }

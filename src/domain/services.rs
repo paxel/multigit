@@ -230,6 +230,39 @@ fn github_run_light(run: &Value) -> (Light, String) {
 /// status,conclusion,url,workflowName,headSha`, newest first: all runs of
 /// the newest commit together (one per workflow), the worst of them
 /// decides and is what a click opens. `None` when the branch has no run.
+/// What is read for a card: its chips, and the merged pull request of its
+/// branch where one is known.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Chips {
+    pub chips: Vec<ServiceChip>,
+    pub merged: Option<MergedPr>,
+}
+
+/// A merged pull request of the branch a card is on
+/// ([mgit-1083](https://github.com/paxel/multigit/issues/167)).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergedPr {
+    pub number: u64,
+    pub url: String,
+    /// The pull request's last commit; the branch is deleted for good only
+    /// when its tip is this one.
+    pub head: String,
+}
+
+/// The merged pull request in the output of `gh pr view --json`, if it is
+/// one.
+pub fn github_merged(json: &str) -> Option<MergedPr> {
+    let pr: Value = serde_json::from_str(json).ok()?;
+    if text(&pr, "state") != "MERGED" {
+        return None;
+    }
+    Some(MergedPr {
+        number: pr.get("number").and_then(Value::as_u64)?,
+        url: text(&pr, "url").to_owned(),
+        head: text(&pr, "headRefOid").to_owned(),
+    })
+}
+
 pub fn github_run(json: &str) -> Result<Option<ServiceChip>, String> {
     let runs: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
     let runs = runs.as_array().map_or(&[][..], Vec::as_slice);
@@ -327,6 +360,23 @@ pub fn encoded(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_merged_github_pr_names_its_number_and_last_commit() {
+        let merged = r#"{"number":12,"url":"https://github.com/o/r/pull/12","state":"MERGED","headRefOid":"abc123"}"#;
+        assert_eq!(
+            github_merged(merged),
+            Some(MergedPr {
+                number: 12,
+                url: "https://github.com/o/r/pull/12".to_owned(),
+                head: "abc123".to_owned(),
+            })
+        );
+        assert_eq!(github_pr(merged), Ok(None), "no chip for it");
+        assert_eq!(github_merged(r#"{"number":12,"state":"OPEN"}"#), None);
+        assert_eq!(github_merged(r#"{"number":12,"state":"CLOSED"}"#), None);
+        assert_eq!(github_merged("not json"), None);
+    }
 
     #[test]
     fn a_github_pr_is_green_orange_or_red_by_its_checks_and_review() {

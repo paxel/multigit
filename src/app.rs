@@ -46,7 +46,7 @@ use crate::domain::rewrite::{
     reword_steps, reword_title, take_out_diff_args, take_out_question, take_out_steps,
     uncommitted_note, upstream_warning,
 };
-use crate::domain::services::{ChipQuery, ServiceChip};
+use crate::domain::services::{ChipQuery, MergedPr, ServiceChip};
 use crate::domain::songs::{STYLES, styles_on};
 use crate::domain::staging::{
     FileAct, FileState, Staged, StashAct, file_steps, files_of, staged, stash_push, states_of,
@@ -85,6 +85,9 @@ pub struct Card {
     pub last_command: Option<bool>,
     /// The PR and CI chips, as last read.
     pub chips: Vec<ServiceChip>,
+    /// The merged pull request of the branch on GitHub, as last read: the
+    /// card says `merged #12` and Back to main deletes the branch.
+    pub merged: Option<MergedPr>,
     /// What the chips were last read for; a new branch or remote reads
     /// them again.
     pub chips_for: Option<ChipQuery>,
@@ -98,6 +101,7 @@ impl Card {
             fetch_error: None,
             last_command: None,
             chips: Vec::new(),
+            merged: None,
             chips_for: None,
         }
     }
@@ -524,7 +528,9 @@ impl MarkBy {
             MarkBy::Behind => "the repositories with unpulled commits",
             MarkBy::Ahead => "the repositories with unpushed commits",
             MarkBy::New => "the repositories whose branch has no upstream",
-            MarkBy::Gone => "the repositories whose upstream is gone",
+            MarkBy::Gone => {
+                "the repositories whose upstream is gone or whose pull request is merged"
+            }
         }
     }
 
@@ -535,7 +541,9 @@ impl MarkBy {
             MarkBy::Behind => card.is_behind(),
             MarkBy::Ahead => card.is_ahead(),
             MarkBy::New => card.snapshot().is_some_and(can_publish),
-            MarkBy::Gone => card.snapshot().is_some_and(can_go_back),
+            MarkBy::Gone => card
+                .snapshot()
+                .is_some_and(|snap| can_go_back(snap, card.merged.as_ref())),
         }
     }
 }
@@ -1250,6 +1258,10 @@ impl<G: Default> App<G> {
             let Some(card) = self.card_mut(repo) else {
                 continue;
             };
+            if card.chips_for != query {
+                // A merged pull request of another branch says nothing here.
+                card.merged = None;
+            }
             card.chips_for = query.clone();
             match query {
                 Some(query) => load.push((repo.clone(), query)),
@@ -2228,12 +2240,9 @@ impl<G: Default> App<G> {
 
     /// The way back to main of `repo`, and what follows when it ends.
     fn back_run(&self, repo: &Path, changes: LocalChanges) -> Option<(PendingRun, AfterRun)> {
-        let snapshot = self
-            .cards
-            .iter()
-            .find(|card| card.path == repo)
-            .and_then(Card::snapshot)?;
-        let back = way_back(snapshot, changes)?;
+        let card = self.cards.iter().find(|card| card.path == repo)?;
+        let snapshot = card.snapshot()?;
+        let back = way_back(snapshot, card.merged.as_ref(), changes)?;
         let run = PendingRun {
             command: back_line(known_main(snapshot), &back),
             job: Job::BackToMain(back.clone()),
@@ -3648,13 +3657,15 @@ impl<G: Default> App<G> {
     /// snapshot: what to do there, or why it is skipped.
     fn sort_marked<T>(
         &self,
-        fit: impl Fn(&Snapshot) -> Result<T, &'static str>,
+        fit: impl Fn(&Card, &Snapshot) -> Result<T, &'static str>,
     ) -> Vec<(PathBuf, Result<T, &'static str>)> {
         self.shown_cards()
             .into_iter()
             .filter(|card| self.marked.contains(&card.path))
             .map(|card| {
-                let fits = card.snapshot().map_or(Err("no status"), &fit);
+                let fits = card
+                    .snapshot()
+                    .map_or(Err("no status"), |snap| fit(card, snap));
                 (card.path.clone(), fits)
             })
             .collect()
@@ -3685,7 +3696,7 @@ impl<G: Default> App<G> {
     pub fn publish_marked(&mut self) {
         let mut fitting = Vec::new();
         let mut skipped = Vec::new();
-        for (repo, fits) in self.sort_marked(publish_unasked) {
+        for (repo, fits) in self.sort_marked(|_, snap| publish_unasked(snap)) {
             match fits {
                 Ok(remote) => fitting.push((repo, remote)),
                 Err(reason) => skipped.push((repo, reason)),
@@ -3713,7 +3724,9 @@ impl<G: Default> App<G> {
     /// asked: one whose local changes stop the switch is left as it is and
     /// says so. The output panel names the other repositories as skipped.
     pub fn back_marked(&mut self) {
-        let fits = |snapshot: &Snapshot| back_skip(snapshot).map_or(Ok(()), Err);
+        let fits = |card: &Card, snapshot: &Snapshot| {
+            back_skip(snapshot, card.merged.as_ref()).map_or(Ok(()), Err)
+        };
         let mut fitting = Vec::new();
         let mut skipped = Vec::new();
         for (repo, fits) in self.sort_marked(fits) {
@@ -3841,7 +3854,8 @@ impl<G: Default> App<G> {
                 if let Some(card) = self.card_mut(&repo)
                     && card.chips_for.as_ref() == Some(&query)
                 {
-                    card.chips = chips;
+                    card.chips = chips.chips;
+                    card.merged = chips.merged;
                 }
             }
             Event::Log {
@@ -4133,6 +4147,8 @@ pub(crate) mod tests {
         pub snapshot: Mutex<Option<Snapshot>>,
         /// What the chips were read for.
         pub chip_reads: Mutex<Vec<ChipQuery>>,
+        /// The merged pull request every chip read answers with.
+        pub merged: Mutex<Option<MergedPr>>,
         /// The commits that are on the upstream branch, by hash.
         pub pushed: Mutex<Vec<String>>,
         /// What the Branches tab gets; an error while `None`.
@@ -4193,14 +4209,17 @@ pub(crate) mod tests {
                 .clone()
                 .ok_or(ProbeError::NotARepo)
         }
-        fn chips(&self, query: &ChipQuery) -> Vec<ServiceChip> {
+        fn chips(&self, query: &ChipQuery) -> crate::domain::services::Chips {
             self.chip_reads.lock().unwrap().push(query.clone());
-            vec![ServiceChip {
-                text: format!("PR {}", query.branch),
-                light: crate::domain::services::Light::Green,
-                url: Some("https://example.org/pr".into()),
-                hint: String::new(),
-            }]
+            crate::domain::services::Chips {
+                chips: vec![ServiceChip {
+                    text: format!("PR {}", query.branch),
+                    light: crate::domain::services::Light::Green,
+                    url: Some("https://example.org/pr".into()),
+                    hint: String::new(),
+                }],
+                merged: self.merged.lock().unwrap().clone(),
+            }
         }
 
         fn on_upstream(&self, _dir: &Path, hash: &str) -> bool {

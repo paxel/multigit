@@ -552,7 +552,9 @@ Buttons and the command line run git as you would in a terminal, hooks and all.
 machine without a display, over SSH for example. It uses the same config,
 history and repositories as the window. On Windows it is a program of its
 own, `multigit-tui`, as `multigit.exe` there is a window program without a
-console.
+console. `multigit --version` prints the version and `multigit --help` the usage,
+and both stop there; an argument multigit does not know is refused with the
+usage instead of starting it.
 
 <img src="assets/tui.svg" alt="multigit --tui: the board as a table, one row per repository, with the detail strip of the selected one">
 

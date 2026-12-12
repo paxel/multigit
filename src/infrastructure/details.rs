@@ -16,7 +16,7 @@ use crate::domain::graph::{
     parse_graph_log, parse_refs,
 };
 use crate::domain::output::ProcessOutput;
-use crate::domain::staging::{join_sections, parse_states};
+use crate::domain::staging::{SECTION_BREAK, join_sections, parse_states};
 use crate::domain::status::{Head, parse_porcelain_v2};
 use crate::infrastructure::git::GitRunner;
 use std::collections::HashSet;
@@ -296,8 +296,10 @@ fn file_sections(
     path: &str,
     kind: ChangeKind,
 ) -> Result<String, String> {
+    // The path as it is: a `*` or `[` in it must not take in other files,
+    // whose hunks would be staged as this file's.
     let read = |cached: bool| {
-        let mut args = vec!["diff"];
+        let mut args = vec!["--literal-pathspecs", "diff"];
         args.extend(PLAIN_DIFF);
         if cached {
             args.push("--cached");
@@ -308,10 +310,16 @@ fn file_sections(
     let mut unstaged = read(false)?;
     let staged = read(true)?;
     if unstaged.is_empty() && kind == ChangeKind::Added {
-        let untracked = stdout(runner, dir, &["ls-files", "--others", "--", path])?;
-        if !untracked.trim().is_empty() {
+        let others = ["--literal-pathspecs", "ls-files", "--others", "--", path];
+        if !stdout(runner, dir, &others)?.trim().is_empty() {
             unstaged = untracked_diff(runner, dir, path)?;
         }
+    }
+    // A text diff git was told to show may hold the break itself.
+    if unstaged.contains(SECTION_BREAK) || staged.contains(SECTION_BREAK) {
+        return Err(format!(
+            "{path}: the diff holds a NUL byte and cannot be shown"
+        ));
     }
     Ok(join_sections(&cut_diff(&unstaged), &cut_diff(&staged)))
 }
@@ -734,6 +742,36 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         assert!(graph(&runner, dir.path(), now, false).is_err());
+    }
+
+    // A `*` cannot stand in a file name on Windows.
+    #[cfg(unix)]
+    #[test]
+    fn a_files_sections_hold_that_file_alone_when_its_name_is_a_pattern() {
+        let repo = TestRepo::new();
+        let runner = isolated_runner();
+        std::fs::create_dir(repo.path().join("dir")).unwrap();
+        repo.commit("dir/a*.txt", "a\n");
+        repo.commit("dir/ab.txt", "b\n");
+        repo.write("dir/a*.txt", "a\nmore\n");
+        repo.write("dir/ab.txt", "b\nother\n");
+        repo.git(&["add", "--all"]);
+        repo.write("dir/a*.txt", "a\nmore\nstill\n");
+        repo.write("dir/ab.txt", "b\nother\nagain\n");
+        let shown = diff(
+            &runner,
+            repo.path(),
+            &file("dir/a*.txt", ChangeKind::Modified),
+        )
+        .unwrap();
+        for section in [Section::Unstaged, Section::Staged] {
+            let text = section_diff(&shown, section);
+            assert_eq!(text.matches("diff --git").count(), 1, "{text}");
+            assert!(
+                !text.contains("ab.txt") && !text.contains("other"),
+                "{text}"
+            );
+        }
     }
 
     #[test]

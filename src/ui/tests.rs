@@ -4729,12 +4729,17 @@ fn lines_of_the_files_pane_are_picked_staged_and_offered_on_a_right_click() {
         "{question}"
     );
     assert_eq!(picked(&h), None);
-    h.state_mut().confirm = None;
-    // Space stages the picked line.
+    // Under the question Space and `d` are not the pane's.
     show(&mut h);
-    h.get_by_label("+three").click();
+    h.state_mut().pick_section_line(Section::Unstaged, 3, false);
+    h.run();
+    h.key_press(Key::Space);
     h.run();
     assert_eq!(picked(&h), Some((Some(Section::Unstaged), vec![3])));
+    assert_eq!(h.state().confirm.clone().unwrap().ask.unwrap().1, question);
+    h.state_mut().confirm = None;
+    // Without it Space stages the picked line.
+    h.run();
     h.key_press(Key::Space);
     h.run();
     assert_eq!(picked(&h), None);

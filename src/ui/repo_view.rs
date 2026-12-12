@@ -129,6 +129,18 @@ enum Act {
 }
 
 impl App {
+    /// A question or dialog is open over the view: its keys are its own.
+    fn over_view(&self) -> bool {
+        self.confirm.is_some()
+            || self.teach.is_some()
+            || self.meld.is_some()
+            || self.run_ask.is_some()
+            || self.commit_dialog.is_some()
+            || self.stash_prompt.is_some()
+            || self.name_prompt.is_some()
+            || self.tag_prompt.is_some()
+    }
+
     pub(super) fn repo_view_dialog(&mut self, ui: &Ui) {
         let Some(view) = &self.repo_view else {
             return;
@@ -287,20 +299,16 @@ impl App {
                         Some(DiffTarget::File(file)) => self.can_edit(&file.path),
                         _ => false,
                     };
+                    // The pane's keys are not for a question or dialog over
+                    // the view.
+                    let keys = !self.over_view();
                     egui::CentralPanel::default().show(ui, |ui| {
-                        diff_pane(ui, view, take_out, editable, &mut act);
+                        diff_pane(ui, view, take_out, editable, keys, &mut act);
                     });
                 }
             }
             // Esc in a question or dialog over the view is theirs.
-            let over = self.confirm.is_some()
-                || self.teach.is_some()
-                || self.meld.is_some()
-                || self.run_ask.is_some()
-                || self.commit_dialog.is_some()
-                || self.stash_prompt.is_some()
-                || self.name_prompt.is_some()
-                || self.tag_prompt.is_some();
+            let over = self.over_view();
             if !over && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 act = Some(if view.amend_picking {
                     Act::CancelPick
@@ -1251,7 +1259,14 @@ fn graph_row_text(
 
 /// What is picked, on the right: a commit, or a file with the content of
 /// an added one, what is gone of a deleted one, and the diff of any other.
-fn diff_pane(ui: &mut Ui, view: &RepoView, take_out: bool, editable: bool, act: &mut Option<Act>) {
+fn diff_pane(
+    ui: &mut Ui,
+    view: &RepoView,
+    take_out: bool,
+    editable: bool,
+    keys: bool,
+    act: &mut Option<Act>,
+) {
     let (target, diff) = match (&view.selected, &view.diff) {
         (None, _) => {
             ui.weak(match view.tab {
@@ -1284,7 +1299,7 @@ fn diff_pane(ui: &mut Ui, view: &RepoView, take_out: bool, editable: bool, act: 
         ui.label(RichText::new(&file.path).monospace().strong());
     });
     ui.separator();
-    files_pane(ui, view, &file.path, diff, editable, act);
+    files_pane(ui, view, &file.path, diff, editable, keys, act);
 }
 
 /// The picked file's pane in the Files tab: "Unstaged" over "Staged", each
@@ -1299,6 +1314,7 @@ fn files_pane(
     path: &str,
     diff: &str,
     editable: bool,
+    keys: bool,
     act: &mut Option<Act>,
 ) {
     let rows = section_lines(diff);
@@ -1354,12 +1370,12 @@ fn files_pane(
         });
     // A drag copies and `y` copies; the right click is the lines' menu.
     text_menu::area(ui, shown.inner_rect, TextOf::Pane);
-    // Space and `d` act on the picked lines, while no text field has the
-    // keys.
+    // Space and `d` act on the picked lines, while no text field, question
+    // or dialog has the keys.
     let Some((section, lines)) = picked else {
         return;
     };
-    if ui.ctx().text_edit_focused() {
+    if !keys || ui.ctx().text_edit_focused() {
         return;
     }
     let (space, d) = ui.input(|i| {

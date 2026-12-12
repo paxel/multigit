@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [1.1.0]
 
+### Changed
+
+- In the terminal, `?` shows only the keys of the board, or of the repository view and its open tab ([mgit-1085](https://github.com/paxel/multigit/issues/170)).
+
 ---
 
 Historical changes have been moved to [OLDER_CHANGES.md](OLDER_CHANGES.md).

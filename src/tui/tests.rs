@@ -161,6 +161,50 @@ fn help_shows_the_keys_and_q_quits() {
 }
 
 #[test]
+fn the_help_on_the_board_shows_only_the_board_keys() {
+    let app = board_app();
+    let help = board::help_lines(&app);
+    assert_eq!(help, board::BOARD_HELP.to_vec());
+    assert!(help.contains(&("s", "sort")));
+    assert!(!help.iter().any(|line| board::VIEW_HELP.contains(line)));
+}
+
+#[test]
+fn the_help_in_the_view_shows_the_shared_keys_and_those_of_the_open_tab() {
+    let (mut app, _) = repo_app();
+    app.cards[0].probe = Some(Ok(snapshot(
+        Counts {
+            modified: 1,
+            ..Counts::default()
+        },
+        Upstream::None,
+        &["main"],
+    )));
+    open_view(&mut app);
+    press(&mut app, KeyCode::Char('3'));
+    let help = board::help_lines(&app);
+    assert_eq!(help.first(), board::VIEW_HELP.first());
+    assert!(help.contains(&("A", "amend the newest commit")));
+    assert!(help.contains(&("[ / ]", "back / forward")));
+    assert!(!help.contains(&("space / d", "stage or unstage / discard")));
+    assert!(!help.contains(&("s", "sort")));
+    assert_eq!(help.last(), board::PANE_HELP.last(), "the pane's keys last");
+    press(&mut app, KeyCode::Char('1'));
+    let help = board::help_lines(&app);
+    assert!(help.contains(&("space / d", "stage or unstage / discard")));
+    assert!(!help.contains(&("A", "amend the newest commit")));
+    // With the keys in the right pane its keys come first.
+    press(&mut app, KeyCode::Tab);
+    assert!(app.gui.pane_focus);
+    let help = board::help_lines(&app);
+    assert_eq!(help.first(), board::PANE_HELP.first());
+    press(&mut app, KeyCode::Char('?'));
+    let lines = screen(&mut app, 100, 40);
+    assert!(shown(&lines, "keys back to the list"));
+    assert!(!shown(&lines, "sort"));
+}
+
+#[test]
 fn the_terminal_never_plays_sounds_or_music() {
     let desktop = Arc::new(FakeDesktop::default());
     let mut app = app_on_front::<Tui>(Arc::default(), desktop.clone(), None);

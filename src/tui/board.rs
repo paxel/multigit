@@ -11,6 +11,7 @@ use crate::app::{Card, MarkBy};
 use crate::domain::back::{can_go_back, merged_text};
 use crate::domain::board::SortKey;
 use crate::domain::command::{Job, display};
+use crate::domain::details::RepoTab;
 use crate::domain::naming::title;
 use crate::domain::remote::short_url;
 use crate::domain::repo::Snapshot;
@@ -31,66 +32,15 @@ pub const KAWAII_WIDTH: u16 = 16;
 /// Lines of the detail strip, its frame included.
 const DETAIL_HEIGHT: u16 = 8;
 
-/// The keys, as the help shows them.
-pub const HELP: &[(&str, &str)] = &[
+/// A table of the help: each key with what it does.
+pub type HelpTable = &'static [(&'static str, &'static str)];
+
+/// The board's keys, as the help shows them.
+pub const BOARD_HELP: HelpTable = &[
     ("j / k, arrows", "select a row (the wheel too)"),
     ("g / G, Home / End", "first / last row"),
     ("space, click", "mark or unmark the row"),
     ("Enter, double click", "open the repository view"),
-    (
-        "  1 .. 6",
-        "tabs Files, Branches, Commits, Graph, Stash, Reflog",
-    ),
-    (
-        "  Tab / space / o",
-        "Branches: next column / the row's menu / the remotes",
-    ),
-    ("  j / k, Enter", "move / pick or fold (a click too)"),
-    ("  J / K, PgDn / PgUp", "scroll the right pane"),
-    ("  [ / ]", "back / forward"),
-    ("  r / y / Esc", "refresh / copy the pane / close"),
-    ("  f / u / U", "fetch / pull / push (or force push)"),
-    ("  m", "the card buttons; a digit there runs one"),
-    ("  Tab", "keys to the right pane and back"),
-    ("  c / p", "a commit's values to copy / its parents"),
-    ("  `", "file lists: a tree of folders or flat"),
-    ("  space / d", "Files: stage or unstage / discard"),
-    ("  e", "edit the file in $EDITOR (in the pane too)"),
-    ("  c", "Files: commit what is staged (Ctrl+S sends)"),
-    ("  a", "Files: amend what is staged into a commit you pick"),
-    ("  A", "Commits: amend the newest commit"),
-    ("  V", "Commits: revert the commit"),
-    ("  W / D", "Commits: reword / drop the commit"),
-    ("  F", "Commits: meld the commit into its parent"),
-    ("  M", "Commits: amend the commit with what is staged"),
-    (
-        "  x, Shift+arrows",
-        "Commits pane: remove the file, folder or lines from the commit",
-    ),
-    ("  R", "a commit: reset the branch to it (not in Stash)"),
-    (
-        "  T",
-        "a commit of Commits or Graph: set, push and delete its tags",
-    ),
-    (
-        "  C / S / X",
-        "a stopped rebase or the like: continue / skip / abort",
-    ),
-    (
-        "  space / P / d",
-        "Stash: apply / pop / drop (right click: menu)",
-    ),
-    (
-        "  o",
-        "Graph: check out the branch or commit (right click: menu)",
-    ),
-    ("  a", "apply the picked commit to other repositories"),
-    ("  right click", "the row's menu, in every tab"),
-    ("  wheel", "scroll the list or the right pane under it"),
-    (
-        "  click in the pane",
-        "file: unfold / parent: go there / value: copy",
-    ),
     ("a d b p", "mark all / dirty / behind / ahead"),
     ("n u", "mark new (no upstream) / gone (upstream gone)"),
     (
@@ -131,6 +81,124 @@ pub const HELP: &[(&str, &str)] = &[
     ("q", "quit"),
 ];
 
+/// The keys of the repository view that every tab shares.
+pub const VIEW_HELP: HelpTable = &[
+    (
+        "1 .. 6",
+        "tabs Files, Branches, Commits, Graph, Stash, Reflog",
+    ),
+    ("j / k, Enter", "move / pick or fold (a click too)"),
+    ("J / K, PgDn / PgUp", "scroll the right pane"),
+    ("[ / ]", "back / forward"),
+    ("r / y / Esc", "refresh / copy the pane / close"),
+    ("f / u / U", "fetch / pull / push (or force push)"),
+    ("m", "the card buttons; a digit there runs one"),
+    ("Tab", "keys to the right pane and back"),
+    ("`", "file lists: a tree of folders or flat"),
+    (
+        "C / S / X",
+        "a stopped rebase or the like: continue / skip / abort",
+    ),
+    ("right click", "the row's menu, in every tab"),
+    ("wheel", "scroll the list or the right pane under it"),
+    (
+        "click in the pane",
+        "file: unfold / parent: go there / value: copy",
+    ),
+    ("?", "show or hide this help (the wheel too)"),
+];
+
+/// The keys of the Files tab.
+pub const FILES_HELP: HelpTable = &[
+    ("space / d", "stage or unstage / discard"),
+    ("e", "edit the file in $EDITOR (in the pane too)"),
+    ("c", "commit what is staged (Ctrl+S sends)"),
+    ("a", "amend what is staged into a commit you pick"),
+];
+
+/// The keys of the Branches tab.
+pub const BRANCHES_HELP: HelpTable = &[(
+    "Tab / space / o",
+    "next column / the row's menu / the remotes",
+)];
+
+/// The keys of the Commits tab.
+pub const COMMITS_HELP: HelpTable = &[
+    ("c / p", "a commit's values to copy / its parents"),
+    ("a", "apply the picked commit to other repositories"),
+    ("A", "amend the newest commit"),
+    ("V", "revert the commit"),
+    ("W / D", "reword / drop the commit"),
+    ("F", "meld the commit into its parent"),
+    ("M", "amend the commit with what is staged"),
+    ("R", "reset the branch to the commit"),
+    ("T", "set, push and delete the commit's tags"),
+];
+
+/// The keys of the Graph tab.
+pub const GRAPH_HELP: HelpTable = &[
+    ("c / p", "a commit's values to copy / its parents"),
+    ("o", "check out the branch or commit (right click: menu)"),
+    ("a", "apply the picked commit to other repositories"),
+    ("R", "reset the branch to the commit"),
+    ("T", "set, push and delete the commit's tags"),
+];
+
+/// The keys of the Stash tab.
+pub const STASH_HELP: HelpTable = &[
+    ("space / P / d", "apply / pop / drop (right click: menu)"),
+    ("c / p", "a commit's values to copy / its parents"),
+];
+
+/// The keys of the Reflog tab.
+pub const REFLOG_HELP: HelpTable = &[
+    ("c / p", "a commit's values to copy / its parents"),
+    ("a", "apply the picked commit to other repositories"),
+    ("R", "reset the branch to the commit"),
+];
+
+/// The keys of the right pane while it has them.
+pub const PANE_HELP: HelpTable = &[
+    ("Tab / Esc", "pane: keys back to the list"),
+    ("j / k, Enter", "pane: move / unfold the file (a click too)"),
+    ("e", "pane: edit the file in $EDITOR"),
+    (
+        "x, Shift+arrows",
+        "Commits pane: remove the file, folder or lines from the commit",
+    ),
+];
+
+/// The help's lines for what is open: the board's keys on the board (and
+/// in Settings); in the repository view the keys every tab shares and
+/// those of the open tab, and the right pane's keys, first while it has
+/// them ([mgit-1085](https://github.com/paxel/multigit/issues/170)).
+pub fn help_lines(app: &App) -> Vec<(&'static str, &'static str)> {
+    let view = app.repo_view.as_ref().filter(|_| !app.settings_open);
+    let Some(view) = view else {
+        return BOARD_HELP.to_vec();
+    };
+    let tab = match view.tab {
+        RepoTab::Files => FILES_HELP,
+        RepoTab::Branches => BRANCHES_HELP,
+        RepoTab::Commits => COMMITS_HELP,
+        RepoTab::Graph => GRAPH_HELP,
+        RepoTab::Stash => STASH_HELP,
+        RepoTab::Reflog => REFLOG_HELP,
+    };
+    // The Branches tab has no pane that takes the keys.
+    let pane: HelpTable = if view.tab == RepoTab::Branches {
+        &[]
+    } else {
+        PANE_HELP
+    };
+    let order = if app.gui.pane_focus {
+        [pane, VIEW_HELP, tab]
+    } else {
+        [VIEW_HELP, tab, pane]
+    };
+    order.concat()
+}
+
 /// Draw everything.
 pub fn draw(frame: &mut Frame, app: &mut App) {
     app.gui.targets.clear();
@@ -170,7 +238,13 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         draw_teach(frame, app);
     }
     if app.gui.help {
-        draw_help(frame, &mut app.gui.help_scroll, &mut app.gui.targets);
+        let lines = help_lines(app);
+        draw_help(
+            frame,
+            &lines,
+            &mut app.gui.help_scroll,
+            &mut app.gui.targets,
+        );
     }
     if app.is_kawaii() {
         super::kawaii::tint(frame.buffer_mut());
@@ -940,9 +1014,14 @@ fn status_line(app: &App) -> Line<'static> {
     }
 }
 
-fn draw_help(frame: &mut Frame, scroll: &mut usize, targets: &mut Vec<Target>) {
+fn draw_help(
+    frame: &mut Frame,
+    help: &[(&str, &str)],
+    scroll: &mut usize,
+    targets: &mut Vec<Target>,
+) {
     let width = 64.min(frame.area().width);
-    let height = u16::try_from(HELP.len())
+    let height = u16::try_from(help.len())
         .unwrap_or(u16::MAX)
         .saturating_add(2)
         .min(frame.area().height);
@@ -952,7 +1031,7 @@ fn draw_help(frame: &mut Frame, scroll: &mut usize, targets: &mut Vec<Target>) {
         width,
         height,
     };
-    let lines: Vec<Line> = HELP
+    let lines: Vec<Line> = help
         .iter()
         .map(|(key, what)| {
             Line::from(vec![

@@ -577,7 +577,9 @@ CI chips after the remote; the row's menu (`x`) copies their links. Statuses
 refresh and fetches run as in the window; Autofetch is a line in Settings. No sounds and no music play in
 the terminal.
 
-Plain keys act on the board; `?` shows them all:
+Plain keys act on the board; `?` shows them (in the repository view it
+shows the keys all tabs share and those of the open tab, the right side's
+first while it has the keys):
 
 | Key               | Action                                                 |
 |-------------------|--------------------------------------------------------|

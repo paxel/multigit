@@ -135,7 +135,9 @@ view of that repository over the board. It has six tabs, and
   the Settings (`{file}` in it stands for the file, else the file comes
   last), or without one in the system's program for it.
 - **Branches** ([mgit-1069](https://github.com/paxel/multigit/issues/153)),
-  in three columns. On the left the local branches, by name, the
+  where the view opens when the repository is clean
+  ([mgit-1087](https://github.com/paxel/multigit/issues/172)), in three
+  columns. On the left the local branches, by name, the
   checked-out one first (marked `(dirty)` while the working tree has
   changes or an operation is stopped) and the others newest first. Each
   shows lazygit's arrows for unpushed and unpulled commits (`⬆2⬇1`, or
@@ -172,7 +174,7 @@ view of that repository over the board. It has six tabs, and
   The entries that change the checked-out branch are offered while a
   branch is checked out and no operation is stopped; a rebase or merge
   that stops on a conflict is continued or aborted as below.
-- **Commits**, where it opens when the repository is clean: the history of
+- **Commits**: the history of
   the current branch, a row for each commit with the author's initials, the
   short hash, the tags on it, the title and the age. It reads on when scrolled to its end. A
   picked commit shows its hash, author, date, whole message and the branches

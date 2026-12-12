@@ -325,6 +325,25 @@ pub fn act(app: &mut App, act: BranchAct) {
     }
 }
 
+/// Space on a row ([mgit-1088](https://github.com/paxel/multigit/issues/173)):
+/// switch to a local branch, check out a remote one as its menu's first
+/// entry does. The checked-out branch and a commit take nothing.
+fn check_out(app: &mut App, target: &Target) {
+    match target {
+        Target::Local(name) => {
+            let current = app
+                .branches_data()
+                .and_then(|d| d.local(name))
+                .is_some_and(|b| b.current);
+            if !current {
+                act(app, BranchAct::Checkout(name.clone()));
+            }
+        }
+        Target::Remote(name) => act(app, BranchAct::CheckoutRemote(name.clone())),
+        Target::Commit(_) | Target::Nothing => {}
+    }
+}
+
 /// A key in the Branches tab; `false` leaves it to the view.
 pub fn key(app: &mut App, key: KeyEvent) -> bool {
     let column = app.gui.branch_column.min(REMOTE);
@@ -347,6 +366,11 @@ pub fn key(app: &mut App, key: KeyEvent) -> bool {
             }
         }
         KeyCode::Char(' ') => {
+            if let Some(row) = all.get(at) {
+                check_out(app, &row.target.clone());
+            }
+        }
+        KeyCode::Char('x') => {
             if let Some(menu) = all.get(at).and_then(|row| menu_of(app, &row.target)) {
                 app.gui.mode = Mode::Menu(menu);
             }

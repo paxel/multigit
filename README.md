@@ -651,8 +651,11 @@ and pick, `J`/`K` and PgDn/PgUp scroll the right side, `r` reads the
 repository again, `y` copies all of the right side, and Esc or `q` closes
 it. The Branches tab has its three columns side by side: Tab and Shift+Tab
 go from one to the next, `j`/`k` move in the one that has the keys, Enter
-shows the branch's commits or the commit, Space (or a right click) opens
-the row's menu as in the window, `o` (or a click on the remote's name)
+shows the branch's commits or the commit, Space checks out the branch
+under the cursor (a remote branch as its menu's **Checkout** does; nothing
+on the checked-out branch or a commit,
+[mgit-1088](https://github.com/paxel/multigit/issues/173)), `x` (or a right
+click) opens the row's menu as in the window, `o` (or a click on the remote's name)
 lists the remotes to pick, add (`name URL` in one line) or remove, and Esc
 takes a shown commit away before it closes the view. The arrows there are
 `↑` and `↓`. `f` fetches, `u` pulls and `U` pushes, as **Fetch**, **Pull** and

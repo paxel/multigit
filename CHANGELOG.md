@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - In the terminal, `?` shows only the keys of the board, or of the repository view and its open tab ([mgit-1085](https://github.com/paxel/multigit/issues/170)).
 - The repository view opens on Branches when the repository has no local changes, instead of Commits ([mgit-1087](https://github.com/paxel/multigit/issues/172)).
 - A click on a folder of the Files tree selects it; a click on its arrow or a double click folds it ([mgit-1089](https://github.com/paxel/multigit/issues/174)).
+- In the terminal's Branches tab, space checks out the branch under the cursor; the row's menu moved to `x` and the right click ([mgit-1088](https://github.com/paxel/multigit/issues/173)).
 
 ---
 

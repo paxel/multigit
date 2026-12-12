@@ -5451,9 +5451,9 @@ fn the_branches_tab_draws_three_columns_and_tab_moves_between_them() {
     assert!(shown(&lines, "topic \u{2193}2"));
     assert!(shown(&lines, "tip of main"));
     assert!(shown(&lines, "\u{267b} done"));
-    // Space opens the row's menu; Tab goes to the next column.
+    // x opens the row's menu; Tab goes to the next column.
     press(&mut app, KeyCode::Char('j'));
-    press(&mut app, KeyCode::Char(' '));
+    press(&mut app, KeyCode::Char('x'));
     let Mode::Menu(menu) = &app.gui.mode else {
         panic!("no menu is open");
     };
@@ -5464,7 +5464,7 @@ fn the_branches_tab_draws_three_columns_and_tab_moves_between_them() {
     press(&mut app, KeyCode::Esc);
     // A commit of the middle column has a menu of its tags.
     press(&mut app, KeyCode::Tab);
-    press(&mut app, KeyCode::Char(' '));
+    press(&mut app, KeyCode::Char('x'));
     let Mode::Menu(menu) = &app.gui.mode else {
         panic!("no menu is open");
     };
@@ -5511,6 +5511,37 @@ fn the_branches_tab_draws_three_columns_and_tab_moves_between_them() {
             "Remove origin\u{2026}"
         ]
     );
+}
+
+#[test]
+fn space_checks_out_the_branch_under_the_cursor_in_the_branches_tab() {
+    use super::state::Mode;
+    let (mut app, backend) = repo_app();
+    *backend.branches.lock().unwrap() = Some(crate::app::tests::branches_data());
+    open_view(&mut app);
+    crate::app::tests::settle(&mut app, |app| {
+        app.repo_view
+            .as_ref()
+            .is_some_and(|v| matches!(v.branches.log, Some(Ok(_))))
+    });
+    screen(&mut app, 140, 30);
+    // The checked-out branch: nothing to do, and no menu.
+    press(&mut app, KeyCode::Char(' '));
+    assert!(backend.runs.lock().unwrap().is_empty());
+    assert!(!matches!(app.gui.mode, Mode::Menu(_)));
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char(' '));
+    settle_runs(&mut app, &backend, 1);
+    assert_eq!(backend.runs.lock().unwrap()[0].1, ["switch", "topic"]);
+    // A commit takes nothing; a remote branch is checked out as its menu's
+    // first entry does.
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char(' '));
+    assert_eq!(backend.runs.lock().unwrap().len(), 1);
+    assert!(!matches!(app.gui.mode, Mode::Menu(_)));
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char(' '));
+    settle_runs(&mut app, &backend, 2);
 }
 
 #[test]

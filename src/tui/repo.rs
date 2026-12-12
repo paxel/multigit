@@ -9,10 +9,13 @@ use super::commits::PaneRow;
 use super::state::Mode;
 use super::widgets::{Item, Menu, plain};
 use crate::app::{MeldAsk, RepoView, RunAsk};
-use crate::domain::details::{ChangeKind, DiffTarget, LineKind, RepoTab, file_lines, file_rows};
+use crate::domain::details::{ChangeKind, DiffTarget, LineKind, RepoTab, file_rows};
 use crate::domain::naming::title;
+use crate::domain::patch::{changed_lines, hunk_lines};
 use crate::domain::rewrite::{MeldKeep, ResetMode, RewriteAct};
-use crate::domain::staging::{FileAct, FileState, StashAct};
+use crate::domain::staging::{
+    FileAct, FileState, LinesAct, Section, StashAct, section_diff, section_lines,
+};
 use crate::domain::status::RepoState;
 use crate::domain::stopped::{Side, StopAct, stop_acts, stopped_text};
 use crate::domain::sync::Push;
@@ -22,6 +25,7 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
+use std::collections::BTreeSet;
 
 /// What picking a row of a list does.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -692,27 +696,30 @@ fn pane_lines(view: &RepoView) -> Vec<PaneRow> {
         // Shown inside its commit, never picked.
         DiffTarget::CommitFile { .. } => return Vec::new(),
     };
-    let mut lines = vec![Line::from(vec![
+    let mut rows = vec![PaneRow::text(Line::from(vec![
         Span::styled(
             format!("{} ", file.kind.label()),
             Style::new().fg(change_color(file.kind)),
         ),
         Span::styled(file.path.clone(), Style::new().add_modifier(Modifier::BOLD)),
-    ])];
-    let body = file_lines(file.kind, diff);
+    ]))];
+    // What is not staged over what is, each a diff of its own
+    // ([mgit-1091](https://github.com/paxel/multigit/issues/176)).
+    let body = section_lines(diff);
     if body.is_empty() {
-        let empty = if file.kind == ChangeKind::Added {
-            "empty file"
-        } else {
-            "no difference"
-        };
-        lines.push(Line::styled(empty, dim()));
+        rows.push(PaneRow::text(Line::styled("no difference", dim())));
     }
-    lines.extend(
-        body.into_iter()
-            .map(|(kind, text)| Line::styled(text.to_owned(), line_style(kind))),
-    );
-    lines.into_iter().map(PaneRow::text).collect()
+    rows.extend(body.into_iter().map(|line| {
+        let style = match line.at {
+            None => Style::new().add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+            Some(_) => line_style(line.kind),
+        };
+        PaneRow {
+            section_at: Some((line.section, line.at)),
+            ..PaneRow::text(Line::styled(line.text.to_owned(), style))
+        }
+    }));
+    rows
 }
 
 /// Give the right pane the keys and pick this row of it, as Tab, moving
@@ -747,6 +754,11 @@ fn pane_key(app: &mut App, key: KeyEvent) {
                 take_out_row(app, hash, rows.get(at));
             }
         }
+        // In the Files tab Space stages or unstages and `d` discards the
+        // selected lines, else the hunk under the cursor
+        // ([mgit-1091](https://github.com/paxel/multigit/issues/176)).
+        KeyCode::Char(' ') if files_tab(app) => lines_key(app, &rows, at, false),
+        KeyCode::Char('d') if files_tab(app) => lines_key(app, &rows, at, true),
         // Shift and an arrow select the lines the cursor goes over
         // ([mgit-1097](https://github.com/paxel/multigit/issues/182)) and,
         // where they can be taken out of the commit, pick them for that.
@@ -806,6 +818,108 @@ fn pane_key(app: &mut App, key: KeyEvent) {
         },
         _ => list_key(app, key),
     }
+}
+
+/// The diff of `section` of the file picked in the Files tab.
+fn section_text(app: &App, section: Section) -> String {
+    match app.repo_view.as_ref().and_then(|v| v.diff.as_ref()) {
+        Some(Ok(diff)) => section_diff(diff, section).to_owned(),
+        _ => String::new(),
+    }
+}
+
+/// The places in the diff of `section` of the rows the selected lines
+/// (Shift and the arrows) reach in the Files tab's pane `rows`. A
+/// selection of characters is for copying and picks no lines.
+fn selected_lines(app: &App, rows: &[PaneRow], section: Section) -> BTreeSet<usize> {
+    let Some(selection) = super::selection::current(app).filter(|s| s.lines) else {
+        return BTreeSet::new();
+    };
+    rows.iter()
+        .enumerate()
+        .filter(|(i, _)| selection.cells(*i).is_some())
+        .filter_map(|(_, row)| match row.section_at {
+            Some((of, Some(at))) if of == section => Some(at),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Space (or with `discard` `d`) on row `at` of the Files tab's pane: the
+/// selected lines of its section are staged or unstaged (discarded),
+/// else the hunk under the cursor. Only unstaged lines are discarded.
+fn lines_key(app: &mut App, rows: &[PaneRow], at: usize, discard: bool) {
+    let Some((section, place)) = rows.get(at).and_then(|row| row.section_at) else {
+        return;
+    };
+    let act = match (discard, section) {
+        (false, section) => LinesAct::toggle(section),
+        (true, Section::Unstaged) => LinesAct::Discard,
+        (true, Section::Staged) => {
+            app.toast("Only unstaged lines are discarded; unstage them first");
+            return;
+        }
+    };
+    let lines = selected_lines(app, rows, section);
+    // The rows change with the act, and may keep their count.
+    super::selection::clear(app);
+    if !lines.is_empty() {
+        app.lines_act(act, &lines);
+        return;
+    }
+    match place {
+        Some(place) => app.hunk_act(act, place),
+        None => app.toast("No hunk here"),
+    }
+}
+
+/// The right-click menu of row `index` of the Files tab's pane: what can
+/// be done to the selected lines of its section and to the hunk under
+/// it, then Copy and Edit.
+fn lines_menu(app: &App, rows: &[PaneRow], index: usize) -> Menu {
+    let mut items = Vec::new();
+    if let Some((section, place)) = rows.get(index).and_then(|row| row.section_at) {
+        let diff = section_text(app, section);
+        let changed = changed_lines(&diff);
+        let lines: BTreeSet<usize> = selected_lines(app, rows, section)
+            .into_iter()
+            .filter(|at| changed.contains(at))
+            .collect();
+        let hunk: BTreeSet<usize> = place
+            .map(|at| hunk_lines(&diff, at).into_iter().collect())
+            .unwrap_or_default();
+        let acts: &[LinesAct] = match section {
+            Section::Unstaged => &[LinesAct::Stage, LinesAct::Discard],
+            Section::Staged => &[LinesAct::Unstage],
+        };
+        for act in acts {
+            if !lines.is_empty() {
+                items.push(Item::new(
+                    act.label(false),
+                    Action::Lines(*act, lines.clone()),
+                ));
+            }
+            if !hunk.is_empty() {
+                items.push(Item::new(
+                    act.label(true),
+                    Action::Lines(*act, hunk.clone()),
+                ));
+            }
+        }
+    }
+    items.extend(super::selection::menu(app).items);
+    let path = match app.repo_view.as_ref().and_then(|v| v.selected.as_ref()) {
+        Some(DiffTarget::File(file)) => Some(file.path.clone()),
+        _ => None,
+    };
+    if let Some(path) = path {
+        items.push(if app.can_edit(&path) {
+            Item::new("Edit in $EDITOR", Action::Edit(path))
+        } else {
+            Item::disabled("Edit in $EDITOR (not in the working tree)")
+        });
+    }
+    Menu::new("lines", items)
 }
 
 /// The picked commit, when files and lines can be taken out of it
@@ -1433,7 +1547,8 @@ pub fn draw_pane(
     // value copies, a parent is gone to.
     let mut pane_parts = Vec::new();
     for (line, (i, row)) in (0u16..).zip(pane.iter().enumerate().skip(scroll).take(room)) {
-        if row.file.is_some() || row.folder.is_some() {
+        // A line of the Files tab's pane gets the cursor and the keys.
+        if row.file.is_some() || row.folder.is_some() || row.section_at.is_some() {
             pane_parts.push(Part::act(
                 line,
                 0,
@@ -1604,6 +1719,20 @@ pub fn mouse(app: &mut App, column: u16, row: u16, kind: MouseAt) {
         }
         MouseAt::Up if in_list => set_cursor(app, at.saturating_sub(3)),
         MouseAt::Down | MouseAt::Up if in_pane => pane_wheel(app, kind == MouseAt::Down),
+        // The lines' menu: the right-clicked row gets the pane's cursor
+        // ([mgit-1091](https://github.com/paxel/multigit/issues/176)).
+        MouseAt::RightClick if in_pane && files_tab(app) => {
+            let rows = app.repo_view.as_ref().map(pane_rows).unwrap_or_default();
+            let index = app
+                .gui
+                .pane_scroll
+                .saturating_add(usize::from(row.saturating_sub(app.gui.pane_area.y)));
+            if index < rows.len() {
+                app.gui.pane_focus = true;
+                app.gui.pane_cursor = index;
+            }
+            app.gui.mode = Mode::Menu(lines_menu(app, &rows, index));
+        }
         // Copy ([mgit-1097](https://github.com/paxel/multigit/issues/182)).
         MouseAt::RightClick if in_pane && super::selection::offered(app) => {
             app.gui.mode = Mode::Menu(super::selection::menu(app));

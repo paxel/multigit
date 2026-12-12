@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - In the Branches tab, a click on `(dirty)` after the checked-out branch goes to the Files tab ([mgit-1092](https://github.com/paxel/multigit/issues/177)).
 - In the Commits tab's right pane a mouse drag selects text and copies it on release, Shift+arrows select whole lines in the terminal, `y` copies the selection or the whole pane, and the terminal's right click offers Copy ([mgit-1097](https://github.com/paxel/multigit/issues/182)).
 - The Branches tab's commit pane selects and copies text the same way: a drag copies on release, Shift+arrows select lines in the terminal, `y` copies, and the terminal's right click offers Copy ([mgit-1096](https://github.com/paxel/multigit/issues/181)).
+- The Files tab's right pane shows the picked file's Unstaged and Staged changes as two diffs, where Space stages or unstages the selected lines or the hunk, `d` discards them after asking, a right click offers these with Copy and Edit, and text is selected and copied as in the Commits tab ([mgit-1091](https://github.com/paxel/multigit/issues/176)).
 
 ### Changed
 

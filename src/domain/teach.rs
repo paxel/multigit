@@ -31,6 +31,9 @@ pub enum Lesson {
     Unstage,
     DiscardAll,
     DiscardUnstaged,
+    StageLines,
+    UnstageLines,
+    DiscardLines,
     TakeOurs,
     TakeTheirs,
     Stash,
@@ -70,7 +73,7 @@ pub enum Lesson {
 }
 
 impl Lesson {
-    pub const ALL: [Self; 55] = [
+    pub const ALL: [Self; 58] = [
         Self::Fetch,
         Self::Pull,
         Self::PullRebase,
@@ -90,6 +93,9 @@ impl Lesson {
         Self::Unstage,
         Self::DiscardAll,
         Self::DiscardUnstaged,
+        Self::StageLines,
+        Self::UnstageLines,
+        Self::DiscardLines,
         Self::TakeOurs,
         Self::TakeTheirs,
         Self::Stash,
@@ -150,6 +156,9 @@ impl Lesson {
             Self::Unstage => "unstage",
             Self::DiscardAll => "discard-all",
             Self::DiscardUnstaged => "discard-unstaged",
+            Self::StageLines => "stage-lines",
+            Self::UnstageLines => "unstage-lines",
+            Self::DiscardLines => "discard-lines",
             Self::TakeOurs => "take-ours",
             Self::TakeTheirs => "take-theirs",
             Self::Stash => "stash",
@@ -211,6 +220,9 @@ impl Lesson {
             Self::Unstage => "Unstage",
             Self::DiscardAll => "Discard all changes",
             Self::DiscardUnstaged => "Discard unstaged changes",
+            Self::StageLines => "Stage lines",
+            Self::UnstageLines => "Unstage lines",
+            Self::DiscardLines => "Discard lines",
             Self::TakeOurs => "Take our version",
             Self::TakeTheirs => "Take their version",
             Self::Stash => "Stash",
@@ -442,6 +454,12 @@ pub fn explained(args: &[String]) -> Option<String> {
         "show" if starts("--output") => {
             "Writes the changes the commit made to the files into a patch file."
         }
+        "apply" if has("--cached") && has("-R") => {
+            "Takes the patch's lines out of the index; the working tree keeps them."
+        }
+        "apply" if has("--cached") => {
+            "Puts the patch's lines into the index, which stages them; the working tree stays as it is."
+        }
         "apply" => match (has("-R"), has("--index")) {
             (true, true) => "Takes the patch's changes out of the index and the working tree.",
             (true, false) => "Takes the patch's changes out of the working tree.",
@@ -544,7 +562,7 @@ mod tests {
         ResetMode, amend_staged_steps, commit_args, drop_args, revert_args, reword_steps,
         take_out_diff_args, take_out_steps,
     };
-    use crate::domain::staging::{FileAct, FileState, StashAct, file_steps, stash_push};
+    use crate::domain::staging::{FileAct, FileState, LinesAct, StashAct, file_steps, stash_push};
     use crate::domain::status::RepoState;
     use crate::domain::stopped::{Side, StopAct, take_steps};
     use crate::domain::switch::new_branch_command;
@@ -609,6 +627,9 @@ mod tests {
             FileAct::DiscardUnstaged,
         ] {
             all.extend(file_steps(act, &states, &paths));
+        }
+        for act in [LinesAct::Stage, LinesAct::Unstage, LinesAct::Discard] {
+            all.extend(act.steps("p.patch"));
         }
         for state in [
             RepoState::Rebasing,
@@ -685,6 +706,8 @@ mod tests {
             .collect();
         assert_eq!(resets.len(), 3);
         assert!(explain(&words("apply -R --index p")).contains("out of the index"));
+        assert!(explain(&words("apply --cached -R p")).contains("working tree keeps"));
+        assert!(explain(&words("apply --cached p")).contains("stages them"));
         assert!(explain(&words("-c core.editor=true rebase --continue")).contains("rebase"));
         assert_eq!(explain(&words("bisect start")), "Runs git bisect.");
         assert_eq!(explained(&words("bisect start")), None);

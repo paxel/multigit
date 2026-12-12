@@ -59,24 +59,38 @@ impl App {
     /// the right-click menu on a text are taken out of it.
     pub fn filter_input(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         let areas = text_menu::take_areas(ctx);
+        // A right click on the Files tab's pane is its lines' menu
+        // ([mgit-1091](https://github.com/paxel/multigit/issues/176)).
+        let files = self
+            .repo_view
+            .as_ref()
+            .is_some_and(|view| view.tab == RepoTab::Files);
         let picked = text_menu::filter(&mut self.gui.text_menu, input, |pos| {
             // Only what lies on top at that point is meant.
             let layer = ctx.layer_id_at(pos)?;
             let hit = |area: &&text_menu::Area| area.layer == layer && area.rect.contains(pos);
-            areas.iter().rev().find(hit).map(|area| area.text.clone())
+            areas
+                .iter()
+                .rev()
+                .find(hit)
+                .map(|area| area.text.clone())
+                .filter(|text| !(files && *text == TextOf::Pane))
         });
         if picked.is_some() {
             self.gui.text_picked = picked;
             return;
         }
-        // The right pane of Commits and the commit pane of Branches copy a
-        // drag on release and have `y`
+        // The right pane of Commits and Files and the commit pane of
+        // Branches copy a drag on release and have `y`
         // ([mgit-1097](https://github.com/paxel/multigit/issues/182),
-        // [mgit-1096](https://github.com/paxel/multigit/issues/181)).
-        let offered = self
-            .repo_view
-            .as_ref()
-            .is_some_and(|view| matches!(view.tab, RepoTab::Commits | RepoTab::Branches));
+        // [mgit-1096](https://github.com/paxel/multigit/issues/181),
+        // [mgit-1091](https://github.com/paxel/multigit/issues/176)).
+        let offered = self.repo_view.as_ref().is_some_and(|view| {
+            matches!(
+                view.tab,
+                RepoTab::Commits | RepoTab::Branches | RepoTab::Files
+            )
+        });
         let marked = ctx
             .plugin::<egui::text_selection::LabelSelectionState>()
             .lock()

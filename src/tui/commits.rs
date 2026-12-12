@@ -9,6 +9,7 @@ use crate::app::{CommitRow, RepoView, commit_rows};
 use crate::domain::details::{
     CommitDetail, Details, DiffTarget, LogEntry, initials, parse_commit, short_age,
 };
+use crate::domain::staging::Section;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -100,6 +101,10 @@ pub struct PaneRow {
     /// A line the commit added or took away: the file's path and the
     /// line's place in its diff, by which it is picked.
     pub line_at: Option<(String, usize)>,
+    /// A row of a section of the Files tab's pane: the section and the
+    /// line's place in its diff, `None` on its heading
+    /// ([mgit-1091](https://github.com/paxel/multigit/issues/176)).
+    pub section_at: Option<(Section, Option<usize>)>,
     /// The parts of the row that take a click: the column each starts at,
     /// its width, and what the click does.
     pub clicks: Vec<(usize, usize, Action)>,
@@ -112,6 +117,7 @@ impl PaneRow {
             file: None,
             folder: None,
             line_at: None,
+            section_at: None,
             clicks: Vec::new(),
         }
     }
@@ -265,6 +271,7 @@ pub fn pane(view: &RepoView, raw: &str) -> Vec<PaneRow> {
                     file: None,
                     folder: Some(folder.path),
                     line_at: None,
+                    section_at: None,
                     clicks: Vec::new(),
                 }
             }
@@ -285,6 +292,7 @@ pub fn pane(view: &RepoView, raw: &str) -> Vec<PaneRow> {
                     file: Some(file.path.clone()),
                     folder: None,
                     line_at: None,
+                    section_at: None,
                     clicks: Vec::new(),
                 }
             }

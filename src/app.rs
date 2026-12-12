@@ -29,7 +29,7 @@ use crate::domain::critters::{News, Troupe};
 use crate::domain::destructive::is_destructive;
 use crate::domain::details::{
     ChangeKind, CommitDetail, Details, DiffTarget, FileChange, LineKind, LogEntry, Place, RepoTab,
-    Trail, TreeRow, file_lines, file_lines_at, file_rows, parse_commit, was_cut,
+    Trail, TreeRow, file_lines_at, file_rows, parse_commit, was_cut,
 };
 use crate::domain::favorites::{FavoriteDraft, active_after_delete, forget};
 use crate::domain::graph::GraphData;
@@ -37,7 +37,7 @@ use crate::domain::history::History;
 use crate::domain::kawaii;
 use crate::domain::naming::{board_order, title};
 use crate::domain::output::{OutputLog, ProcessOutput, SectionState, skipped_line, skipped_title};
-use crate::domain::patch::{changed_lines, lines_patch};
+use crate::domain::patch::{changed_lines, hunk_lines, lines_patch};
 use crate::domain::remote::host_and_path;
 use crate::domain::repo::{FetchError, ProbeError, Snapshot};
 use crate::domain::rewrite::{
@@ -50,7 +50,8 @@ use crate::domain::rewrite::{
 use crate::domain::services::{ChipQuery, MergedPr, ServiceChip};
 use crate::domain::songs::{STYLES, styles_on};
 use crate::domain::staging::{
-    FileAct, FileState, Staged, StashAct, file_steps, files_of, staged, stash_push, states_of,
+    FileAct, FileState, LinesAct, Section, Staged, StashAct, file_steps, files_of, section_diff,
+    section_lines, staged, stash_push, states_of,
 };
 use crate::domain::status::{Head, RepoState, Upstream};
 use crate::domain::stopped::{Side, StopAct, abort_question, take_steps};
@@ -303,6 +304,9 @@ pub struct RewriteWanted {
 pub struct PickedLines {
     /// The file's path.
     pub path: String,
+    /// The section of the Files tab's pane they are in; `None` for a
+    /// commit's file ([mgit-1091](https://github.com/paxel/multigit/issues/176)).
+    pub section: Option<Section>,
     /// The places of the lines in the file's diff.
     pub lines: BTreeSet<usize>,
     /// Where a range picked with Shift starts.
@@ -340,6 +344,15 @@ fn git_run(repo: PathBuf, args: Vec<String>, lesson: Option<Lesson>) -> PendingR
         commit_after: false,
         pick_after: false,
         lesson,
+    }
+}
+
+/// The built-in action of a lines act.
+fn lines_lesson(act: LinesAct) -> Lesson {
+    match act {
+        LinesAct::Stage => Lesson::StageLines,
+        LinesAct::Unstage => Lesson::UnstageLines,
+        LinesAct::Discard => Lesson::DiscardLines,
     }
 }
 
@@ -630,11 +643,8 @@ impl RepoView {
         };
         match (text, self.selected.as_ref()?) {
             (TextOf::Message, DiffTarget::Commit(_)) => Some(parse_commit(diff)?.message),
-            (TextOf::Pane, DiffTarget::File(file)) => {
-                let lines: Vec<&str> = file_lines(file.kind, diff)
-                    .into_iter()
-                    .map(|(_, line)| line)
-                    .collect();
+            (TextOf::Pane, DiffTarget::File(_)) => {
+                let lines: Vec<&str> = section_lines(diff).into_iter().map(|l| l.text).collect();
                 Some(lines.join("\n"))
             }
             (TextOf::Pane, DiffTarget::Commit(_)) => {
@@ -2679,6 +2689,136 @@ impl<G: Default> App<G> {
         self.run_in_view(steps, file_lesson(act), AfterRun::Refresh);
     }
 
+    /// The picked file of the Files tab and the diff of `section` of it,
+    /// when it is read.
+    fn section_of(&self, section: Section) -> Option<(String, String)> {
+        let view = self.repo_view.as_ref()?;
+        let Some(DiffTarget::File(file)) = &view.selected else {
+            return None;
+        };
+        let Some(Ok(diff)) = &view.diff else {
+            return None;
+        };
+        Some((file.path.clone(), section_diff(diff, section).to_owned()))
+    }
+
+    /// Stage, unstage or discard the `lines` (places in the diff of the
+    /// act's section) of the picked file in the Files tab
+    /// ([mgit-1091](https://github.com/paxel/multigit/issues/176)): a patch
+    /// of them goes through `git apply`. Lines that are no change are left
+    /// out; a diff the pane shows cut is refused, as is one with no lines
+    /// to pick (a binary file, a conflict). Discarding asks first.
+    pub fn lines_act(&mut self, act: LinesAct, lines: &BTreeSet<usize>) {
+        let Some((path, diff)) = self.section_of(act.section()) else {
+            return;
+        };
+        let what = act.label(false).to_lowercase();
+        if was_cut(&diff) {
+            self.toast(format!(
+                "The diff of {path} is too long to {what}; use the file's row in the list."
+            ));
+            return;
+        }
+        let changed: BTreeSet<usize> = changed_lines(&diff)
+            .into_iter()
+            .filter(|at| lines.contains(at))
+            .collect();
+        let Some(patch) = act.patch(&path, &diff, &changed) else {
+            self.toast(format!("No changed line of {path} to {what}"));
+            return;
+        };
+        let name = format!("{}.patch", what.replace(' ', "-"));
+        let file = match write_scratch_file(&self.scratch, &name, &patch) {
+            Ok(file) => file,
+            Err(e) => {
+                self.toast(format!("Cannot write the patch: {e}"));
+                return;
+            }
+        };
+        let steps = act.steps(&file.to_string_lossy());
+        if let Some(view) = &mut self.repo_view {
+            view.picked_lines = None;
+        }
+        if act == LinesAct::Discard {
+            let Some(repo) = self.repo_view.as_ref().map(|v| v.repo.clone()) else {
+                return;
+            };
+            let count = match changed.len() {
+                1 => "1 changed line".to_owned(),
+                n => format!("{n} changed lines"),
+            };
+            let question = format!("Discard {count} of {path}? This cannot be undone.");
+            self.confirm = Some(PendingRun {
+                command: steps_line(&steps),
+                job: Job::Steps(steps),
+                repos: vec![repo],
+                ask: Some((act.label(false).to_owned(), question)),
+                commit_after: false,
+                pick_after: false,
+                lesson: Some(lines_lesson(act)),
+            });
+            return;
+        }
+        self.run_in_view(steps, lines_lesson(act), AfterRun::Refresh);
+    }
+
+    /// [`App::lines_act`] on the hunk of the act's section that holds the
+    /// line at `at`.
+    pub fn hunk_act(&mut self, act: LinesAct, at: usize) {
+        let Some((_, diff)) = self.section_of(act.section()) else {
+            return;
+        };
+        let lines: BTreeSet<usize> = hunk_lines(&diff, at).into_iter().collect();
+        if lines.is_empty() {
+            self.toast("No hunk here");
+            return;
+        }
+        self.lines_act(act, &lines);
+    }
+
+    /// Pick the line at `at` of `section` of the picked file in the Files
+    /// tab; with `extend` the lines from where the picking started to it.
+    /// A click on the one picked line takes it off again. Only changed
+    /// lines are picked.
+    pub fn pick_section_line(&mut self, section: Section, at: usize, extend: bool) {
+        let Some((path, diff)) = self.section_of(section) else {
+            return;
+        };
+        let changed = changed_lines(&diff);
+        if !changed.contains(&at) {
+            return;
+        }
+        let Some(view) = &mut self.repo_view else {
+            return;
+        };
+        let picked = view
+            .picked_lines
+            .as_ref()
+            .filter(|p| p.path == path && p.section == Some(section));
+        let next = match picked {
+            Some(picked) if extend => {
+                let (from, to) = (picked.anchor.min(at), picked.anchor.max(at));
+                Some(PickedLines {
+                    path,
+                    section: Some(section),
+                    lines: changed
+                        .into_iter()
+                        .filter(|line| (from..=to).contains(line))
+                        .collect(),
+                    anchor: picked.anchor,
+                })
+            }
+            Some(picked) if picked.lines.len() == 1 && picked.lines.contains(&at) => None,
+            _ => Some(PickedLines {
+                path,
+                section: Some(section),
+                lines: BTreeSet::from([at]),
+                anchor: at,
+            }),
+        };
+        view.picked_lines = next;
+    }
+
     /// The ways to check out the commit `hash` of the Graph tab: its
     /// branches, then the commit itself.
     pub fn checkouts_of(&self, hash: &str) -> Vec<Checkout> {
@@ -3132,6 +3272,7 @@ impl<G: Default> App<G> {
                 let (from, to) = (picked.anchor.min(at), picked.anchor.max(at));
                 Some(PickedLines {
                     path: path.to_owned(),
+                    section: None,
                     lines: changed
                         .into_iter()
                         .filter(|line| (from..=to).contains(line))
@@ -3142,6 +3283,7 @@ impl<G: Default> App<G> {
             Some(picked) if picked.lines.len() == 1 && picked.lines.contains(&at) => None,
             _ => Some(PickedLines {
                 path: path.to_owned(),
+                section: None,
                 lines: BTreeSet::from([at]),
                 anchor: at,
             }),
@@ -3924,6 +4066,16 @@ impl<G: Default> App<G> {
                     return;
                 };
                 if view.selected.as_ref() == Some(&target) {
+                    // Lines picked in the Files tab's sections are places
+                    // in the diff that was shown.
+                    if view.diff.as_ref() != Some(&result)
+                        && view
+                            .picked_lines
+                            .as_ref()
+                            .is_some_and(|p| p.section.is_some())
+                    {
+                        view.picked_lines = None;
+                    }
                     view.diff = Some(result);
                     self.amend_when_read();
                     self.rewrite_when_read();
@@ -5480,6 +5632,102 @@ pub(crate) mod tests {
         settle(&mut app, |_| backend.runs.lock().unwrap().len() == 3);
         let ran = backend.runs.lock().unwrap().last().unwrap().1.join(" ");
         assert_eq!(ran, "--literal-pathspecs restore --worktree -- src/b.rs");
+    }
+
+    #[test]
+    fn lines_and_hunks_of_the_picked_file_are_staged_and_a_discard_asks_first() {
+        use crate::domain::details::ChangeKind;
+        use crate::domain::staging::{LinesAct, Section, join_sections};
+        let backend = Arc::new(FakeBackend::default());
+        let file = FileChange {
+            path: "a.txt".into(),
+            kind: ChangeKind::Modified,
+        };
+        *backend.details.lock().unwrap() = Some(Details {
+            files: vec![file.clone()],
+            ..Details::default()
+        });
+        let mut app = app_with(backend.clone(), None);
+        app.open_repo_view(Path::new("/x/a"));
+        settle(&mut app, |a| {
+            a.repo_view.as_ref().unwrap().details.is_some()
+        });
+        let unstaged = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n\
+                        @@ -1 +1,3 @@\n one\n+two\n+three\n";
+        let staged = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n\
+                      @@ -1 +1,2 @@\n one\n+zero\n";
+        let view = app.repo_view.as_mut().unwrap();
+        view.selected = Some(DiffTarget::File(file));
+        view.diff = Some(Ok(join_sections(unstaged, staged)));
+        let last_run =
+            |backend: &FakeBackend| backend.runs.lock().unwrap().last().unwrap().1.join(" ");
+        let patch_of =
+            |ran: &str| std::fs::read_to_string(ran.rsplit(' ').next().unwrap()).unwrap();
+
+        // A context line alone is nothing to stage.
+        app.lines_act(LinesAct::Stage, &BTreeSet::from([4]));
+        assert!(backend.runs.lock().unwrap().is_empty());
+        // One added line of the Unstaged section.
+        app.lines_act(LinesAct::Stage, &BTreeSet::from([6]));
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 1);
+        let ran = last_run(&backend);
+        assert!(
+            ran.starts_with("apply --whitespace=nowarn --cached /"),
+            "{ran}"
+        );
+        assert!(patch_of(&ran).ends_with("@@ -1,1 +1,2 @@\n one\n+three\n"));
+        // The hunk of the Staged section the header heads.
+        app.hunk_act(LinesAct::Unstage, 3);
+        // The run reads the file again: the fake's diff has no sections.
+        settle(&mut app, |a| {
+            backend.runs.lock().unwrap().len() == 2
+                && matches!(&a.repo_view.as_ref().unwrap().diff, Some(Ok(d)) if !d.contains('\0'))
+        });
+        let ran = last_run(&backend);
+        assert!(ran.contains("--cached -R"), "{ran}");
+        assert!(patch_of(&ran).ends_with("@@ -1,1 +1,2 @@\n one\n+zero\n"));
+
+        // A discard asks first and runs only then.
+        let view = app.repo_view.as_mut().unwrap();
+        view.diff = Some(Ok(join_sections(unstaged, staged)));
+        app.hunk_act(LinesAct::Discard, 5);
+        let pending = app.confirm.clone().expect("a discard asks");
+        let (heading, question) = pending.ask.unwrap();
+        assert_eq!(heading, "Discard lines");
+        assert!(question.contains("2 changed lines of a.txt"), "{question}");
+        assert_eq!(backend.runs.lock().unwrap().len(), 2, "nothing ran yet");
+        app.confirm_run();
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 3);
+        assert!(last_run(&backend).starts_with("apply --whitespace=nowarn -R /"));
+
+        // A cut diff is refused.
+        let long: String = (0..6000).map(|n| format!("+{n}\n")).collect();
+        let cut = crate::domain::details::cut_diff(&format!("@@ -0,0 +1,6000 @@\n{long}"));
+        let view = app.repo_view.as_mut().unwrap();
+        view.diff = Some(Ok(join_sections(&cut, "")));
+        app.lines_act(LinesAct::Stage, &BTreeSet::from([1]));
+        assert!(app.confirm.is_none());
+        assert_eq!(backend.runs.lock().unwrap().len(), 3);
+
+        // Lines picked in the window, by section; a click on the one
+        // picked line takes it off.
+        let view = app.repo_view.as_mut().unwrap();
+        view.diff = Some(Ok(join_sections(unstaged, staged)));
+        app.pick_section_line(Section::Unstaged, 5, false);
+        app.pick_section_line(Section::Unstaged, 6, true);
+        let picked = app
+            .repo_view
+            .as_ref()
+            .unwrap()
+            .picked_lines
+            .clone()
+            .unwrap();
+        assert_eq!(picked.section, Some(Section::Unstaged));
+        assert_eq!(picked.lines, BTreeSet::from([5, 6]));
+        app.pick_section_line(Section::Staged, 4, false);
+        app.pick_section_line(Section::Staged, 5, false);
+        app.pick_section_line(Section::Staged, 5, false);
+        assert_eq!(app.repo_view.as_ref().unwrap().picked_lines, None);
     }
 
     #[test]

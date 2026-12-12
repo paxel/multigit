@@ -1447,16 +1447,16 @@ fn double_click_opens_the_repository_view_and_leaves_the_mark() {
         settle(h, |a| a.repo_view.as_ref().unwrap().diff.is_some());
         h.run();
     };
-    // An added file shows its content, a deleted one what is gone, a
-    // modified one its diff.
+    // Every file shows git's diff, under the section it is in
+    // ([mgit-1091](https://github.com/paxel/multigit/issues/176)).
     pick(&mut h, " A new.rs");
     h.get_by_label("added");
     h.get_by_label("src/ui/deep/new.rs");
-    h.get_by_label("fresh line");
-    assert!(h.query_by_label("+fresh line").is_none());
+    h.get_by_label("Unstaged");
+    h.get_by_label("+fresh line");
     pick(&mut h, " D old.rs");
     h.get_by_label("deleted");
-    h.get_by_label("gone line");
+    h.get_by_label("-gone line");
     pick(&mut h, " M main.rs");
     h.get_by_label("modified");
     h.get_by_label("+++ b/src/main.rs");
@@ -4664,4 +4664,79 @@ fn a_drag_over_the_branches_commit_pane_copies_on_release() {
     send(&mut h, vec![pointer_button(to, Primary, false)]);
     assert!(text_is_marked(&h));
     assert_eq!(copied(&h), vec!["Fix the thing".to_owned()]);
+}
+
+#[test]
+fn lines_of_the_files_pane_are_picked_staged_and_offered_on_a_right_click() {
+    use crate::domain::details::{ChangeKind, DiffTarget, FileChange, RepoTab};
+    use crate::domain::staging::{Section, join_sections};
+    use egui::PointerButton::Secondary;
+    let mut h = repo_view_app();
+    h.state_mut().open_repo_view(std::path::Path::new("/repo"));
+    settle(&mut h, |a| a.repo_view.as_ref().unwrap().details.is_some());
+    h.state_mut().switch_repo_tab(RepoTab::Files);
+    let show = |h: &mut Harness<'static, App>| {
+        let view = h.state_mut().repo_view.as_mut().unwrap();
+        view.selected = Some(DiffTarget::File(FileChange {
+            path: "src/main.rs".into(),
+            kind: ChangeKind::Modified,
+        }));
+        view.diff = Some(Ok(join_sections(
+            "@@ -1 +1,3 @@\n one\n+two\n+three\n",
+            "@@ -1 +1,2 @@\n one\n+zero\n",
+        )));
+        h.run();
+    };
+    show(&mut h);
+    h.get_by_label("Unstaged");
+    h.get_by_label("Staged");
+    // A click picks a changed line, Shift+click the lines up to it.
+    h.get_by_label("+two").click();
+    h.run();
+    let picked = |h: &Harness<'static, App>| {
+        h.state()
+            .repo_view
+            .as_ref()
+            .unwrap()
+            .picked_lines
+            .clone()
+            .map(|p| (p.section, p.lines.into_iter().collect::<Vec<_>>()))
+    };
+    assert_eq!(picked(&h), Some((Some(Section::Unstaged), vec![2])));
+    // A right click past the text menu: the lines' menu.
+    let at = h.get_by_label("+three").rect().center();
+    filtered_click(&mut h, at, Secondary);
+    h.run();
+    assert!(h.state().gui.text_menu.is_none());
+    for label in [
+        "Stage lines",
+        "Stage hunk",
+        "Discard lines",
+        "Discard hunk",
+        "Copy lines",
+        "Edit",
+    ] {
+        h.get_by_label(label);
+    }
+    assert!(h.query_by_label("Unstage hunk").is_none());
+    // Discarding asks first.
+    h.get_by_label("Discard lines").click();
+    h.run();
+    let (heading, question) = h.state().confirm.clone().unwrap().ask.unwrap();
+    assert_eq!(heading, "Discard lines");
+    assert!(
+        question.contains("1 changed line of src/main.rs"),
+        "{question}"
+    );
+    assert_eq!(picked(&h), None);
+    h.state_mut().confirm = None;
+    // Space stages the picked line.
+    show(&mut h);
+    h.get_by_label("+three").click();
+    h.run();
+    assert_eq!(picked(&h), Some((Some(Section::Unstaged), vec![3])));
+    h.key_press(Key::Space);
+    h.run();
+    assert_eq!(picked(&h), None);
+    assert!(h.state().confirm.is_none());
 }

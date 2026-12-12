@@ -8,13 +8,17 @@ use crate::app::{BranchPick, CommitRow, commit_rows};
 use crate::domain::branches::BranchAct;
 use crate::domain::checkout::{Checkout, checkouts};
 use crate::domain::details::{
-    ChangeKind, Details, DiffTarget, LineKind, LogEntry, RepoTab, author_hue, file_lines,
-    file_rows, initials, parse_commit, short_age,
+    ChangeKind, Details, DiffTarget, LineKind, LogEntry, RepoTab, author_hue, file_rows, initials,
+    parse_commit, short_age,
 };
 use crate::domain::graph::{GraphData, GraphRow, LabelKind, RowKind, graph_rows, labels};
 use crate::domain::naming::title;
+use crate::domain::patch::{changed_lines, hunk_lines};
 use crate::domain::rewrite::{ResetMode, RewriteAct, meld_parent};
-use crate::domain::staging::{FileAct, FileState, Staged, StashAct, files_of, staged};
+use crate::domain::staging::{
+    FileAct, FileState, LinesAct, Section, SectionLine, Staged, StashAct, files_of, section_diff,
+    section_lines, staged,
+};
 use crate::domain::status::RepoState;
 use crate::domain::stopped::{Side, StopAct, stop_acts, stopped_text};
 use crate::domain::sync::{Pull, Push};
@@ -23,6 +27,7 @@ use crate::ui::app::{App, RepoView};
 use crate::ui::text_menu::{self, TextOf};
 use crate::ui::view::{BoardAction, card_buttons, ok_color};
 use egui::{Color32, RichText, Ui};
+use std::collections::BTreeSet;
 
 /// What was clicked in the repository view.
 enum Act {
@@ -60,6 +65,11 @@ enum Act {
     PickLine(String, usize, bool),
     /// Take the picked lines out of the picked commit.
     TakeOutLines,
+    /// Pick the line at this place of this section of the Files tab's
+    /// pane; with `true` the lines from where the picking started.
+    PickSectionLine(Section, usize, bool),
+    /// Stage, unstage or discard these lines of the picked file.
+    Lines(LinesAct, BTreeSet<usize>),
     /// Check out a branch or a commit of the graph.
     Checkout(Checkout),
     /// Take this commit to the board, to apply it to other repositories.
@@ -273,8 +283,13 @@ impl App {
                         Some(DiffTarget::Commit(hash)) => self.can_take_out(hash),
                         _ => false,
                     };
-                    egui::CentralPanel::default()
-                        .show(ui, |ui| diff_pane(ui, view, take_out, &mut act));
+                    let editable = match &view.selected {
+                        Some(DiffTarget::File(file)) => self.can_edit(&file.path),
+                        _ => false,
+                    };
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        diff_pane(ui, view, take_out, editable, &mut act);
+                    });
                 }
             }
             // Esc in a question or dialog over the view is theirs.
@@ -314,6 +329,10 @@ impl App {
             Some(Act::TakeOut(hash, path)) => self.take_out_path(&hash, &path),
             Some(Act::PickLine(path, at, extend)) => self.pick_line(&path, at, extend),
             Some(Act::TakeOutLines) => self.take_out_lines(),
+            Some(Act::PickSectionLine(section, at, extend)) => {
+                self.pick_section_line(section, at, extend);
+            }
+            Some(Act::Lines(lines_act, lines)) => self.lines_act(lines_act, &lines),
             Some(Act::Checkout(way)) => self.check_out(way),
             Some(Act::Apply(hash)) => self.start_apply(&hash),
             Some(Act::Reset(mode, hash)) => self.reset_to(mode, &hash),
@@ -1232,7 +1251,7 @@ fn graph_row_text(
 
 /// What is picked, on the right: a commit, or a file with the content of
 /// an added one, what is gone of a deleted one, and the diff of any other.
-fn diff_pane(ui: &mut Ui, view: &RepoView, take_out: bool, act: &mut Option<Act>) {
+fn diff_pane(ui: &mut Ui, view: &RepoView, take_out: bool, editable: bool, act: &mut Option<Act>) {
     let (target, diff) = match (&view.selected, &view.diff) {
         (None, _) => {
             ui.weak(match view.tab {
@@ -1265,16 +1284,165 @@ fn diff_pane(ui: &mut Ui, view: &RepoView, take_out: bool, act: &mut Option<Act>
         ui.label(RichText::new(&file.path).monospace().strong());
     });
     ui.separator();
-    let lines = file_lines(file.kind, diff);
-    if lines.is_empty() {
-        ui.weak(if file.kind == ChangeKind::Added {
-            "empty file"
-        } else {
-            "no difference"
-        });
+    files_pane(ui, view, &file.path, diff, editable, act);
+}
+
+/// The picked file's pane in the Files tab: "Unstaged" over "Staged", each
+/// git's diff ([mgit-1091](https://github.com/paxel/multigit/issues/176)).
+/// A click picks a changed line, Shift+click the lines up to it; Space
+/// stages or unstages the picked lines and `d` discards them; a right
+/// click on a line offers what can be done to the picked lines and to its
+/// hunk, Copy and Edit.
+fn files_pane(
+    ui: &mut Ui,
+    view: &RepoView,
+    path: &str,
+    diff: &str,
+    editable: bool,
+    act: &mut Option<Act>,
+) {
+    let rows = section_lines(diff);
+    if rows.is_empty() {
+        ui.weak("no difference");
         return;
     }
-    diff_lines(ui, "repo-view-diff", &lines);
+    let picked = view
+        .picked_lines
+        .as_ref()
+        .filter(|p| p.path == path)
+        .and_then(|p| Some((p.section?, &p.lines)));
+    let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
+    let (added, removed) = (ok_color(ui), ui.visuals().error_fg_color);
+    let shown = egui::ScrollArea::both()
+        .id_salt("repo-view-sections")
+        .auto_shrink([false, false])
+        .show_rows(ui, row_height, rows.len(), |ui, range| {
+            // Rows keep their width: a long line must not wrap.
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            for row in rows.get(range).unwrap_or_default() {
+                let Some(at) = row.at else {
+                    ui.label(RichText::new(row.text).monospace().strong().underline());
+                    continue;
+                };
+                let mut text = RichText::new(row.text).monospace();
+                text = match row.kind {
+                    LineKind::Added => text.color(added),
+                    LineKind::Removed => text.color(removed),
+                    LineKind::Header => text.strong(),
+                    LineKind::Plain => text,
+                };
+                if picked
+                    .is_some_and(|(section, lines)| section == row.section && lines.contains(&at))
+                {
+                    text = text.background_color(ui.visuals().selection.bg_fill);
+                }
+                let line = ui
+                    .add(egui::Label::new(text).sense(egui::Sense::click()))
+                    .on_hover_text(
+                        "A click picks a changed line, Shift+click the lines up to it; \
+                         Space stages or unstages them, d discards them; \
+                         a right click offers more",
+                    );
+                if line.clicked() {
+                    let extend = ui.input(|i| i.modifiers.shift);
+                    *act = Some(Act::PickSectionLine(row.section, at, extend));
+                }
+                line.context_menu(|ui| {
+                    lines_menu(ui, view, diff, row, at, editable, act);
+                });
+            }
+        });
+    // A drag copies and `y` copies; the right click is the lines' menu.
+    text_menu::area(ui, shown.inner_rect, TextOf::Pane);
+    // Space and `d` act on the picked lines, while no text field has the
+    // keys.
+    let Some((section, lines)) = picked else {
+        return;
+    };
+    if ui.ctx().text_edit_focused() {
+        return;
+    }
+    let (space, d) = ui.input(|i| {
+        let plain = i.modifiers.is_none();
+        (
+            plain && i.key_pressed(egui::Key::Space),
+            plain && i.key_pressed(egui::Key::D),
+        )
+    });
+    if space {
+        *act = Some(Act::Lines(LinesAct::toggle(section), lines.clone()));
+    } else if d && section == Section::Unstaged {
+        *act = Some(Act::Lines(LinesAct::Discard, lines.clone()));
+    }
+}
+
+/// The right-click menu of the line at `at` of `row`'s section: what can
+/// be done to the picked lines of that section and to the line's hunk,
+/// Copy (the picked lines, else the whole pane) and Edit.
+fn lines_menu(
+    ui: &mut Ui,
+    view: &RepoView,
+    diff: &str,
+    row: &SectionLine,
+    at: usize,
+    editable: bool,
+    act: &mut Option<Act>,
+) {
+    let section_text = section_diff(diff, row.section);
+    let changed = changed_lines(section_text);
+    let picked: BTreeSet<usize> = view
+        .picked_lines
+        .as_ref()
+        .filter(|p| p.section == Some(row.section))
+        .map(|p| {
+            p.lines
+                .iter()
+                .copied()
+                .filter(|l| changed.contains(l))
+                .collect()
+        })
+        .unwrap_or_default();
+    let hunk: BTreeSet<usize> = hunk_lines(section_text, at).into_iter().collect();
+    let acts: &[LinesAct] = match row.section {
+        Section::Unstaged => &[LinesAct::Stage, LinesAct::Discard],
+        Section::Staged => &[LinesAct::Unstage],
+    };
+    for lines_act in acts {
+        if !picked.is_empty() && ui.button(lines_act.label(false)).clicked() {
+            *act = Some(Act::Lines(*lines_act, picked.clone()));
+        }
+        if !hunk.is_empty() && ui.button(lines_act.label(true)).clicked() {
+            *act = Some(Act::Lines(*lines_act, hunk.clone()));
+        }
+    }
+    let copy = if picked.is_empty() {
+        view.text_of(&TextOf::Pane)
+    } else {
+        let lines: Vec<&str> = section_text
+            .lines()
+            .enumerate()
+            .filter(|(i, _)| picked.contains(i))
+            .map(|(_, line)| line)
+            .collect();
+        Some(lines.join("\n"))
+    };
+    let label = if picked.is_empty() {
+        "Copy all"
+    } else {
+        "Copy lines"
+    };
+    let copied = ui.button(label);
+    if copied.clicked()
+        && let Some(text) = copy
+    {
+        *act = Some(Act::Copy(text, copied.rect.center()));
+    }
+    let edit = ui.add_enabled(editable, egui::Button::new("Edit"));
+    if edit.clicked()
+        && let Some(DiffTarget::File(file)) = &view.selected
+    {
+        *act = Some(Act::Edit(file.path.clone()));
+    }
 }
 
 /// A value of the commit pane that goes to the clipboard on a click, like
@@ -1504,27 +1672,4 @@ fn commit_pane(ui: &mut Ui, view: &RepoView, raw: &str, take_out: bool, act: &mu
 fn remove_button(ui: &mut Ui, hover: &str) -> bool {
     let remove = egui::Button::new(RichText::new("remove").small()).frame(false);
     ui.add(remove).on_hover_text(hover).clicked()
-}
-
-/// Lines of a diff or of a file, colored by kind, scrolling both ways.
-fn diff_lines(ui: &mut Ui, id: &str, lines: &[(LineKind, &str)]) {
-    let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
-    let (added, removed) = (ok_color(ui), ui.visuals().error_fg_color);
-    let shown = egui::ScrollArea::both()
-        .id_salt(id)
-        .auto_shrink([false, false])
-        .show_rows(ui, row_height, lines.len(), |ui, rows| {
-            // Rows keep their width: a long line must not wrap.
-            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-            for (kind, line) in lines.get(rows).unwrap_or_default() {
-                let text = RichText::new(*line).monospace();
-                ui.label(match kind {
-                    LineKind::Added => text.color(added),
-                    LineKind::Removed => text.color(removed),
-                    LineKind::Header => text.strong(),
-                    LineKind::Plain => text,
-                });
-            }
-        });
-    text_menu::area(ui, shown.inner_rect, TextOf::Pane);
 }

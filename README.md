@@ -127,8 +127,19 @@ view of that repository over the board. It has six tabs, and
   list in git's order when **Tree** over the list is switched off. Each file is
   listed once, with git's two letters for it, colored as lazygit colors
   them: the first for what is staged (green), the second for what is not
-  (red), `??` for a new file. A picked file shows its content when it is
-  new, what is gone when it was deleted, and its diff otherwise. The box
+  (red), `??` for a new file. A picked file shows two sections, git's diff
+  of what is not staged (**Unstaged**) over that of what is (**Staged**);
+  a section without changes is left out
+  ([mgit-1091](https://github.com/paxel/multigit/issues/176)). A click
+  picks a changed line, Shift+click the lines up to it; Space stages the
+  picked lines of Unstaged or unstages those of Staged, `d` discards
+  picked lines of Unstaged after asking, and a right click on a line offers
+  **Stage lines** (**Unstage lines**), **Stage hunk** (**Unstage hunk**),
+  **Discard lines**, **Discard hunk**, **Copy lines** (or **Copy all**)
+  and **Edit**. A drag selects text and copies it when the button is let
+  go, and `y` copies it, as in the Commits tab. A diff too long to be
+  shown whole is staged by the file's row only, and the lines of a file
+  git does not track yet are staged as a new file with just them. The box
   before a file or folder stages it, or unstages it when all of it is
   staged; a right click on it offers **Stage**, **Unstage**, **Discard all
   changes** and **Discard unstaged changes**, and a discard asks first.
@@ -730,13 +741,20 @@ and `X` aborts it after asking; `d` and the right click on a file in
 conflict offer the two **Take …** entries of the window too.
 `` ` `` switches the file lists between tree and flat. In the Files tab
 Space stages or unstages the file or folder, `d` offers the two discards,
-and a right click opens the same menu as in the window; `c` opens the
+and a right click opens the same menu as in the window. In its right pane
+(Tab gives it the keys, a click on a line puts the cursor there) Space
+stages the lines selected with Shift+Up and Shift+Down in **Unstaged**, or
+unstages them in **Staged**, and with none selected the hunk under the
+cursor; `d` discards them (or the hunk) in **Unstaged** after asking, and a
+right click offers **Stage lines**, **Stage hunk**, **Discard lines**,
+**Discard hunk** (in **Staged** the two unstage entries), **Copy** and
+**Edit in $EDITOR** ([mgit-1091](https://github.com/paxel/multigit/issues/176)); `c` opens the
 commit box, where Ctrl+S (or Enter three times at the end) commits. In the
 Stash tab Space applies the picked stash, `P` pops it and `d` drops it.
 `e` edits the picked file in the terminal: in the editor of the Settings,
 else `$VISUAL` or `$EDITOR`, else `vi`; multigit comes back when it ends.
-In the right pane of the Commits tab, and in the commit pane of the
-Branches tab ([mgit-1096](https://github.com/paxel/multigit/issues/181)),
+In the right pane of the Commits and Files tabs, and in the commit pane of
+the Branches tab ([mgit-1096](https://github.com/paxel/multigit/issues/181)),
 a mouse drag selects characters from
 where it starts to where it ends, across lines as in an editor, shows them
 reversed and copies them when the button is let go; a click without a drag

@@ -436,7 +436,8 @@ impl App {
                         ui.take_available_width();
                         remote_list(ui, self, view, data, act);
                     });
-                egui::CentralPanel::default().show(ui, |ui| super::diff_pane(ui, view, false, act));
+                egui::CentralPanel::default()
+                    .show(ui, |ui| super::diff_pane(ui, view, false, false, act));
             });
         let tag_remote = self.view_tag_remote();
         let can = (self.amendable(), self.can_reset());

@@ -1681,8 +1681,9 @@ fn the_pane_says_what_is_being_read_or_went_wrong() {
     assert_eq!(text(&app), "loading");
     app.repo_view.as_mut().unwrap().diff = Some(Err("broken".into()));
     assert_eq!(text(&app), "broken");
+    // Both sections empty.
     app.repo_view.as_mut().unwrap().diff = Some(Ok(String::new()));
-    assert!(text(&app).contains("empty file"));
+    assert!(text(&app).contains("no difference"));
     let view = app.repo_view.as_mut().unwrap();
     view.selected = Some(DiffTarget::File(FileChange {
         path: "same.txt".into(),
@@ -6121,4 +6122,132 @@ fn a_drag_over_blank_cells_of_the_pane_copies_nothing_and_clicks_nowhere() {
     assert!(app.gui.pane_selection.is_none());
     assert!(app.repo_view.as_ref().unwrap().unfolded.is_empty());
     assert_eq!(app.gui.mode, super::state::Mode::Board);
+}
+
+#[test]
+fn space_d_and_the_right_click_stage_unstage_and_discard_in_the_files_pane() {
+    use super::actions::Action;
+    use super::state::Mode;
+    use crate::domain::details::{ChangeKind, DiffTarget, FileChange};
+    use crate::domain::staging::join_sections;
+    let (mut app, backend) = repo_app();
+    open_view(&mut app);
+    press(&mut app, KeyCode::Char('1'));
+    // Rows: the file, "Unstaged", its four lines, "Staged", its three.
+    let show = |app: &mut App| {
+        let view = app.repo_view.as_mut().unwrap();
+        view.selected = Some(DiffTarget::File(FileChange {
+            path: "src/main.rs".into(),
+            kind: ChangeKind::Modified,
+        }));
+        view.diff = Some(Ok(join_sections(
+            "@@ -1 +1,3 @@\n one\n+two\n+three\n",
+            "@@ -1 +1,2 @@\n one\n+zero\n",
+        )));
+        screen(app, 120, 34);
+    };
+    let runs = |backend: &FakeBackend| backend.runs.lock().unwrap().len();
+    // The run reads the file again: the fake's diff has no sections.
+    let reloaded = |app: &App| matches!(&app.repo_view.as_ref().unwrap().diff, Some(Ok(diff)) if !diff.contains('\0'));
+    let last = |backend: &FakeBackend| backend.runs.lock().unwrap().last().unwrap().1.join(" ");
+    let patch = |ran: &str| std::fs::read_to_string(ran.rsplit(' ').next().unwrap()).unwrap();
+    show(&mut app);
+    let rows = super::repo::pane_rows(app.repo_view.as_ref().unwrap());
+    let texts: Vec<String> = rows.iter().map(|r| r.line.to_string()).collect();
+    assert_eq!(
+        texts[1..],
+        [
+            "Unstaged",
+            "@@ -1 +1,3 @@",
+            " one",
+            "+two",
+            "+three",
+            "Staged",
+            "@@ -1 +1,2 @@",
+            " one",
+            "+zero"
+        ]
+    );
+
+    // Space with nothing selected: the hunk under the cursor.
+    press(&mut app, KeyCode::Tab);
+    for _ in 0..4 {
+        press(&mut app, KeyCode::Char('j'));
+    }
+    let before = runs(&backend);
+    press(&mut app, KeyCode::Char(' '));
+    crate::app::tests::settle(&mut app, |a| runs(&backend) > before && reloaded(a));
+    let ran = last(&backend);
+    assert!(
+        ran.starts_with("apply --whitespace=nowarn --cached /"),
+        "{ran}"
+    );
+    assert!(patch(&ran).ends_with("@@ -1,1 +1,3 @@\n one\n+two\n+three\n"));
+
+    // Shift and the arrows select lines: only the changed ones count.
+    show(&mut app);
+    app.gui.pane_cursor = 3;
+    on_event(
+        &mut app,
+        Event::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT)),
+    );
+    let before = runs(&backend);
+    press(&mut app, KeyCode::Char(' '));
+    crate::app::tests::settle(&mut app, |a| runs(&backend) > before && reloaded(a));
+    assert!(patch(&last(&backend)).ends_with("@@ -1,1 +1,2 @@\n one\n+two\n"));
+
+    // Space in Staged unstages; `d` there only says why not.
+    show(&mut app);
+    app.gui.pane_cursor = 9;
+    let before = runs(&backend);
+    press(&mut app, KeyCode::Char(' '));
+    crate::app::tests::settle(&mut app, |a| runs(&backend) > before && reloaded(a));
+    assert!(last(&backend).contains("--cached -R"));
+    show(&mut app);
+    app.gui.pane_cursor = 9;
+    press(&mut app, KeyCode::Char('d'));
+    assert!(app.confirm.is_none());
+    // `d` in Unstaged asks first.
+    app.gui.pane_cursor = 5;
+    press(&mut app, KeyCode::Char('d'));
+    let (heading, question) = app.confirm.clone().unwrap().ask.unwrap();
+    assert_eq!(heading, "Discard lines");
+    assert!(question.contains("2 changed lines"), "{question}");
+    app.confirm = None;
+
+    // The right click: what fits the row's section and the selection.
+    let pane = app.gui.pane_area;
+    let labels = |app: &App| match &app.gui.mode {
+        Mode::Menu(menu) => menu.items.iter().map(|i| i.label.clone()).collect(),
+        _ => Vec::new(),
+    };
+    right_click(&mut app, pane.x + 2, pane.y + 9);
+    assert_eq!(app.gui.pane_cursor, 9);
+    assert_eq!(
+        labels(&app),
+        [
+            "Unstage hunk",
+            "Copy",
+            "Edit in $EDITOR (not in the working tree)"
+        ]
+    );
+    app.gui.mode = Mode::Board;
+    app.gui.pane_cursor = 3;
+    on_event(
+        &mut app,
+        Event::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT)),
+    );
+    screen(&mut app, 120, 34);
+    right_click(&mut app, pane.x + 2, pane.y + 4);
+    assert_eq!(
+        labels(&app)[..4],
+        ["Stage lines", "Stage hunk", "Discard lines", "Discard hunk"]
+    );
+    let Mode::Menu(menu) = &app.gui.mode else {
+        panic!("no menu");
+    };
+    assert!(matches!(
+        &menu.items[0].action,
+        Action::Lines(crate::domain::staging::LinesAct::Stage, lines) if lines.len() == 1
+    ));
 }

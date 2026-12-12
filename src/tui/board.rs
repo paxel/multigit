@@ -119,6 +119,11 @@ pub const FILES_HELP: HelpTable = &[
         "click on a folder",
         "select it; on its arrow or double: fold",
     ),
+    ("drag in the pane", "select text; the release copies it"),
+    (
+        "right click in the pane",
+        "stage, unstage, discard lines or hunk, Copy, Edit",
+    ),
 ];
 
 /// The keys of the Branches tab.
@@ -179,7 +184,11 @@ pub const PANE_HELP: HelpTable = &[
     ("e", "pane: edit the file in $EDITOR"),
     (
         "Shift+arrows",
-        "Commits, Branches pane: select lines (y copies)",
+        "Commits, Branches, Files pane: select lines (y copies)",
+    ),
+    (
+        "space / d",
+        "Files pane: stage or unstage / discard the lines or the hunk",
     ),
     (
         "x, Shift+arrows",

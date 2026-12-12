@@ -382,6 +382,12 @@ fn check_out(app: &mut App, target: &Target) {
     }
 }
 
+/// Give the commit's pane the keys, its cursor on its first row.
+fn to_pane(app: &mut App) {
+    app.gui.pane_focus = true;
+    app.gui.pane_cursor = 0;
+}
+
 /// A key in the Branches tab; `false` leaves it to the view.
 pub fn key(app: &mut App, key: KeyEvent) -> bool {
     let column = app.gui.branch_column.min(REMOTE);
@@ -391,8 +397,8 @@ pub fn key(app: &mut App, key: KeyEvent) -> bool {
     match key.code {
         // The commit's pane comes after the right column and before the
         // left one.
-        KeyCode::Tab if column == REMOTE => app.gui.pane_focus = true,
-        KeyCode::BackTab if column == LOCAL => app.gui.pane_focus = true,
+        KeyCode::Tab if column == REMOTE => to_pane(app),
+        KeyCode::BackTab if column == LOCAL => to_pane(app),
         KeyCode::Tab => app.gui.branch_column = column.saturating_add(1),
         KeyCode::BackTab => app.gui.branch_column = column.saturating_sub(1),
         KeyCode::Char('j') | KeyCode::Down => {

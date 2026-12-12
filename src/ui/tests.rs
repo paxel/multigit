@@ -2515,8 +2515,12 @@ fn a_card_shows_its_pr_and_ci_chips_and_a_click_opens_the_page() {
 }
 
 /// Two clicks on the widget named `label`, one frame apart: a double
-/// click.
+/// click. The harness has to step time on.
 fn double_click(h: &mut Harness<'static, App>, label: &str) {
+    // Clicks just before would make these a third and fourth.
+    for _ in 0..10 {
+        h.step();
+    }
     let at = h.get_by_label(label).rect().center();
     h.event(egui::Event::PointerMoved(at));
     for _ in 0..2 {

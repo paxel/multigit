@@ -32,8 +32,9 @@ impl<G: Default> App<G> {
         if listed {
             self.mark_commit(hash);
         } else if view.tab == RepoTab::Commits && view.more_commits {
+            // This page is the first of them.
             if let Some(view) = &mut self.repo_view {
-                view.seek = Some((hash.to_owned(), SEEK_PAGES));
+                view.seek = Some((hash.to_owned(), SEEK_PAGES.saturating_sub(1)));
             }
             self.load_more_commits();
         } else {

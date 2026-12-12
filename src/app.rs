@@ -7344,7 +7344,7 @@ pub(crate) mod tests {
         // and its folded run unfolded.
         app.go_to_parent(&hash(1450));
         settle(&mut app, |a| view(a).tab == RepoTab::Graph);
-        assert_eq!(commits(&app), 300 + (parents::SEEK_PAGES + 1) * 100);
+        assert_eq!(commits(&app), 300 + parents::SEEK_PAGES * 100);
         settle(&mut app, |a| view(a).graph.is_some());
         assert_eq!(view(&app).selected, picked(1450));
         assert_eq!(view(&app).reveal, Some(hash(1450)));

@@ -150,10 +150,8 @@ fn local_list(ui: &mut Ui, app: &App, view: &RepoView, data: &BranchesData, act:
             }
             for branch in &data.locals {
                 // The window's font has no \u{2191} and \u{2193}.
-                let mut after = branch.arrows_with('\u{2b06}', '\u{2b07}');
-                if branch.current && app.view_dirty() {
-                    after = format!("{after} (dirty)").trim().to_owned();
-                }
+                let after = branch.arrows_with('\u{2b06}', '\u{2b07}');
+                let dirty = branch.current && app.view_dirty();
                 let text = branch_text(
                     ui,
                     sign(branch.main, branch.merged),
@@ -175,20 +173,41 @@ fn local_list(ui: &mut Ui, app: &App, view: &RepoView, data: &BranchesData, act:
                         section.format.underline = egui::Stroke::new(1.0, section.format.color);
                     }
                 }
-                let shown = branch_row(
-                    ui,
-                    view,
-                    BranchPick::Local(branch.name.clone()),
-                    text,
-                    &hover,
-                    act,
-                );
+                let shown = ui
+                    .horizontal(|ui| {
+                        let shown = branch_row(
+                            ui,
+                            view,
+                            BranchPick::Local(branch.name.clone()),
+                            text,
+                            &hover,
+                            act,
+                        );
+                        if dirty {
+                            dirty_link(ui, act);
+                        }
+                        shown
+                    })
+                    .inner;
                 shown.context_menu(|ui| {
                     menu_entries(ui, app.local_branch_entries(&branch.name), &upstreams, act);
                     tip_tags(ui, app, &branch.hash, act);
                 });
             }
         });
+}
+
+/// `(dirty)` after the checked-out branch while the working tree has
+/// changes; a click on it goes to the Files tab
+/// ([mgit-1092](https://github.com/paxel/multigit/issues/177)).
+fn dirty_link(ui: &mut Ui, act: &mut Option<Act>) {
+    let text = RichText::new("(dirty)").color(ui.visuals().weak_text_color());
+    let link = ui
+        .add(egui::Button::new(text).frame(false))
+        .on_hover_text("Show the local changes in the Files tab");
+    if link.clicked() {
+        *act = Some(Act::Tab(crate::domain::details::RepoTab::Files));
+    }
 }
 
 /// The middle column: the commits of the picked branch with their lanes.

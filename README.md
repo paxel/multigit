@@ -141,7 +141,9 @@ view of that repository over the board. It has six tabs, and
   ([mgit-1087](https://github.com/paxel/multigit/issues/172)), in three
   columns. On the left the local branches, by name, the
   checked-out one first (marked `(dirty)` while the working tree has
-  changes or an operation is stopped) and the others newest first. Each
+  changes or an operation is stopped; a click on `(dirty)` goes to the
+  Files tab, [mgit-1092](https://github.com/paxel/multigit/issues/177))
+  and the others newest first. Each
   shows lazygit's arrows for unpushed and unpulled commits (`⬆2⬇1`, or
   `gone`) and is green with an upstream, blue when the same name is on more
   than one remote, and red without upstream. `⚠` marks the main branch (the

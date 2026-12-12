@@ -121,10 +121,13 @@ pub const FILES_HELP: HelpTable = &[
 ];
 
 /// The keys of the Branches tab.
-pub const BRANCHES_HELP: HelpTable = &[(
-    "Tab / space / o",
-    "next column / the row's menu / the remotes",
-)];
+pub const BRANCHES_HELP: HelpTable = &[
+    (
+        "Tab / space / o",
+        "next column / the row's menu / the remotes",
+    ),
+    ("click on (dirty)", "the Files tab"),
+];
 
 /// The keys of the Commits tab.
 pub const COMMITS_HELP: HelpTable = &[

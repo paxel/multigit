@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - In the terminal, `/` in the `?` help filters its lines by the typed text ([mgit-1086](https://github.com/paxel/multigit/issues/171)).
+- In the Branches tab, a click on `(dirty)` after the checked-out branch goes to the Files tab ([mgit-1092](https://github.com/paxel/multigit/issues/177)).
 
 ### Changed
 

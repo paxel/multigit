@@ -12,7 +12,7 @@ use super::state::Mode;
 use super::widgets::{Item, Menu};
 use crate::app::BranchPick;
 use crate::domain::branches::{BranchAct, BranchEntry, Tint, sign};
-use crate::domain::details::DiffTarget;
+use crate::domain::details::{DiffTarget, RepoTab};
 use crate::domain::graph::{GraphRow, LabelKind, RowKind, labels, unfolded_rows};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
@@ -357,6 +357,14 @@ pub fn key(app: &mut App, key: KeyEvent) -> bool {
     true
 }
 
+/// Whether column `x` of a local branch's row is on the `(dirty)` at its
+/// end ([mgit-1092](https://github.com/paxel/multigit/issues/177)).
+fn on_dirty(row: &Row, x: usize) -> bool {
+    const DIRTY: &str = "(dirty)";
+    let end = row.line.width();
+    row.line.to_string().ends_with(DIRTY) && (end.saturating_sub(DIRTY.len())..end).contains(&x)
+}
+
 /// A click, right click or wheel in one of the columns; `false` when the
 /// pointer is in none.
 pub fn mouse(app: &mut App, x: u16, y: u16, kind: MouseAt) -> bool {
@@ -402,6 +410,11 @@ pub fn mouse(app: &mut App, x: u16, y: u16, kind: MouseAt) -> bool {
         MouseAt::Click => {
             if let Some(row) = all.get(index) {
                 set_cursor(app, column, index);
+                let x = usize::from(x.saturating_sub(area.x));
+                if column == LOCAL && on_dirty(row, x) {
+                    app.switch_repo_tab(RepoTab::Files);
+                    return true;
+                }
                 pick(app, &row.target.clone());
             }
         }

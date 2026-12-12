@@ -5514,6 +5514,40 @@ fn the_branches_tab_draws_three_columns_and_tab_moves_between_them() {
 }
 
 #[test]
+fn a_click_on_dirty_in_the_branches_tab_goes_to_the_files_tab() {
+    use crate::domain::details::RepoTab;
+    let (mut app, backend) = dirty_view();
+    *backend.branches.lock().unwrap() = Some(crate::app::tests::branches_data());
+    press(&mut app, KeyCode::Char('2'));
+    crate::app::tests::settle(&mut app, |app| {
+        app.repo_view
+            .as_ref()
+            .is_some_and(|v| matches!(v.branches.log, Some(Ok(_))))
+    });
+    let lines = screen(&mut app, 140, 30);
+    let (y, line) = lines
+        .iter()
+        .enumerate()
+        .find(|(_, line)| line.contains("(dirty)"))
+        .unwrap();
+    let x = line
+        .char_indices()
+        .position(|(at, _)| {
+            line.get(at..)
+                .is_some_and(|rest| rest.starts_with("(dirty)"))
+        })
+        .unwrap();
+    let x = u16::try_from(x).unwrap();
+    let y = u16::try_from(y).unwrap();
+    let tab = |app: &App| app.repo_view.as_ref().unwrap().tab;
+    // A click on the branch's name picks it and stays.
+    click(&mut app, x.saturating_sub(3), y);
+    assert_eq!(tab(&app), RepoTab::Branches);
+    click(&mut app, x.saturating_add(1), y);
+    assert_eq!(tab(&app), RepoTab::Files);
+}
+
+#[test]
 fn t_sets_pushes_and_deletes_the_tags_of_a_commit() {
     use super::state::Mode;
     use crate::domain::details::parse_log;

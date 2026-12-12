@@ -4445,6 +4445,27 @@ fn one_enter_answers_the_question_and_the_teach_box_waits_for_its_own() {
 }
 
 #[test]
+fn a_click_on_dirty_in_the_branches_tab_goes_to_the_files_tab() {
+    use crate::domain::details::RepoTab;
+    let mut h = repo_view_app();
+    let dirty = Counts {
+        modified: 1,
+        ..Counts::default()
+    };
+    h.state_mut().cards[0].probe = Some(Ok(snapshot(dirty, Upstream::None, &["main"])));
+    view_open(&mut h);
+    h.state_mut().switch_repo_tab(RepoTab::Branches);
+    h.run();
+    settle(&mut h, |a| {
+        matches!(a.repo_view.as_ref().unwrap().branches.log, Some(Ok(_)))
+    });
+    h.run();
+    h.get_by_label("(dirty)").click();
+    h.run();
+    assert_eq!(h.state().repo_view.as_ref().unwrap().tab, RepoTab::Files);
+}
+
+#[test]
 fn the_branches_tab_shows_local_branches_commits_and_remote_branches() {
     let mut h = repo_view_app();
     h.state_mut().open_repo_view(std::path::Path::new("/repo"));

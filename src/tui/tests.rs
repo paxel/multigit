@@ -5689,6 +5689,17 @@ fn a_commit_in_the_branches_tab_has_the_commit_menu_of_the_commits_tab() {
             "{entry} in {offered:?}"
         );
     }
+    // The very items of the same commit's menu in Commits.
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Char('3'));
+    screen(&mut app, 140, 30);
+    let list = app.gui.list_area;
+    right_click(&mut app, list.x + 1, list.y);
+    assert_eq!(labels(&app), offered);
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Char('2'));
+    screen(&mut app, 140, 30);
+    press(&mut app, KeyCode::Char('x'));
     assert_eq!(
         app.repo_view.as_ref().unwrap().selected,
         Some(crate::domain::details::DiffTarget::Commit("main".into()))

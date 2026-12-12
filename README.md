@@ -945,7 +945,7 @@ To build the bundle yourself:
 
 ```sh
 cargo build --release
-packaging/macos/bundle.sh target/release/multigit 1.0.0 .
+packaging/macos/bundle.sh target/release/multigit 1.1.0 .
 ```
 
 ### Scoop (Windows x86_64)

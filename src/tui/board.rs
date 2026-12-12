@@ -135,7 +135,7 @@ pub const BRANCHES_HELP: HelpTable = &[
 
 /// The keys of the Commits tab.
 pub const COMMITS_HELP: HelpTable = &[
-    ("c / p", "a commit's values to copy / its parents"),
+    ("c / p", "a commit's values to copy / go to its parent"),
     ("a", "apply the picked commit to other repositories"),
     ("A", "amend the newest commit"),
     ("V", "revert the commit"),
@@ -148,7 +148,7 @@ pub const COMMITS_HELP: HelpTable = &[
 
 /// The keys of the Graph tab.
 pub const GRAPH_HELP: HelpTable = &[
-    ("c / p", "a commit's values to copy / its parents"),
+    ("c / p", "a commit's values to copy / go to its parent"),
     ("o", "check out the branch or commit (right click: menu)"),
     ("a", "apply the picked commit to other repositories"),
     ("R", "reset the branch to the commit"),
@@ -158,12 +158,12 @@ pub const GRAPH_HELP: HelpTable = &[
 /// The keys of the Stash tab.
 pub const STASH_HELP: HelpTable = &[
     ("space / P / d", "apply / pop / drop (right click: menu)"),
-    ("c / p", "a commit's values to copy / its parents"),
+    ("c / p", "a commit's values to copy / go to its parent"),
 ];
 
 /// The keys of the Reflog tab.
 pub const REFLOG_HELP: HelpTable = &[
-    ("c / p", "a commit's values to copy / its parents"),
+    ("c / p", "a commit's values to copy / go to its parent"),
     ("a", "apply the picked commit to other repositories"),
     ("R", "reset the branch to the commit"),
 ];

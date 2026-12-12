@@ -191,7 +191,11 @@ view of that repository over the board. It has six tabs, and
   picked commit shows its hash, author, date, whole message and the branches
   and tags on it, and a click on one of these but the message copies it;
   it names the committer when that is not the author, and its parents, where
-  a click goes to that commit. Below that, the files it changed with the
+  a click goes to that commit and moves the list's mark to it, in Branches
+  and Commits alike; the Commits list reads on for it first, up to ten more
+  pages, and a parent the list does not hold is marked in the Graph tab,
+  its folded run unfolded
+  ([mgit-1095](https://github.com/paxel/multigit/issues/180)). Below that, the files it changed with the
   lines added and removed, and a click on a file shows what the commit did
   to it; **edit** next to a file opens today's copy in the working tree.
 - **Graph**: all local and remote branches as a graph of the commits that
@@ -680,8 +684,11 @@ click on `m buttons` in the line on top) lists the card
 buttons: a digit runs the button of that number in this repository, Enter
 the picked one, and the view reads the repository again when it is done.
 In the Commits tab the history reads on at its end; for a picked commit
-`c` lists its hash, author, mail, date, message and names to copy, `p` its
-parents to go to, and Tab gives the keys to the right side, where Enter
+`c` lists its hash, author, mail, date, message and names to copy, `p` goes
+to its parent, the list's cursor with it (a merge lists its parents to pick
+from; a parent the list does not hold is marked in the Graph tab, as a
+click on it does in the window,
+[mgit-1095](https://github.com/paxel/multigit/issues/180)), and Tab gives the keys to the right side, where Enter
 unfolds what the commit did to a file (Tab gives them back). The
 Graph tab draws the lanes with line characters; Enter on a folded run
 unfolds it, and on the line of hidden old remote branches shows them; `o`
@@ -735,7 +742,7 @@ stopped, `Esc cancel` while the commit to amend into is picked, Tab and
 so). In the right side of a
 picked commit a click on a file unfolds what the commit did to it and gives
 that side the keys (a folder folds), a click on a parent goes to that
-commit (one on `(p goes there)` lists the parents), and a click on the hash, the author, the mail address, the date or a
+commit (one on `(p goes there)` does what `p` does), and a click on the hash, the author, the mail address, the date or a
 branch or tag name copies it. A right click on a row of Commits or Reflog
 offers **Apply to repositories…**, **Copy…** and **Go to parent…**, as `a`,
 `c` and `p` do, and on the newest commit of Commits **Amend…**, as `A`

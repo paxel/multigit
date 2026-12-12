@@ -112,6 +112,10 @@ enum Act {
     RemoveRemote(String),
     /// What a tag entry says.
     Tag(TagAct),
+    /// Go to this parent of the shown commit.
+    GoToParent(String),
+    /// The list scrolled to the commit gone to.
+    Revealed,
 }
 
 impl App {
@@ -336,6 +340,12 @@ impl App {
             Some(Act::AddRemote) => self.start_add_remote(),
             Some(Act::RemoveRemote(remote)) => self.remove_remote(&remote),
             Some(Act::Tag(tag_act)) => self.tag_act(tag_act),
+            Some(Act::GoToParent(hash)) => self.go_to_parent(&hash),
+            Some(Act::Revealed) => {
+                if let Some(view) = &mut self.repo_view {
+                    view.reveal = None;
+                }
+            }
             None => {}
         }
         self.meld_window(ui);
@@ -824,6 +834,10 @@ fn commit_row(
             }
             let target = DiffTarget::Commit(commit.hash.clone());
             let shown = row(ui, view, target, text, &hover, act);
+            if view.reveal.as_deref() == Some(commit.hash.as_str()) {
+                shown.scroll_to_me(Some(egui::Align::Center));
+                act.get_or_insert(Act::Revealed);
+            }
             let offer = MenuCommit {
                 hash: &commit.hash,
                 tags: &commit.tags,
@@ -1080,24 +1094,46 @@ fn graph_list(
     // A row is as high as one of the Commits tab with the space below it,
     // and nothing lies between two rows: the lines of one meet the next's.
     let pitch = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+    let offset = reveal_offset(ui, view, &rows, pitch, act);
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        egui::ScrollArea::both()
+        let mut area = egui::ScrollArea::both()
             .id_salt(RepoTab::Graph)
-            .auto_shrink([false, false])
-            .show_rows(ui, pitch, rows.len(), |ui, shown| {
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                for entry in rows.get(shown).unwrap_or_default() {
-                    ui.horizontal(|ui| {
-                        ui.set_height(pitch);
-                        let size = egui::vec2(lanes as f32 * LANE, pitch);
-                        let (gutter, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-                        graph_lines(ui, gutter, entry);
-                        graph_row_text(ui, view, entry, &ways, (reset, tag_remote), act);
-                    });
-                }
-            });
+            .auto_shrink([false, false]);
+        if let Some(offset) = offset {
+            area = area.vertical_scroll_offset(offset);
+        }
+        area.show_rows(ui, pitch, rows.len(), |ui, shown| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            for entry in rows.get(shown).unwrap_or_default() {
+                ui.horizontal(|ui| {
+                    ui.set_height(pitch);
+                    let size = egui::vec2(lanes as f32 * LANE, pitch);
+                    let (gutter, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                    graph_lines(ui, gutter, entry);
+                    graph_row_text(ui, view, entry, &ways, (reset, tag_remote), act);
+                });
+            }
+        });
     });
+}
+
+/// Where a list of graph rows `pitch` high scrolls to, once, to put the
+/// commit gone to in its middle
+/// ([mgit-1095](https://github.com/paxel/multigit/issues/180)).
+fn reveal_offset(
+    ui: &Ui,
+    view: &RepoView,
+    rows: &[GraphRow],
+    pitch: f32,
+    act: &mut Option<Act>,
+) -> Option<f32> {
+    let hash = view.reveal.as_deref()?;
+    let index = rows.iter().position(
+        |row| matches!(&row.kind, RowKind::Commit { hash: there, .. } if there == hash),
+    )?;
+    act.get_or_insert(Act::Revealed);
+    Some((index as f32 * pitch - ui.available_height() / 2.0).max(0.0))
 }
 
 /// The lines above the graph: old remote branches left out, and a history
@@ -1315,8 +1351,10 @@ fn commit_pane(ui: &mut Ui, view: &RepoView, raw: &str, take_out: bool, act: &mu
                 let go = ui
                     .link(RichText::new(short).monospace())
                     .on_hover_text("Go to this commit");
+                // Straight there, the list's mark too
+                // ([mgit-1095](https://github.com/paxel/multigit/issues/180)).
                 if go.clicked() {
-                    *act = Some(Act::Select(DiffTarget::Commit(parent.clone())));
+                    *act = Some(Act::GoToParent(parent.clone()));
                 }
             }
         });

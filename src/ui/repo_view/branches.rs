@@ -4,7 +4,7 @@
 //! the remote branches of one remote on the right over the picked commit
 //! ([mgit-1094](https://github.com/paxel/multigit/issues/179)).
 
-use super::{Act, LANE, MenuCommit, commit_menu, graph_lines, lane_color, row};
+use super::{Act, LANE, MenuCommit, commit_menu, graph_lines, lane_color, reveal_offset, row};
 use crate::app::{BranchPick, NamePrompt, RepoView};
 use crate::domain::branches::{BranchAct, BranchEntry, BranchesData, Tint, sign};
 use crate::domain::details::DiffTarget;
@@ -250,67 +250,69 @@ fn commit_list(
     }
     let lanes = rows.iter().map(GraphRow::width).max().unwrap_or(1);
     let pitch = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+    let offset = reveal_offset(ui, view, &rows, pitch, act);
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        egui::ScrollArea::both()
+        let mut area = egui::ScrollArea::both()
             .id_salt(("branches-commits", name.to_owned()))
-            .auto_shrink([false, false])
-            .show_rows(ui, pitch, rows.len(), |ui, shown| {
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                for entry in rows.get(shown).unwrap_or_default() {
-                    ui.horizontal(|ui| {
-                        ui.set_height(pitch);
-                        let size = egui::vec2(lanes as f32 * LANE, pitch);
-                        let (gutter, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-                        graph_lines(ui, gutter, entry);
-                        let RowKind::Commit {
-                            hash,
-                            author,
-                            subject,
-                            labels,
-                            ..
-                        } = &entry.kind
-                        else {
-                            return;
+            .auto_shrink([false, false]);
+        if let Some(offset) = offset {
+            area = area.vertical_scroll_offset(offset);
+        }
+        area.show_rows(ui, pitch, rows.len(), |ui, shown| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            for entry in rows.get(shown).unwrap_or_default() {
+                ui.horizontal(|ui| {
+                    ui.set_height(pitch);
+                    let size = egui::vec2(lanes as f32 * LANE, pitch);
+                    let (gutter, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                    graph_lines(ui, gutter, entry);
+                    let RowKind::Commit {
+                        hash,
+                        author,
+                        subject,
+                        labels,
+                        ..
+                    } = &entry.kind
+                    else {
+                        return;
+                    };
+                    for label in labels {
+                        let fill = match label.kind {
+                            LabelKind::Local | LabelKind::Both => lane_color(ui, entry.lane),
+                            LabelKind::Remote => ui.visuals().weak_text_color(),
+                            LabelKind::Tag => ui.visuals().warn_fg_color,
                         };
-                        for label in labels {
-                            let fill = match label.kind {
-                                LabelKind::Local | LabelKind::Both => lane_color(ui, entry.lane),
-                                LabelKind::Remote => ui.visuals().weak_text_color(),
-                                LabelKind::Tag => ui.visuals().warn_fg_color,
-                            };
-                            let text = RichText::new(format!(" {} ", label.text))
-                                .monospace()
-                                .background_color(fill.gamma_multiply(0.3))
-                                .color(ui.visuals().strong_text_color());
-                            ui.label(text);
-                        }
-                        let target = DiffTarget::Commit(hash.clone());
-                        let hover = format!("{author}\n{subject}");
-                        let shown = row(ui, view, target, RichText::new(subject), &hover, act);
-                        let tags: Vec<String> = labels
-                            .iter()
-                            .filter(|l| l.kind == LabelKind::Tag)
-                            .map(|l| l.text.clone())
-                            .collect();
-                        shown.context_menu(|ui| {
-                            let listed = match &view.details {
-                                Some(Ok(details)) => {
-                                    details.commits.iter().find(|c| &c.hash == hash)
-                                }
-                                _ => None,
-                            };
-                            let offer = MenuCommit {
-                                hash,
-                                tags: &tags,
-                                amend: amendable == Some(hash.as_str()),
-                                listed,
-                            };
-                            commit_menu(ui, view, &offer, reset, tag_remote, act);
-                        });
+                        let text = RichText::new(format!(" {} ", label.text))
+                            .monospace()
+                            .background_color(fill.gamma_multiply(0.3))
+                            .color(ui.visuals().strong_text_color());
+                        ui.label(text);
+                    }
+                    let target = DiffTarget::Commit(hash.clone());
+                    let hover = format!("{author}\n{subject}");
+                    let shown = row(ui, view, target, RichText::new(subject), &hover, act);
+                    let tags: Vec<String> = labels
+                        .iter()
+                        .filter(|l| l.kind == LabelKind::Tag)
+                        .map(|l| l.text.clone())
+                        .collect();
+                    shown.context_menu(|ui| {
+                        let listed = match &view.details {
+                            Some(Ok(details)) => details.commits.iter().find(|c| &c.hash == hash),
+                            _ => None,
+                        };
+                        let offer = MenuCommit {
+                            hash,
+                            tags: &tags,
+                            amend: amendable == Some(hash.as_str()),
+                            listed,
+                        };
+                        commit_menu(ui, view, &offer, reset, tag_remote, act);
                     });
-                }
-            });
+                });
+            }
+        });
     });
 }
 

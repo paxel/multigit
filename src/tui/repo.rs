@@ -980,9 +980,14 @@ fn list_key(app: &mut App, key: KeyEvent) {
                 app.gui.pane_focus = false;
             }
         }
+        // One parent is gone to straight away, a merge's are a menu
+        // ([mgit-1095](https://github.com/paxel/multigit/issues/180)).
         KeyCode::Char('p') => {
             if let Some(commit) = super::commits::picked(app) {
-                app.gui.mode = Mode::Menu(super::commits::parents_menu(&commit));
+                match commit.parents.as_slice() {
+                    [only] => app.go_to_parent(only),
+                    _ => app.gui.mode = Mode::Menu(super::commits::parents_menu(&commit)),
+                }
             }
         }
         KeyCode::Char('A') => {
@@ -1294,6 +1299,18 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Layout::horizontal([Constraint::Percentage(share), Constraint::Percentage(rest)])
             .areas(body);
     let all = rows(app);
+    // A commit gone to gets the cursor once the list holds it
+    // ([mgit-1095](https://github.com/paxel/multigit/issues/180)).
+    let hashes: Vec<Option<&str>> = all
+        .iter()
+        .map(|row| match &row.pick {
+            Pick::Select(DiffTarget::Commit(hash)) => Some(hash.as_str()),
+            _ => None,
+        })
+        .collect();
+    if let Some(index) = revealed_at(app, &hashes) {
+        set_cursor(app, index);
+    }
     let at = cursor(app, all.len());
     let height = usize::from(list_area.height.saturating_sub(1));
     let top = at.saturating_sub(height.saturating_sub(1));
@@ -1351,6 +1368,16 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let block = Block::new().borders(Borders::TOP).border_style(border);
     draw_pane(frame, app, &view, pane_area, block, live);
     draw_toast(frame, app, status);
+}
+
+/// The place of the commit gone to among the commits of a list's rows,
+/// when they hold it; it is taken then, so the cursor goes there once.
+pub fn revealed_at(app: &mut App, hashes: &[Option<&str>]) -> Option<usize> {
+    let view = app.repo_view.as_mut()?;
+    let hash = view.reveal.as_deref()?;
+    let index = hashes.iter().position(|row| *row == Some(hash))?;
+    view.reveal = None;
+    Some(index)
 }
 
 /// Draw the right pane of the picked file or commit into `area` under

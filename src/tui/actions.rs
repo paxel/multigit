@@ -60,7 +60,7 @@ pub enum Action {
     DeleteFavorite(usize),
     /// The read-only view of this repository.
     Open(PathBuf),
-    /// Show this commit in the repository view.
+    /// Go to this parent of the shown commit.
     GoToCommit(String),
     /// A card button with this label and these arguments at the end.
     AddButton(String, String),
@@ -253,9 +253,7 @@ pub fn perform(app: &mut App, action: Action) {
             .config
             .buttons
             .push(crate::domain::config::ButtonDef::new(&label, &args)),
-        Action::GoToCommit(hash) => {
-            app.select_in_repo_view(crate::domain::details::DiffTarget::Commit(hash));
-        }
+        Action::GoToCommit(hash) => app.go_to_parent(&hash),
         Action::Remove(repos) => app.remove_cards(&repos),
         Action::Hide(repos) => app.hide_cards(&repos),
         Action::File(act, path) => app.file_act(act, &path),

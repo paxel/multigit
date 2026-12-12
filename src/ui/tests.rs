@@ -1349,7 +1349,14 @@ fn double_click_opens_the_repository_view_and_leaves_the_mark() {
     assert!(copied(&h).is_empty());
     h.event(egui::Event::PointerGone);
     h.run();
-    // Its parent is one click away, and Back returns from it.
+    // Its parent is one click away, marked in the list, and Back returns
+    // from it.
+    if let Some(Ok(details)) = &mut h.state_mut().repo_view.as_mut().unwrap().details {
+        details.commits.extend(crate::domain::details::parse_log(
+            "bbbbcccc\tbbbbccc\tGrace Hopper\t1600000000\t2020-09-13 12:26\t\tBase\t\n",
+        ));
+    }
+    h.run();
     h.get_by_label("parent");
     h.get_by_label("bbbbcccc").click();
     h.run();
@@ -1360,6 +1367,11 @@ fn double_click_opens_the_repository_view_and_leaves_the_mark() {
         Some(crate::domain::details::DiffTarget::Commit(
             "bbbbcccc".into()
         ))
+    );
+    assert_eq!(tab(&h), RepoTab::Commits);
+    assert!(
+        h.state().repo_view.as_ref().unwrap().reveal.is_none(),
+        "the list took the mark"
     );
     h.get_by_label("committed by Grace Hopper <grace@example.org>");
     h.event(egui::Event::PointerGone);
@@ -4569,6 +4581,24 @@ fn a_commit_in_the_branches_tab_has_the_commit_menu_of_the_commits_tab() {
         h.state().log.last().map(|run| run.command.as_str()),
         Some("revert --no-edit main")
     );
+}
+
+#[test]
+fn a_parent_the_commit_list_does_not_hold_is_marked_in_the_graph() {
+    use crate::domain::details::{DiffTarget, RepoTab};
+    let mut h = repo_view_app();
+    commits_open(&mut h);
+    // aa03 is in the folded run of plain commits under the tip of main.
+    h.state_mut().go_to_parent("aa03");
+    h.run();
+    settle(&mut h, |a| a.repo_view.as_ref().unwrap().graph.is_some());
+    h.run();
+    let view = h.state().repo_view.as_ref().unwrap();
+    assert_eq!(view.tab, RepoTab::Graph);
+    assert_eq!(view.selected, Some(DiffTarget::Commit("aa03".into())));
+    assert!(view.graph_open.contains("aa02"), "its run is unfolded");
+    assert!(view.reveal.is_none(), "the graph took the mark");
+    h.get_by_label("Plain two");
 }
 
 #[test]

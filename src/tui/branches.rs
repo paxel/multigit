@@ -8,7 +8,7 @@
 use super::App;
 use super::actions::{Action, copy};
 use super::graph::{gutter, lane_color};
-use super::repo::{MouseAt, Pick, ViewRow, draw_pane, full_commit_menu, pane_wheel};
+use super::repo::{MouseAt, Pick, ViewRow, draw_pane, full_commit_menu, pane_wheel, revealed_at};
 use super::state::Mode;
 use super::widgets::{Item, Menu};
 use crate::app::BranchPick;
@@ -508,6 +508,21 @@ pub fn draw(frame: &mut Frame, app: &mut App, body: Rect, live: bool) {
     .areas(body);
     let [remote_area, pane_area] =
         Layout::vertical([Constraint::Ratio(1, 3), Constraint::Ratio(2, 3)]).areas(right);
+    // A parent gone to gets the middle column's cursor, and that column
+    // the keys ([mgit-1095](https://github.com/paxel/multigit/issues/180)).
+    let commits = rows(app, COMMITS);
+    let hashes: Vec<Option<&str>> = commits
+        .iter()
+        .map(|row| match &row.target {
+            Target::Commit(hash) => Some(hash.as_str()),
+            _ => None,
+        })
+        .collect();
+    if let Some(index) = revealed_at(app, &hashes) {
+        set_cursor(app, COMMITS, index);
+        app.gui.branch_column = COMMITS;
+        app.gui.pane_focus = false;
+    }
     let pane_focus = app.gui.pane_focus;
     let focus = (!pane_focus).then(|| app.gui.branch_column.min(REMOTE));
     let remote = view

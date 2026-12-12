@@ -3473,13 +3473,16 @@ fn a_right_click_on_a_commit_or_a_reflog_step_offers_what_its_keys_do() {
     pick(&mut app, "Copy mail ada@example.org");
     assert_eq!(app.gui.copies, vec!["ada@example.org".to_owned()]);
     right_click(&mut app, list.x + 1, list.y);
+    // The one parent is gone to straight away; the list does not hold it,
+    // so it is marked in the Graph tab.
     pick(&mut app, "Go to parent\u{2026}");
-    assert!(
-        matches!(&app.gui.mode, super::state::Mode::Menu(m) if m.title == "go to parent"),
-        "{:?}",
-        app.gui.mode
+    let view = app.repo_view.as_ref().unwrap();
+    assert_eq!(view.tab, crate::domain::details::RepoTab::Graph);
+    assert_eq!(
+        view.selected,
+        Some(DiffTarget::Commit("bbbbcccc".to_owned()))
     );
-    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Char('3'));
     right_click(&mut app, list.x + 1, list.y);
     pick(&mut app, "Apply to repositories\u{2026}");
     assert!(app.repo_view.is_none());
@@ -4540,28 +4543,83 @@ fn clicks_in_the_commit_pane_copy_values_go_to_parents_and_unfold_files() {
     click(&mut app, list.x + 1, list.y);
     assert!(!app.gui.pane_focus);
     settle_diff(&mut app);
-    // What names `p` lists the parents, and a parent is gone to.
+    // What names `p` goes to the one parent, as a click on the parent
+    // does; the list does not hold it, so it is marked in the Graph tab.
     let lines = screen(&mut app, 120, 34);
     let hint = spot_of(&app, MouseButton::Left, &Action::Key(KeyCode::Char('p')));
     assert_eq!(drawn_in(&lines, hint), "(p goes there)");
-    click(&mut app, hint.x, hint.y);
-    assert!(
-        matches!(&app.gui.mode, super::state::Mode::Menu(m) if m.title == "go to parent"),
-        "{:?}",
-        app.gui.mode
-    );
-    press(&mut app, KeyCode::Esc);
     let parent = spot_of(
         &app,
         MouseButton::Left,
         &Action::GoToCommit("bbbbcccc".to_owned()),
     );
     assert_eq!(drawn_in(&lines, parent), "bbbbcccc");
-    click(&mut app, parent.x, parent.y);
+    click(&mut app, hint.x, hint.y);
+    assert!(!matches!(&app.gui.mode, super::state::Mode::Menu(_)));
+    let view = app.repo_view.as_ref().unwrap();
+    assert_eq!(view.tab, crate::domain::details::RepoTab::Graph);
     assert_eq!(
-        app.repo_view.as_ref().unwrap().selected,
+        view.selected,
         Some(DiffTarget::Commit("bbbbcccc".to_owned()))
     );
+}
+
+#[test]
+fn going_to_a_parent_moves_the_mark_of_the_list_and_a_merge_lists_its_parents() {
+    use super::state::Mode;
+    use crate::domain::details::{DiffTarget, RepoTab, parse_log};
+    let (mut app, backend) = repo_app();
+    *backend.branches.lock().unwrap() = Some(crate::app::tests::branches_data());
+    if let Some(details) = backend.details.lock().unwrap().as_mut() {
+        details.commits = parse_log(
+            "eeeeffff\teeeefff\tAda Lovelace\t1700000000\t2023-11-14 22:13\t\tMerge\tbbbbcccc aaaabbbb\n\
+             aaaabbbb\taaaabbb\tAda Lovelace\t1690000000\t2023-07-22 04:26\t\tFix\tbbbbcccc\n\
+             bbbbcccc\tbbbbccc\tAda Lovelace\t1680000000\t2023-03-28 10:40\t\tBase\t\n",
+        );
+    }
+    let selected = |app: &App| app.repo_view.as_ref().unwrap().selected.clone();
+    let commit = |hash: &str| Some(DiffTarget::Commit(hash.to_owned()));
+    open_commits(&mut app);
+    screen(&mut app, 120, 34);
+    // A merge: p lists its parents; picking one moves the list's cursor.
+    press(&mut app, KeyCode::Enter);
+    settle_diff(&mut app);
+    press(&mut app, KeyCode::Char('p'));
+    let Mode::Menu(menu) = &app.gui.mode else {
+        panic!("a merge lists its parents");
+    };
+    assert_eq!(menu.title, "go to parent");
+    assert_eq!(menu.items.len(), 2);
+    pick(&mut app, "aaaabbbb");
+    assert_eq!(selected(&app), commit("aaaabbbb"));
+    screen(&mut app, 120, 34);
+    assert_eq!(app.gui.view_cursor.get(&RepoTab::Commits), Some(&1));
+    // One parent: p goes there at once.
+    settle_diff(&mut app);
+    press(&mut app, KeyCode::Char('p'));
+    assert!(!matches!(app.gui.mode, Mode::Menu(_)));
+    assert_eq!(selected(&app), commit("bbbbcccc"));
+    screen(&mut app, 120, 34);
+    assert_eq!(app.gui.view_cursor.get(&RepoTab::Commits), Some(&2));
+    assert_eq!(app.repo_view.as_ref().unwrap().tab, RepoTab::Commits);
+
+    // In Branches the middle column's cursor goes there, and the column
+    // takes the keys; the tab stays.
+    press(&mut app, KeyCode::Char('2'));
+    crate::app::tests::settle(&mut app, |app| {
+        app.repo_view
+            .as_ref()
+            .is_some_and(|v| matches!(v.branches.log, Some(Ok(_))))
+    });
+    app.go_to_parent("main");
+    app.gui.branch_column = 0;
+    app.gui.pane_focus = true;
+    screen(&mut app, 140, 30);
+    assert_eq!(app.repo_view.as_ref().unwrap().tab, RepoTab::Branches);
+    assert_eq!(selected(&app), commit("main"));
+    assert_eq!(app.gui.branch_column, 1);
+    assert!(!app.gui.pane_focus);
+    assert!(app.repo_view.as_ref().unwrap().reveal.is_none());
 }
 
 /// The Settings row the cursor is on.

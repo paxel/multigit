@@ -20,6 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - In the terminal, the repository view's tab line starts with `[back(esc)]`, `[<]` and `[>]`: `<` and `>` step through what was looked at instead of `[` and `]`, and Esc goes straight back to the board once nothing is open on top ([mgit-1090](https://github.com/paxel/multigit/issues/175)).
 - In the Branches tab the right column is split: the remote branches stay on its top third and the picked commit shows on the bottom two thirds, instead of taking the remote branches' place ([mgit-1094](https://github.com/paxel/multigit/issues/179)).
 - In the Branches tab a commit's menu (right click, and `x` in the terminal) is the full commit menu of the Commits tab instead of only its tags ([mgit-1093](https://github.com/paxel/multigit/issues/178)).
+- Going to a parent of a commit in Branches and Commits moves the list's mark to it, `p` goes straight to a single parent (only a merge lists its parents), and a parent the list does not hold is marked in the Graph tab ([mgit-1095](https://github.com/paxel/multigit/issues/180)).
 
 ---
 

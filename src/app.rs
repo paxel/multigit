@@ -3,6 +3,7 @@
 
 mod branches;
 mod config_watch;
+mod parents;
 mod tags;
 
 pub use branches::{BranchPick, BranchesView, NamePrompt};
@@ -408,6 +409,13 @@ pub struct RepoView {
     pub more_commits: bool,
     /// The next page of commits is being read.
     pub loading_commits: bool,
+    /// The commit gone to, whose row the shown list is to put its mark on
+    /// once it holds it; the frontend takes it then
+    /// ([mgit-1095](https://github.com/paxel/multigit/issues/180)).
+    pub reveal: Option<String>,
+    /// The parent the Commits tab reads on for, with how many more pages
+    /// it may read.
+    pub seek: Option<(String, usize)>,
     /// The diff of `selected`; `None` while it is read.
     pub diff: Option<Result<String, String>>,
     /// The newest commit is to be amended once it is read: the commit box
@@ -444,6 +452,7 @@ impl RepoView {
     fn drop_what_is_gone(&mut self) {
         if self.selected.as_ref().is_some_and(|t| !self.holds(t)) {
             self.selected = None;
+            self.reveal = None;
             self.amend_wanted = false;
             self.rewrite_wanted = None;
             self.diff = None;
@@ -1185,6 +1194,8 @@ impl<G: Default> App<G> {
             branches: BranchesView::default(),
             more_commits: true,
             loading_commits: false,
+            reveal: None,
+            seek: None,
             diff: None,
             amend_wanted: false,
             rewrite_wanted: None,
@@ -1327,6 +1338,8 @@ impl<G: Default> App<G> {
         view.selected = held.clone();
         view.amend_wanted = false;
         view.rewrite_wanted = None;
+        view.reveal = None;
+        view.seek = None;
         // Picking the commit to amend into is done in the Commits tab.
         view.amend_picking &= tab == RepoTab::Commits;
         view.diff = None;
@@ -1346,6 +1359,8 @@ impl<G: Default> App<G> {
             view.selected = Some(target.clone());
             view.amend_wanted = false;
             view.rewrite_wanted = None;
+            view.reveal = None;
+            view.seek = None;
             view.diff = None;
             view.unfolded.clear();
             view.picked_lines = None;
@@ -1420,6 +1435,7 @@ impl<G: Default> App<G> {
                 self.toast(format!("Cannot read more commits: {error}"));
             }
         }
+        self.seek_on();
     }
 
     /// The graph of the open view was read.
@@ -1429,6 +1445,7 @@ impl<G: Default> App<G> {
         };
         view.graph = Some(result);
         view.drop_what_is_gone();
+        self.unfold_reveal();
     }
 
     /// A click on a folded run of the graph: show its commits.
@@ -1527,8 +1544,10 @@ impl<G: Default> App<G> {
         };
         view.details = Some(result);
         view.drop_what_is_gone();
-        // A page asked for before this reload no longer fits the list.
+        // A page asked for before this reload no longer fits the list, nor
+        // does reading on for a parent.
         view.loading_commits = false;
+        view.seek = None;
         if let Some(Ok(details)) = &view.details {
             let page = crate::domain::details::LOG_PAGE;
             view.more_commits = details.commits.len() >= page && details.commits.len() % page == 0;
@@ -4409,15 +4428,21 @@ pub(crate) mod tests {
                     }
                     _ => format!("--- a/{0}\n+++ b/{0}\n-old\n+new", file.path),
                 },
-                // The commit `bbbbcccc` was committed by somebody else.
+                // The commit `bbbbcccc` was committed by somebody else;
+                // `eeeeffff` is a merge.
                 DiffTarget::Commit(hash) => {
                     let committer = if hash == "bbbbcccc" {
                         "Grace Hopper\0grace@example.org"
                     } else {
                         "Ada Lovelace\0ada@example.org"
                     };
+                    let parents = if hash == "eeeeffff" {
+                        "bbbbcccc aaaabbbb"
+                    } else {
+                        "bbbbcccc"
+                    };
                     format!(
-                        "{hash}\0bbbbcccc\0Ada Lovelace\0ada@example.org\0{committer}\x002026-11-12 20:03\0HEAD -> main, tag: v9\0Fix the thing\n\nBecause it was broken.\n\0\0\n:100644 100644 1111111 2222222 M\0src/main.rs\0:000000 100644 0000000 3333333 A\0docs/new.md\x003\t1\tsrc/main.rs\x0012\t0\tdocs/new.md\0"
+                        "{hash}\0{parents}\0Ada Lovelace\0ada@example.org\0{committer}\x002026-11-12 20:03\0HEAD -> main, tag: v9\0Fix the thing\n\nBecause it was broken.\n\0\0\n:100644 100644 1111111 2222222 M\0src/main.rs\0:000000 100644 0000000 3333333 A\0docs/new.md\x003\t1\tsrc/main.rs\x0012\t0\tdocs/new.md\0"
                     )
                 }
                 DiffTarget::CommitFile { path, .. } => {
@@ -7249,6 +7274,90 @@ pub(crate) mod tests {
         app.close_repo_view();
         app.open_repo_view(Path::new("/x/a"));
         assert!(!app.repo_view.as_ref().unwrap().tree);
+    }
+
+    #[test]
+    fn a_parent_is_marked_in_the_list_after_more_pages_or_else_in_the_graph() {
+        use crate::domain::graph::{GraphCommit, GraphRef, RefKind};
+        let backend = Arc::new(FakeBackend::default());
+        *backend.details.lock().unwrap() = Some(Details::default());
+        *backend.log_length.lock().unwrap() = 1500;
+        *backend.branches.lock().unwrap() = Some(branches_data());
+        let hash = |i: usize| fake_commit(i).hash;
+        let commit = |hash: &str, parent: &str| GraphCommit {
+            hash: hash.into(),
+            parents: vec![parent.into()],
+            author: "Ada".into(),
+            subject: "s".into(),
+        };
+        // The far parent sits in the middle of a folded run of the graph.
+        *backend.graph.lock().unwrap() = Some(GraphData {
+            commits: vec![
+                commit("tip", "p1"),
+                commit("p1", &hash(1450)),
+                commit(&hash(1450), "p3"),
+                commit("p3", "p4"),
+            ],
+            refs: vec![GraphRef {
+                name: "main".into(),
+                kind: RefKind::Local,
+                hash: "tip".into(),
+                time: 0,
+            }],
+            hidden: 0,
+            cut: false,
+        });
+        let mut app = app_with(backend.clone(), None);
+        let view = |app: &App| app.repo_view.clone().unwrap();
+        let commits = |app: &App| view(app).details.unwrap().unwrap().commits.len();
+        let picked = |i: usize| Some(DiffTarget::Commit(hash(i)));
+        app.open_repo_view(Path::new("/x/a"));
+        settle(&mut app, |a| {
+            view(a).details.is_some() && matches!(view(a).branches.log, Some(Ok(_)))
+        });
+
+        // Branches: a parent of the middle column is marked there; the tab
+        // stays.
+        assert_eq!(view(&app).tab, RepoTab::Branches);
+        app.go_to_parent("main");
+        assert_eq!(view(&app).tab, RepoTab::Branches);
+        assert_eq!(view(&app).selected, Some(DiffTarget::Commit("main".into())));
+        assert_eq!(view(&app).reveal.as_deref(), Some("main"));
+
+        // Commits: a listed parent is marked in the list.
+        app.switch_repo_tab(RepoTab::Commits);
+        assert_eq!(commits(&app), 100);
+        app.go_to_parent(&hash(5));
+        assert_eq!(view(&app).selected, picked(5));
+        assert_eq!(view(&app).reveal, Some(hash(5)));
+        // One not read yet: the list reads on until it holds it.
+        app.go_to_parent(&hash(250));
+        assert!(view(&app).seek.is_some());
+        settle(&mut app, |a| {
+            view(a).seek.is_none() && !view(a).loading_commits
+        });
+        assert_eq!(commits(&app), 300);
+        assert_eq!(view(&app).tab, RepoTab::Commits);
+        assert_eq!(view(&app).selected, picked(250));
+        assert_eq!(view(&app).reveal, Some(hash(250)));
+        // Past the pages it may read: the Graph tab, with the parent marked
+        // and its folded run unfolded.
+        app.go_to_parent(&hash(1450));
+        settle(&mut app, |a| view(a).tab == RepoTab::Graph);
+        assert_eq!(commits(&app), 300 + (parents::SEEK_PAGES + 1) * 100);
+        settle(&mut app, |a| view(a).graph.is_some());
+        assert_eq!(view(&app).selected, picked(1450));
+        assert_eq!(view(&app).reveal, Some(hash(1450)));
+        assert!(view(&app).graph_open.contains("p1"));
+        // Back goes to where the parent was gone to from.
+        app.repo_view_back();
+        assert_eq!(view(&app).tab, RepoTab::Commits);
+
+        // A parent the middle column of Branches does not hold: the graph.
+        app.switch_repo_tab(RepoTab::Branches);
+        app.go_to_parent("p3");
+        assert_eq!(view(&app).tab, RepoTab::Graph);
+        assert_eq!(view(&app).selected, Some(DiffTarget::Commit("p3".into())));
     }
 
     #[test]

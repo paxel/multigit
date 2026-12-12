@@ -1102,8 +1102,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             (label, KeyCode::Char(key))
         })
         .collect();
-    // What each key does now: with the keys in the pane Tab and Esc give
-    // them back.
+    // What each key does now: with the keys in the pane Tab gives them
+    // back.
     // Keys added to this line go between refresh and the card buttons.
     hints.extend([
         ("r refresh", KeyCode::Char('r')),

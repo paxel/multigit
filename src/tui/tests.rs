@@ -875,6 +875,13 @@ fn open_view(app: &mut App) {
     });
 }
 
+/// Open the view of a clean repository, which opens on Branches, and go
+/// to its Commits tab.
+fn open_commits(app: &mut App) {
+    open_view(app);
+    press(app, KeyCode::Char('3'));
+}
+
 fn settle_diff(app: &mut App) {
     crate::app::tests::settle(app, |app| {
         app.repo_view.as_ref().is_some_and(|v| v.diff.is_some())
@@ -943,13 +950,13 @@ fn number_keys_switch_tabs_and_brackets_go_back_and_forward() {
     let tab = |app: &App| app.repo_view.as_ref().unwrap().tab;
     assert_eq!(
         tab(&app),
-        crate::domain::details::RepoTab::Commits,
+        crate::domain::details::RepoTab::Branches,
         "a clean repository"
     );
     press(&mut app, KeyCode::Char('1'));
     assert_eq!(tab(&app), crate::domain::details::RepoTab::Files);
     press(&mut app, KeyCode::Char('['));
-    assert_eq!(tab(&app), crate::domain::details::RepoTab::Commits);
+    assert_eq!(tab(&app), crate::domain::details::RepoTab::Branches);
     press(&mut app, KeyCode::Char(']'));
     assert_eq!(tab(&app), crate::domain::details::RepoTab::Files);
 }
@@ -976,7 +983,7 @@ fn the_commits_tab_lists_the_history_and_shows_a_picked_commit() {
     let (mut app, _) = repo_app();
     // The files of a commit by their whole paths.
     app.config.file_tree = false;
-    open_view(&mut app);
+    open_commits(&mut app);
     let lines = screen(&mut app, 120, 34);
     assert!(shown(&lines, "AL aaaabbb Fix the thing"));
     press(&mut app, KeyCode::Enter);
@@ -994,7 +1001,7 @@ fn tab_goes_to_the_commit_pane_where_enter_unfolds_a_file() {
     let (mut app, _) = repo_app();
     // The files of a commit by their whole paths.
     app.config.file_tree = false;
-    open_view(&mut app);
+    open_commits(&mut app);
     press(&mut app, KeyCode::Enter);
     settle_diff(&mut app);
     screen(&mut app, 120, 34);
@@ -1018,7 +1025,7 @@ fn tab_goes_to_the_commit_pane_where_enter_unfolds_a_file() {
 #[test]
 fn c_copies_a_commit_value_and_p_goes_to_a_parent() {
     let (mut app, _) = repo_app();
-    open_view(&mut app);
+    open_commits(&mut app);
     press(&mut app, KeyCode::Enter);
     settle_diff(&mut app);
     press(&mut app, KeyCode::Char('c'));
@@ -1690,7 +1697,7 @@ fn the_commit_pane_keys_move_and_the_list_reads_on() {
     let mut app = app_on_front::<Tui>(backend, Arc::new(FakeDesktop::default()), None);
     app.cards
         .push(card("alpha", Counts::default(), Upstream::None));
-    open_view(&mut app);
+    open_commits(&mut app);
     let commits = |app: &App| {
         app.repo_view
             .as_ref()
@@ -2040,7 +2047,7 @@ fn a_on_a_commit_goes_to_the_board_where_ctrl_s_applies_it() {
     let (mut app, backend) = repo_app();
     app.cards
         .push(card("beta", Counts::default(), Upstream::None));
-    open_view(&mut app);
+    open_commits(&mut app);
     press(&mut app, KeyCode::Enter);
     settle_diff(&mut app);
     press(&mut app, KeyCode::Char('a'));
@@ -2922,7 +2929,7 @@ fn applying() -> (App, Arc<FakeBackend>) {
     let (mut app, backend) = repo_app();
     app.cards
         .push(card("beta", Counts::default(), Upstream::None));
-    open_view(&mut app);
+    open_commits(&mut app);
     press(&mut app, KeyCode::Enter);
     settle_diff(&mut app);
     press(&mut app, KeyCode::Char('a'));
@@ -3147,7 +3154,7 @@ fn the_wheel_scrolls_what_lies_under_it_and_reads_the_history_on() {
     let mut app = app_on_front::<Tui>(backend, Arc::new(FakeDesktop::default()), None);
     app.cards
         .push(card("alpha", Counts::default(), Upstream::None));
-    open_view(&mut app);
+    open_commits(&mut app);
     let commits = |app: &App| {
         app.repo_view
             .as_ref()
@@ -3985,7 +3992,7 @@ fn x_in_the_commit_pane_removes_the_file_or_the_lines_picked_with_shift_arrows()
     *backend.snapshot.lock().unwrap() =
         Some(snapshot(Counts::default(), Upstream::None, &["main"]));
     app.config.file_tree = false;
-    open_view(&mut app);
+    open_commits(&mut app);
     press(&mut app, KeyCode::Enter);
     settle_diff(&mut app);
     let pane_row = |app: &App, text: &str| {
@@ -4453,7 +4460,7 @@ fn clicks_in_the_commit_pane_copy_values_go_to_parents_and_unfold_files() {
     let (mut app, _) = repo_app();
     // The files of a commit by their whole paths.
     app.config.file_tree = false;
-    open_view(&mut app);
+    open_commits(&mut app);
     press(&mut app, KeyCode::Enter);
     settle_diff(&mut app);
     let lines = screen(&mut app, 120, 34);

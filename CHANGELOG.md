@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - In the terminal, `?` shows only the keys of the board, or of the repository view and its open tab ([mgit-1085](https://github.com/paxel/multigit/issues/170)).
+- The repository view opens on Branches when the repository has no local changes, instead of Commits ([mgit-1087](https://github.com/paxel/multigit/issues/172)).
 
 ---
 

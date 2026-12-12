@@ -1151,7 +1151,7 @@ impl<G: Default> App<G> {
     }
 
     /// Open the read-only view of `repo` and read its lists. It opens on
-    /// the changes of a repository that has some, else on its history.
+    /// the changes of a repository that has some, else on its branches.
     pub fn open_repo_view(&mut self, repo: &Path) {
         let dirty = self
             .cards
@@ -1185,6 +1185,9 @@ impl<G: Default> App<G> {
             amend_picking: false,
         });
         self.engine.load_details(repo.to_path_buf(), 0);
+        if tab == RepoTab::Branches {
+            self.engine.load_branches(repo.to_path_buf());
+        }
     }
 
     pub fn close_repo_view(&mut self) {
@@ -7085,11 +7088,12 @@ pub(crate) mod tests {
         // through tabs and picks.
         assert_eq!(
             view(&app).tab,
-            RepoTab::Commits,
-            "no changes known: history"
+            RepoTab::Branches,
+            "no changes known: branches"
         );
         let commit = DiffTarget::Commit("aaaa".into());
         let one = DiffTarget::File(file("one.rs"));
+        app.switch_repo_tab(RepoTab::Commits);
         app.select_in_repo_view(commit.clone());
         app.switch_repo_tab(RepoTab::Files);
         assert_eq!(
@@ -7104,7 +7108,8 @@ pub(crate) mod tests {
         settle(&mut app, |a| view(a).diff.is_some());
         app.switch_repo_tab(RepoTab::Files);
         assert_eq!(view(&app).selected, Some(one.clone()));
-        // Commits+aaaa, Files, Files+one, Commits+aaaa, Files+one.
+        // Branches, Commits, Commits+aaaa, Files, Files+one, Commits+aaaa,
+        // Files+one.
         assert!(!view(&app).trail.can_forward());
         app.repo_view_back();
         assert_eq!(
@@ -7133,7 +7138,7 @@ pub(crate) mod tests {
         for _ in 0..9 {
             app.repo_view_back();
         }
-        assert_eq!(view(&app).tab, RepoTab::Commits);
+        assert_eq!(view(&app).tab, RepoTab::Branches);
         assert!(!view(&app).trail.can_back());
         app.repo_view_forward();
 
@@ -7438,9 +7443,11 @@ refs/remotes/origin/done\td\t100\t\t\t\n";
         let mut app = app_with(backend.clone(), None);
         let view = |app: &App| app.repo_view.clone().unwrap();
         app.open_repo_view(Path::new("/x/a"));
-        settle(&mut app, |a| view(a).details.is_some());
-        assert_eq!(view(&app).branches.data, None, "nobody looked yet");
-        app.switch_repo_tab(RepoTab::Branches);
+        assert_eq!(
+            view(&app).tab,
+            RepoTab::Branches,
+            "a clean repository opens on its branches"
+        );
         settle(&mut app, |a| matches!(view(a).branches.log, Some(Ok(_))));
         // The checked-out branch and the remote of its upstream come first.
         assert_eq!(

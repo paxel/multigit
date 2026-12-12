@@ -371,9 +371,9 @@ impl RepoTab {
     }
 
     /// The tab a repository opens on: its changes when it has some, its
-    /// history when it is clean.
+    /// branches when it is clean.
     pub fn opening(dirty: bool) -> Self {
-        if dirty { Self::Files } else { Self::Commits }
+        if dirty { Self::Files } else { Self::Branches }
     }
 }
 
@@ -1038,13 +1038,13 @@ mod tests {
     }
 
     #[test]
-    fn tabs_are_named_and_a_repository_opens_on_its_changes_or_its_history() {
+    fn tabs_are_named_and_a_repository_opens_on_its_changes_or_its_branches() {
         assert_eq!(
             RepoTab::ALL.map(RepoTab::label),
             ["Files", "Branches", "Commits", "Graph", "Stash", "Reflog"]
         );
         assert_eq!(RepoTab::opening(true), RepoTab::Files);
-        assert_eq!(RepoTab::opening(false), RepoTab::Commits);
+        assert_eq!(RepoTab::opening(false), RepoTab::Branches);
     }
 
     #[test]

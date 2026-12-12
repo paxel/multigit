@@ -1302,10 +1302,12 @@ fn double_click_opens_the_repository_view_and_leaves_the_mark() {
     );
     settle(&mut h, |a| a.repo_view.as_ref().unwrap().details.is_some());
     h.run();
-    // A clean repository opens on its history.
+    // A clean repository opens on its branches.
     use crate::domain::details::RepoTab;
     let tab = |h: &Harness<'static, App>| h.state().repo_view.as_ref().unwrap().tab;
-    assert_eq!(tab(&h), RepoTab::Commits);
+    assert_eq!(tab(&h), RepoTab::Branches);
+    h.state_mut().switch_repo_tab(RepoTab::Commits);
+    h.run();
     h.get_by_label("Pick a commit to see it.");
     assert!(h.query_by_label("Changed files (2)").is_none());
     // A row: initials, short hash, title; the age stands at the right.
@@ -1826,6 +1828,8 @@ fn the_commit_list_reads_its_next_page_when_its_end_comes_into_view() {
     };
     h.state_mut().open_repo_view(std::path::Path::new("/repo"));
     settle(&mut h, |a| a.repo_view.as_ref().unwrap().details.is_some());
+    h.state_mut()
+        .switch_repo_tab(crate::domain::details::RepoTab::Commits);
     h.run();
     assert_eq!(commits(&h), 100);
     assert!(h.state().repo_view.as_ref().unwrap().more_commits);
@@ -2516,6 +2520,15 @@ fn view_open(h: &mut Harness<'static, App>) {
     h.run();
 }
 
+/// Open the view of a clean repository, which opens on Branches, and go
+/// to its Commits tab.
+fn commits_open(h: &mut Harness<'static, App>) {
+    view_open(h);
+    h.state_mut()
+        .switch_repo_tab(crate::domain::details::RepoTab::Commits);
+    h.run();
+}
+
 fn button<'a>(h: &'a Harness<'static, App>, label: &'a str) -> egui_kittest::Node<'a> {
     h.get_by_role_and_label(egui::accesskit::Role::Button, label)
 }
@@ -2566,7 +2579,7 @@ fn the_commit_dialog_commits_with_ctrl_enter_and_says_when_the_message_is_empty(
 #[test]
 fn the_newest_commit_is_amended_from_its_menu_and_a_pushed_one_warns() {
     let mut h = repo_view_app();
-    view_open(&mut h);
+    commits_open(&mut h);
     h.get_by_label("AL aaaabbb Fix the thing").click_secondary();
     h.run();
     h.get_by_label("Amend\u{2026}").click();
@@ -4473,7 +4486,7 @@ fn the_branches_tab_shows_local_branches_commits_and_remote_branches() {
 #[test]
 fn a_commit_s_menu_sets_a_tag_lightweight_without_a_message() {
     let mut h = repo_view_app();
-    view_open(&mut h);
+    commits_open(&mut h);
     h.get_by_label("AL aaaabbb Fix the thing").click_secondary();
     h.run();
     h.get_by_label("Set tag\u{2026}").click();

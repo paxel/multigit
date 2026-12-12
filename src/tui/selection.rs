@@ -23,8 +23,9 @@ use ratatui::text::Line;
 /// column of a cell in that row.
 pub type Place = (usize, usize);
 
-/// What the pane showed: the tab and what is picked in it.
-pub type Shown = (RepoTab, Option<DiffTarget>);
+/// What the pane showed: the tab, what is picked in it and how many rows
+/// it had (folding and the tree change them).
+pub type Shown = (RepoTab, Option<DiffTarget>, usize);
 
 /// A selection in the right pane.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,7 +103,7 @@ pub fn offered(app: &App) -> bool {
 /// What the pane shows now.
 fn shown(app: &App) -> Option<Shown> {
     let view = app.repo_view.as_ref()?;
-    Some((view.tab, view.selected.clone()))
+    Some((view.tab, view.selected.clone(), pane_rows(view).len()))
 }
 
 /// The selection, while the pane shows what it was made on.
@@ -116,11 +117,11 @@ pub fn clear(app: &mut App) {
     app.gui.pane_selection = None;
 }
 
-/// The selected text.
+/// The selected text; a selection of blank cells has none.
 pub fn text(app: &App) -> Option<String> {
     let selection = current(app)?;
     let view = app.repo_view.as_ref()?;
-    Some(selection.text(&pane_rows(view)))
+    Some(selection.text(&pane_rows(view))).filter(|text| !text.is_empty())
 }
 
 /// What `y` and Copy copy: the selection, else the whole pane.
@@ -181,13 +182,13 @@ pub fn mouse(app: &mut App, mouse: MouseEvent) -> Option<MouseEvent> {
         MouseEventKind::Down(MouseButton::Left)
             if offered(app) && app.gui.pane_area.contains(at.into()) =>
         {
-            app.gui.pane_press = Some(at);
+            app.gui.pane_press = Some((at, place(app, at)));
             clear(app);
             None
         }
         MouseEventKind::Drag(MouseButton::Left) => {
-            let press = app.gui.pane_press?;
-            let (anchor, head) = (place(app, press), place(app, at));
+            let (_, anchor) = app.gui.pane_press?;
+            let head = place(app, at);
             app.gui.pane_selection = shown(app).filter(|_| anchor != head).map(|of| Selection {
                 of,
                 anchor,
@@ -197,19 +198,21 @@ pub fn mouse(app: &mut App, mouse: MouseEvent) -> Option<MouseEvent> {
             None
         }
         MouseEventKind::Up(MouseButton::Left) => {
-            let (column, row) = app.gui.pane_press.take()?;
-            match text(app) {
-                Some(text) => {
-                    copy(app, text);
-                    None
+            let ((column, row), _) = app.gui.pane_press.take()?;
+            // A drag over blank cells copies nothing and clicks nowhere.
+            if current(app).is_some() {
+                match text(app) {
+                    Some(text) => copy(app, text),
+                    None => clear(app),
                 }
-                None => Some(MouseEvent {
-                    kind: MouseEventKind::Down(MouseButton::Left),
-                    column,
-                    row,
-                    modifiers: mouse.modifiers,
-                }),
+                return None;
             }
+            Some(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column,
+                row,
+                modifiers: mouse.modifiers,
+            })
         }
         _ => Some(mouse),
     }
@@ -240,8 +243,14 @@ pub fn draw(app: &App, buffer: &mut Buffer, area: Rect, scroll: usize, rows: &[P
             if x >= area.right() {
                 break;
             }
+            // Characters stand out on the pane cursor's reversed row too;
+            // lines, whose last one is that row, are all reversed.
             if let Some(cell) = buffer.cell_mut((x, y)) {
-                cell.modifier.toggle(Modifier::REVERSED);
+                if selection.lines {
+                    cell.modifier.insert(Modifier::REVERSED);
+                } else {
+                    cell.modifier.toggle(Modifier::REVERSED);
+                }
             }
         }
     }
@@ -261,7 +270,7 @@ mod tests {
 
     fn selection(anchor: Place, head: Place, lines: bool) -> Selection {
         Selection {
-            of: (RepoTab::Commits, None),
+            of: (RepoTab::Commits, None, 0),
             anchor,
             head,
             lines,

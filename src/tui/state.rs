@@ -81,8 +81,9 @@ pub struct Tui {
     /// What is selected in the right pane to copy.
     pub pane_selection: Option<super::selection::Selection>,
     /// Where the left button went down in the right pane and is still
-    /// down: its release copies a drag or clicks there.
-    pub pane_press: Option<(u16, u16)>,
+    /// down, on screen and in the pane: its release copies a drag or
+    /// clicks there.
+    pub pane_press: Option<((u16, u16), super::selection::Place)>,
     /// The column of the Branches tab that has the keys.
     pub branch_column: usize,
     /// The cursor row of each column of the Branches tab.

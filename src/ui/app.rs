@@ -97,7 +97,16 @@ impl App {
             .input(|i| i.pointer.latest_pos())
             .or_else(|| pane.map(|area| area.rect.center()))
             .unwrap_or_default();
-        let free = self.gui.text_menu.is_none() && !ctx.text_edit_focused();
+        // Not under a question or dialog over the view, as its Esc.
+        let over = self.confirm.is_some()
+            || self.teach.is_some()
+            || self.meld.is_some()
+            || self.run_ask.is_some()
+            || self.commit_dialog.is_some()
+            || self.stash_prompt.is_some()
+            || self.name_prompt.is_some()
+            || self.tag_prompt.is_some();
+        let free = self.gui.text_menu.is_none() && !over && !ctx.text_edit_focused();
         let keyed = text_menu::copy_key(input, marked, offered && free, TextOf::Pane, at);
         if let Some(picked) = dragged.or(keyed) {
             self.gui.text_picked = Some(picked);

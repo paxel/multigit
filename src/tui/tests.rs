@@ -6004,6 +6004,9 @@ fn shift_and_the_arrows_select_whole_lines_of_the_commit_pane() {
     let right = pane.x + pane.width - 1;
     assert!(reversed_at(&mut app, 120, 34, right, pane.y + 1));
     assert!(!reversed_at(&mut app, 120, 34, right, pane.y + 3));
+    // The cursor's row, the last selected, is reversed as the others.
+    assert!(reversed_at(&mut app, 120, 34, right, pane.y + 2));
+    assert!(reversed_at(&mut app, 120, 34, pane.x, pane.y + 2));
     press(&mut app, KeyCode::Char('y'));
     let lines: Vec<String> = rows[..3].iter().map(|r| r.line.to_string()).collect();
     assert_eq!(app.gui.copies.last(), Some(&lines.join("\n")));
@@ -6083,4 +6086,39 @@ fn the_branches_commit_pane_selects_and_copies_as_the_commits_pane_does() {
     press(&mut app, KeyCode::Char('y'));
     let lines: Vec<String> = rows[..2].iter().map(|r| r.line.to_string()).collect();
     assert_eq!(app.gui.copies.last(), Some(&lines.join("\n")));
+}
+
+#[test]
+fn a_drag_over_blank_cells_of_the_pane_copies_nothing_and_clicks_nowhere() {
+    let (mut app, _) = repo_app();
+    app.config.file_tree = false;
+    open_commits(&mut app);
+    press(&mut app, KeyCode::Enter);
+    settle_diff(&mut app);
+    let drag = |app: &mut App, from: (u16, u16), to: (u16, u16)| {
+        keys::on_mouse(
+            app,
+            mouse_event(MouseEventKind::Down(MouseButton::Left), from.0, from.1),
+        );
+        keys::on_mouse(
+            app,
+            mouse_event(MouseEventKind::Drag(MouseButton::Left), to.0, to.1),
+        );
+        keys::on_mouse(
+            app,
+            mouse_event(MouseEventKind::Up(MouseButton::Left), to.0, to.1),
+        );
+    };
+    // Past the end of a file's row, which unfolds on a click.
+    let file = pane_spot(&mut app, "M src/main.rs");
+    let pane = app.gui.pane_area;
+    let right = pane.x + pane.width - 1;
+    drag(&mut app, (right - 3, file.y), (right, file.y));
+    // Below the last row.
+    let bottom = pane.y + pane.height - 1;
+    drag(&mut app, (pane.x, bottom), (pane.x + 5, bottom));
+    assert!(app.gui.copies.is_empty());
+    assert!(app.gui.pane_selection.is_none());
+    assert!(app.repo_view.as_ref().unwrap().unfolded.is_empty());
+    assert_eq!(app.gui.mode, super::state::Mode::Board);
 }

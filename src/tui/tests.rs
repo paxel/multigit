@@ -1037,8 +1037,9 @@ fn c_copies_a_commit_value_and_p_goes_to_a_parent() {
     press(&mut app, KeyCode::Char('c'));
     pick(&mut app, "Copy mail ada@example.org");
     assert_eq!(app.gui.copies, vec!["ada@example.org".to_owned()]);
+    // The one parent is gone to without a menu.
     press(&mut app, KeyCode::Char('p'));
-    pick(&mut app, "bbbbcccc");
+    assert!(!matches!(app.gui.mode, super::state::Mode::Menu(_)));
     assert_eq!(
         app.repo_view.as_ref().unwrap().selected,
         Some(crate::domain::details::DiffTarget::Commit(
@@ -5563,8 +5564,8 @@ fn the_branches_tab_draws_three_columns_and_tab_moves_between_them() {
     // pane, which says what to do while no commit is picked.
     assert!(shown(&lines, " Commit "));
     assert!(shown(&lines, "Pick a commit to see it."));
-    press(&mut app, KeyCode::Tab);
-    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::BackTab);
+    assert_eq!(app.gui.branch_column, 1);
     press(&mut app, KeyCode::Enter);
     crate::app::tests::settle(&mut app, |app| {
         app.repo_view.as_ref().is_some_and(|v| v.diff.is_some())

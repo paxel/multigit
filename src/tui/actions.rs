@@ -26,6 +26,8 @@ pub enum Action {
     BackMarked,
     /// Card button `n` in the repository of the open view.
     Button(usize),
+    /// Leave the repository view for the board.
+    LeaveView,
     /// Put this text on the clipboard.
     Copy(String),
     /// Copy the whole fetch error of this row and take it off the row.
@@ -199,6 +201,7 @@ pub fn perform(app: &mut App, action: Action) {
         Action::PublishMarked => app.publish_marked(),
         Action::BackMarked => app.back_marked(),
         Action::Button(index) => app.run_button_in_view(index),
+        Action::LeaveView => super::repo::leave(app),
         Action::Copy(text) => copy(app, text),
         Action::CopyFetchError(path) => {
             if let Some(text) = app.take_fetch_error(&path) {

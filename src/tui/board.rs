@@ -89,8 +89,9 @@ pub const VIEW_HELP: HelpTable = &[
     ),
     ("j / k, Enter", "move / pick or fold (a click too)"),
     ("J / K, PgDn / PgUp", "scroll the right pane"),
-    ("[ / ]", "back / forward"),
-    ("r / y / Esc", "refresh / copy the pane / close"),
+    ("< / >", "back / forward through what was looked at"),
+    ("Esc, q", "back to the board (Esc: picked lines first)"),
+    ("r / y", "refresh / copy the pane"),
     ("f / u / U", "fetch / pull / push (or force push)"),
     ("m", "the card buttons; a digit there runs one"),
     ("Tab", "keys to the right pane and back"),
@@ -164,7 +165,7 @@ pub const REFLOG_HELP: HelpTable = &[
 
 /// The keys of the right pane while it has them.
 pub const PANE_HELP: HelpTable = &[
-    ("Tab / Esc", "pane: keys back to the list"),
+    ("Tab", "pane: keys back to the list"),
     ("j / k, Enter", "pane: move / unfold the file (a click too)"),
     ("e", "pane: edit the file in $EDITOR"),
     (

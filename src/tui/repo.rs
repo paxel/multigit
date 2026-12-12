@@ -713,7 +713,8 @@ fn pane_key(app: &mut App, key: KeyEvent) {
     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
     let take_out = take_out_commit(app);
     match key.code {
-        KeyCode::Tab | KeyCode::Esc => app.gui.pane_focus = false,
+        KeyCode::Tab => app.gui.pane_focus = false,
+        KeyCode::Esc => esc(app),
         KeyCode::Char('e') => {
             if let Some(path) = rows.get(at).and_then(|row| row.file.clone()) {
                 app.edit_file(&path);
@@ -838,6 +839,29 @@ pub fn key(app: &mut App, key: KeyEvent) {
     }
 }
 
+/// Esc in the view ([mgit-1090](https://github.com/paxel/multigit/issues/175)):
+/// lines picked in the pane go first, else the view is left for the board.
+/// What is open above the view (a menu, a dialog, a text entry, picking the
+/// commit to amend into) has taken Esc before.
+fn esc(app: &mut App) {
+    if app
+        .repo_view
+        .as_ref()
+        .is_some_and(|v| v.picked_lines.is_some())
+    {
+        app.clear_picked_lines();
+    } else {
+        leave(app);
+    }
+}
+
+/// Leave the repository view for the board.
+pub fn leave(app: &mut App) {
+    app.close_repo_view();
+    app.gui.view_cursor.clear();
+    app.gui.pane_focus = false;
+}
+
 /// The Branches tab is shown: its columns take the keys and the mouse.
 fn branches_tab(app: &App) -> bool {
     app.repo_view
@@ -858,19 +882,16 @@ fn list_key(app: &mut App, key: KeyEvent) {
     let last = all.len().saturating_sub(1);
     let page = usize::from(app.gui.list_area.height.max(1));
     match key.code {
-        KeyCode::Esc | KeyCode::Char('q') => {
-            app.close_repo_view();
-            app.gui.view_cursor.clear();
-            app.gui.pane_focus = false;
-        }
+        KeyCode::Esc => esc(app),
+        KeyCode::Char('q') => leave(app),
         KeyCode::Char('1') => app.switch_repo_tab(RepoTab::Files),
         KeyCode::Char('2') => app.switch_repo_tab(RepoTab::Branches),
         KeyCode::Char('3') => app.switch_repo_tab(RepoTab::Commits),
         KeyCode::Char('4') => app.switch_repo_tab(RepoTab::Graph),
         KeyCode::Char('5') => app.switch_repo_tab(RepoTab::Stash),
         KeyCode::Char('6') => app.switch_repo_tab(RepoTab::Reflog),
-        KeyCode::Char('[') | KeyCode::Backspace => app.repo_view_back(),
-        KeyCode::Char(']') => app.repo_view_forward(),
+        KeyCode::Char('<') | KeyCode::Backspace => app.repo_view_back(),
+        KeyCode::Char('>') => app.repo_view_forward(),
         KeyCode::Char('r') => app.refresh_repo_view_and_chips(),
         KeyCode::Char('f') => app.fetch_in_view(),
         KeyCode::Char('u') => app.pull_in_view(),
@@ -1106,15 +1127,12 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if view.tab == RepoTab::Files {
         hints.push(("c commit", KeyCode::Char('c')));
     }
-    let esc = if view.amend_picking {
-        "Esc cancel"
-    } else if focused {
-        "Esc list"
-    } else {
-        "Esc close"
-    };
+    // Esc goes back to the board from the tab line; here only while it
+    // cancels something first.
+    if view.amend_picking {
+        hints.push(("Esc cancel", KeyCode::Esc));
+    }
     hints.extend([
-        (esc, KeyCode::Esc),
         (if focused { "Tab list" } else { "Tab pane" }, KeyCode::Tab),
         ("y copy", KeyCode::Char('y')),
     ]);
@@ -1162,16 +1180,32 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let nav = |enabled: bool, text: &str| {
         Span::styled(text.to_owned(), if enabled { Style::new() } else { dim() })
     };
-    tab_parts.push(Part::key(0, 0, cols("[ back"), plain(KeyCode::Char('['))));
-    tab_spans.push(nav(view.trail.can_back(), "[ back"));
-    tab_spans.push(Span::raw("  "));
+    // Back to the board, then back and forward through the trail
+    // ([mgit-1090](https://github.com/paxel/multigit/issues/175)).
+    tab_parts.push(Part::act(
+        0,
+        0,
+        cols("[back(esc)]"),
+        MouseButton::Left,
+        Action::LeaveView,
+    ));
+    tab_spans.push(Span::raw("[back(esc)]"));
+    tab_spans.push(Span::raw(" "));
     tab_parts.push(Part::key(
         0,
         width_of(&tab_spans),
-        cols("] forward"),
-        plain(KeyCode::Char(']')),
+        cols("[<]"),
+        plain(KeyCode::Char('<')),
     ));
-    tab_spans.push(nav(view.trail.can_forward(), "] forward"));
+    tab_spans.push(nav(view.trail.can_back(), "[<]"));
+    tab_spans.push(Span::raw(" "));
+    tab_parts.push(Part::key(
+        0,
+        width_of(&tab_spans),
+        cols("[>]"),
+        plain(KeyCode::Char('>')),
+    ));
+    tab_spans.push(nav(view.trail.can_forward(), "[>]"));
     tab_spans.push(Span::raw("   "));
     for (key, tab) in (1u32..).zip(RepoTab::ALL) {
         let style = if tab == view.tab {

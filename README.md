@@ -646,18 +646,24 @@ over SSH. Terminals that do not support it copy nothing; in tmux it takes
 
 The repository view fills the terminal: the list on the left, what is
 picked in it on the right. `1` to `6` pick the tabs Files, Branches,
-Commits, Graph, Stash and Reflog, `[` and `]` are Back and Forward, `j`/`k` and Enter (or a click) move
+Commits, Graph, Stash and Reflog, `<` and `>` step back and forward
+through what was looked at, `j`/`k` and Enter (or a click) move
 and pick, `J`/`K` and PgDn/PgUp scroll the right side, `r` reads the
-repository again, `y` copies all of the right side, and Esc or `q` closes
-it. The Branches tab has its three columns side by side: Tab and Shift+Tab
+repository again, `y` copies all of the right side, and Esc or `q` goes
+back to the board. Esc first cancels what is open on top of the view (a
+menu, a dialog, a text entry, picking the commit to amend into, lines
+picked in the right side) and else goes back to the board, from the right
+side and with a shown commit in Branches too
+([mgit-1090](https://github.com/paxel/multigit/issues/175)). The Branches tab has its three columns side by side: Tab and Shift+Tab
 go from one to the next, `j`/`k` move in the one that has the keys, Enter
 shows the branch's commits or the commit, Space checks out the branch
 under the cursor (a remote branch as its menu's **Checkout** does; nothing
 on the checked-out branch or a commit,
 [mgit-1088](https://github.com/paxel/multigit/issues/173)), `x` (or a right
 click) opens the row's menu as in the window, `o` (or a click on the remote's name)
-lists the remotes to pick, add (`name URL` in one line) or remove, and Esc
-takes a shown commit away before it closes the view. The arrows there are
+lists the remotes to pick, add (`name URL` in one line) or remove, and a
+click on `← back to origin` over a shown commit brings the remote's
+branches back. The arrows there are
 `↑` and `↓`. `f` fetches, `u` pulls and `U` pushes, as **Fetch**, **Pull** and
 **Push** do in the window: the questions are menus, and `U push` reads
 `U force push` on a branch that has parted from its upstream. `m` (or a
@@ -667,7 +673,7 @@ the picked one, and the view reads the repository again when it is done.
 In the Commits tab the history reads on at its end; for a picked commit
 `c` lists its hash, author, mail, date, message and names to copy, `p` its
 parents to go to, and Tab gives the keys to the right side, where Enter
-unfolds what the commit did to a file (Tab or Esc gives them back). The
+unfolds what the commit did to a file (Tab gives them back). The
 Graph tab draws the lanes with line characters; Enter on a folded run
 unfolds it, and on the line of hidden old remote branches shows them; `o`
 or a right click on a commit offers its checkouts. `a` on a commit starts
@@ -709,13 +715,15 @@ else `$VISUAL` or `$EDITOR`, else `vi`; multigit comes back when it ends. To cop
 where the terminal leaves the mouse to multigit).
 
 The view takes the mouse like the board: whatever names a key takes a click
-that does what the key does. The tab names pick their tab and `[ back` and
-`] forward` step; on the line above them are `r refresh`, `f fetch`,
+that does what the key does. The tab line starts with `[back(esc)]`, which
+goes back to the board, and `[<]` and `[>]`, which step back and forward;
+the tab names pick their tab; on the line above them are `r refresh`, `f fetch`,
 `u pull` and `U push`, `m buttons`, the switch between
 tree and flat (`` ` flat `` or `` ` tree ``, what a click gives), `c commit`
 and `a amend into` in the Files tab, `C continue`, `S skip` and `X abort` while an operation is
-stopped, `Esc close`, Tab and `y copy` (with the keys in the
-right side Tab and Esc give them back, and say so). In the right side of a
+stopped, `Esc cancel` while the commit to amend into is picked, Tab and
+`y copy` (with the keys in the right side Tab gives them back, and says
+so). In the right side of a
 picked commit a click on a file unfolds what the commit did to it and gives
 that side the keys (a folder folds), a click on a parent goes to that
 commit (one on `(p goes there)` lists the parents), and a click on the hash, the author, the mail address, the date or a

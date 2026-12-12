@@ -351,7 +351,6 @@ pub fn key(app: &mut App, key: KeyEvent) -> bool {
     let at = cursor(app, column, all.len());
     let last = all.len().saturating_sub(1);
     match key.code {
-        KeyCode::Esc if app.branch_commit_shown() => app.close_branch_commit(),
         KeyCode::Tab => app.gui.branch_column = column.saturating_add(1) % 3,
         KeyCode::BackTab => app.gui.branch_column = column.saturating_add(2) % 3,
         KeyCode::Char('j') | KeyCode::Down => {
@@ -484,7 +483,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, body: Rect) {
         " Local branches ".to_owned(),
         format!(" Commits of {pick_name} "),
         if commit_shown {
-            format!(" \u{2190} {remote} (Esc) ")
+            format!(" \u{2190} back to {remote} ")
         } else {
             format!(" {remote} \u{25be} (o) ")
         },

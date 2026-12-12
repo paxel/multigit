@@ -166,7 +166,7 @@ fn the_help_on_the_board_shows_only_the_board_keys() {
     let help = board::help_lines(&app);
     assert_eq!(help, board::BOARD_HELP.to_vec());
     assert!(help.contains(&("s", "sort")));
-    assert!(!help.contains(&("[ / ]", "back / forward")));
+    assert!(!help.contains(&("< / >", "back / forward through what was looked at")));
 }
 
 #[test]
@@ -185,7 +185,7 @@ fn the_help_in_the_view_shows_the_shared_keys_and_those_of_the_open_tab() {
     let help = board::help_lines(&app);
     assert_eq!(help.first(), board::VIEW_HELP.first());
     assert!(help.contains(&("A", "amend the newest commit")));
-    assert!(help.contains(&("[ / ]", "back / forward")));
+    assert!(help.contains(&("< / >", "back / forward through what was looked at")));
     assert!(!help.contains(&("space / d", "stage or unstage / discard")));
     assert!(!help.contains(&("s", "sort")));
     assert_eq!(help.last(), board::PANE_HELP.last(), "the pane's keys last");
@@ -944,7 +944,7 @@ fn a_picked_file_shows_its_diff_and_y_copies_it() {
 }
 
 #[test]
-fn number_keys_switch_tabs_and_brackets_go_back_and_forward() {
+fn number_keys_switch_tabs_and_angle_brackets_go_back_and_forward() {
     let (mut app, _) = repo_app();
     open_view(&mut app);
     let tab = |app: &App| app.repo_view.as_ref().unwrap().tab;
@@ -955,10 +955,17 @@ fn number_keys_switch_tabs_and_brackets_go_back_and_forward() {
     );
     press(&mut app, KeyCode::Char('1'));
     assert_eq!(tab(&app), crate::domain::details::RepoTab::Files);
+    // [ and ] no longer step.
     press(&mut app, KeyCode::Char('['));
-    assert_eq!(tab(&app), crate::domain::details::RepoTab::Branches);
     press(&mut app, KeyCode::Char(']'));
     assert_eq!(tab(&app), crate::domain::details::RepoTab::Files);
+    press(&mut app, KeyCode::Char('<'));
+    assert_eq!(tab(&app), crate::domain::details::RepoTab::Branches);
+    press(&mut app, KeyCode::Char('>'));
+    assert_eq!(tab(&app), crate::domain::details::RepoTab::Files);
+    // The tab line starts with the three buttons.
+    let lines = screen(&mut app, 120, 30);
+    assert!(lines[1].starts_with("[back(esc)] [<] [>]"), "{}", lines[1]);
 }
 
 #[test]
@@ -1018,8 +1025,7 @@ fn tab_goes_to_the_commit_pane_where_enter_unfolds_a_file() {
     let lines = screen(&mut app, 120, 34);
     assert!(shown(&lines, "+after in src/main.rs"), "{lines:#?}");
     press(&mut app, KeyCode::Esc);
-    assert!(!app.gui.pane_focus, "Esc gives the keys back to the list");
-    assert!(app.repo_view.is_some());
+    assert!(app.repo_view.is_none(), "Esc goes back to the board");
 }
 
 #[test]
@@ -3078,9 +3084,9 @@ fn the_repository_view_takes_clicks_on_its_head_and_tab_lines() {
     assert_eq!(tab(&app), RepoTab::Commits);
     let lines = screen(&mut app, 100, 30);
     assert!(!shown(&lines, "c commit"), "only the Files tab commits");
-    click_label(&mut app, "[ back");
+    click_label(&mut app, "[<]");
     assert_eq!(tab(&app), RepoTab::Files);
-    click_label(&mut app, "] forward");
+    click_label(&mut app, "[>]");
     assert_eq!(tab(&app), RepoTab::Commits);
     click_label(&mut app, " 1 Files ");
     assert_eq!(tab(&app), RepoTab::Files);
@@ -3090,13 +3096,14 @@ fn the_repository_view_takes_clicks_on_its_head_and_tab_lines() {
     assert_eq!(app.repo_view.as_ref().unwrap().tree, !tree);
     click_label(&mut app, if tree { "` tree" } else { "` flat" });
     assert_eq!(app.repo_view.as_ref().unwrap().tree, tree);
-    // With the keys in the pane Tab and Esc give them back, and say so.
+    // With the keys in the pane Tab gives them back, and says so; Esc is
+    // no step back to the list.
     click_label(&mut app, "Tab pane");
     assert!(app.gui.pane_focus);
+    let lines = screen(&mut app, 100, 30);
+    assert!(!shown(&lines, "Esc list"));
+    assert!(!shown(&lines, "Esc close"), "Esc leaves from the tab line");
     click_label(&mut app, "Tab list");
-    assert!(!app.gui.pane_focus);
-    click_label(&mut app, "Tab pane");
-    click_label(&mut app, "Esc list");
     assert!(!app.gui.pane_focus);
     assert!(app.repo_view.is_some());
     let read = *backend.details_read.lock().unwrap();
@@ -3113,7 +3120,9 @@ fn the_repository_view_takes_clicks_on_its_head_and_tab_lines() {
     assert_eq!(tab(&app), RepoTab::Files);
     press(&mut app, KeyCode::Esc);
     assert!(app.confirm.is_none());
-    click_label(&mut app, "Esc close");
+    assert!(app.repo_view.is_some(), "Esc only cancelled the question");
+    let back = pane_spot(&mut app, "[back(esc)]");
+    click(&mut app, back.x, back.y);
     assert!(app.repo_view.is_none());
 }
 
@@ -4077,6 +4086,11 @@ fn x_in_the_commit_pane_removes_the_file_or_the_lines_picked_with_shift_arrows()
     assert_eq!(app.gui.pane_cursor, pane_row(&app, "+after in src/main.rs"));
     shift(&mut app, KeyCode::Up);
     assert_eq!(picked(&app), Some(1));
+    // Esc lets picked lines go before it leaves the view.
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(picked(&app), None);
+    assert!(app.repo_view.is_some() && app.gui.pane_focus);
+    shift(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Down);
     assert_eq!(picked(&app), None);
     // x on a line that is not picked takes that line alone.
@@ -5487,16 +5501,18 @@ fn the_branches_tab_draws_three_columns_and_tab_moves_between_them() {
     });
     let lines = screen(&mut app, 140, 30);
     assert!(shown(&lines, " Commits of origin/topic "));
-    // A commit takes the right column's place until Esc.
+    // A commit takes the right column's place until a click on its
+    // heading.
     press(&mut app, KeyCode::Tab);
     press(&mut app, KeyCode::Tab);
     press(&mut app, KeyCode::Enter);
     assert!(app.branch_commit_shown());
     let lines = screen(&mut app, 140, 30);
-    assert!(shown(&lines, "\u{2190} origin (Esc)"));
-    press(&mut app, KeyCode::Esc);
+    assert!(shown(&lines, "\u{2190} back to origin"));
+    let heading = app.gui.branch_heading;
+    click(&mut app, heading.x.saturating_add(2), heading.y);
     assert!(!app.branch_commit_shown());
-    assert!(app.repo_view.is_some(), "Esc only took the commit away");
+    assert!(app.repo_view.is_some());
     // o lists the remotes to pick, add and remove.
     press(&mut app, KeyCode::Char('o'));
     let Mode::Menu(menu) = &app.gui.mode else {
@@ -5511,6 +5527,14 @@ fn the_branches_tab_draws_three_columns_and_tab_moves_between_them() {
             "Remove origin\u{2026}"
         ]
     );
+    // Esc closes the menu first; with a commit shown it goes back to the
+    // board.
+    press(&mut app, KeyCode::Esc);
+    assert!(app.repo_view.is_some());
+    press(&mut app, KeyCode::Enter);
+    assert!(app.branch_commit_shown());
+    press(&mut app, KeyCode::Esc);
+    assert!(app.repo_view.is_none());
 }
 
 #[test]

@@ -239,12 +239,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
     if app.gui.help {
         let lines = help_lines(app);
-        draw_help(
-            frame,
-            &lines,
-            &mut app.gui.help_scroll,
-            &mut app.gui.targets,
-        );
+        draw_help(frame, &lines, &mut app.gui);
     }
     if app.is_kawaii() {
         super::kawaii::tint(frame.buffer_mut());
@@ -1014,14 +1009,25 @@ fn status_line(app: &App) -> Line<'static> {
     }
 }
 
-fn draw_help(
-    frame: &mut Frame,
-    help: &[(&str, &str)],
-    scroll: &mut usize,
-    targets: &mut Vec<Target>,
-) {
+/// The help's lines that match the filter: those whose key or text holds
+/// it, case ignored ([mgit-1086](https://github.com/paxel/multigit/issues/171)).
+pub fn filter_help<'a>(help: &[(&'a str, &'a str)], filter: &str) -> Vec<(&'a str, &'a str)> {
+    let filter = filter.to_lowercase();
+    help.iter()
+        .filter(|(key, what)| {
+            key.to_lowercase().contains(&filter) || what.to_lowercase().contains(&filter)
+        })
+        .copied()
+        .collect()
+}
+
+fn draw_help(frame: &mut Frame, help: &[(&str, &str)], gui: &mut Tui) {
+    // The filter's line shows while it has the keys or text; the box keeps
+    // its size while the filter takes lines away.
+    let filtering = gui.help_typing || !gui.help_filter.is_empty();
+    let filter_lines = usize::from(filtering);
     let width = 64.min(frame.area().width);
-    let height = u16::try_from(help.len())
+    let height = u16::try_from(help.len().saturating_add(filter_lines))
         .unwrap_or(u16::MAX)
         .saturating_add(2)
         .min(frame.area().height);
@@ -1031,32 +1037,44 @@ fn draw_help(
         width,
         height,
     };
-    let lines: Vec<Line> = help
-        .iter()
+    let lines: Vec<Line> = filter_help(help, &gui.help_filter)
+        .into_iter()
         .map(|(key, what)| {
             Line::from(vec![
                 Span::styled(format!("{key:<20}"), Style::new().fg(Color::Cyan)),
-                Span::raw(*what),
+                Span::raw(what),
             ])
         })
         .collect();
     // A screen too low for all keys scrolls them.
-    let room = usize::from(height.saturating_sub(2));
+    let room = usize::from(height.saturating_sub(2)).saturating_sub(filter_lines);
+    let scroll = &mut gui.help_scroll;
     *scroll = (*scroll).min(lines.len().saturating_sub(room));
     let title = if lines.len() > room {
         " keys  j/k scroll "
     } else {
         " keys "
     };
-    let shown: Vec<Line> = lines.into_iter().skip(*scroll).collect();
-    let block = Block::bordered()
-        .title(title)
-        .title_bottom(" a click or any other key closes ");
+    let mut shown: Vec<Line> = lines.into_iter().skip(*scroll).collect();
+    if filtering {
+        let cursor = if gui.help_typing { "_" } else { "" };
+        let line = Line::styled(
+            format!("/ {}{cursor}", gui.help_filter),
+            Style::new().fg(Color::Yellow),
+        );
+        shown.insert(0, line);
+    }
+    let bottom = if gui.help_typing {
+        " Enter, Esc: done "
+    } else {
+        " / filters, a click or any other key closes "
+    };
+    let block = Block::bordered().title(title).title_bottom(bottom);
     frame.render_widget(Clear, area);
     frame.render_widget(Paragraph::new(shown).block(block), area);
-    // All of it takes the click, as any key closes it.
-    targets.clear();
-    targets.push(Target {
+    // All of it takes the click, as Esc: it ends the filter, else closes.
+    gui.targets.clear();
+    gui.targets.push(Target {
         area,
         keys: vec![plain(KeyCode::Esc)],
     });

@@ -205,6 +205,46 @@ fn the_help_in_the_view_shows_the_shared_keys_and_those_of_the_open_tab() {
 }
 
 #[test]
+fn slash_filters_the_help_by_key_and_text() {
+    let help = board::filter_help(board::BOARD_HELP, "ALT+");
+    assert_eq!(help.len(), 1, "the key matches, case ignored");
+    assert_eq!(
+        board::filter_help(board::BOARD_HELP, "SoRt"),
+        [("s", "sort")]
+    );
+    let mut app = board_app();
+    press(&mut app, KeyCode::Char('?'));
+    press(&mut app, KeyCode::Char('/'));
+    assert!(app.gui.help_typing);
+    for c in "sorq".chars() {
+        press(&mut app, KeyCode::Char(c));
+    }
+    press(&mut app, KeyCode::Backspace);
+    press(&mut app, KeyCode::Char('t'));
+    assert!(!app.gui.quit, "q is text while typing");
+    let lines = screen(&mut app, 100, 30);
+    assert!(shown(&lines, "/ sort_"));
+    assert!(shown(&lines, " Enter, Esc: done "));
+    let quit = format!("{:<20}quit", "q");
+    assert!(shown(&lines, "sorts by that column"));
+    assert!(!shown(&lines, &quit));
+    // Esc leaves the filter and keeps its text, as on the board.
+    press(&mut app, KeyCode::Esc);
+    assert!(app.gui.help);
+    assert!(!app.gui.help_typing);
+    let lines = screen(&mut app, 100, 30);
+    assert!(shown(&lines, "/ sort "));
+    assert!(!shown(&lines, &quit));
+    press(&mut app, KeyCode::Char('/'));
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.gui.help_filter, "sort");
+    // Any other key closes the help and lets the filter go.
+    press(&mut app, KeyCode::Char('x'));
+    assert!(!app.gui.help);
+    assert!(app.gui.help_filter.is_empty());
+}
+
+#[test]
 fn the_terminal_never_plays_sounds_or_music() {
     let desktop = Arc::new(FakeDesktop::default());
     let mut app = app_on_front::<Tui>(Arc::default(), desktop.clone(), None);

@@ -88,6 +88,10 @@ pub struct Tui {
     pub branch_heading: Rect,
     /// How far the key help is scrolled.
     pub help_scroll: usize,
+    /// The text that filters the key help's lines.
+    pub help_filter: String,
+    /// The key help's filter has the keys.
+    pub help_typing: bool,
     /// The Settings page's cursor row.
     pub settings_cursor: usize,
     /// The cursor in the commit dialog's text, a byte position; past the
@@ -152,6 +156,8 @@ impl Default for Tui {
             branch_tops: [0; 3],
             branch_heading: Rect::default(),
             help_scroll: 0,
+            help_filter: String::new(),
+            help_typing: false,
             settings_cursor: 0,
             commit_cursor: 0,
         }

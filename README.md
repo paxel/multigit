@@ -731,7 +731,9 @@ A box over the screen takes the mouse: the question before a command runs,
 a prompt, the commit box, the form for a favorite and the help. The keys a
 box names (**Enter runs**, **Esc cancels**, …) can be clicked, as can the
 form's ◀ and ▶; a click beside the box does nothing and reaches nothing
-under it. The wheel scrolls the help and a click on it closes it. While the
+under it. The wheel scrolls the help and a click on it closes it. In the
+help `/` filters its lines by what is typed, case ignored; Enter or Esc (or
+a click) leaves the filter and keeps it. While the
 filter field or the command line has the keys, only what it shows itself
 takes a click: its Enter and Esc, the filter's `x`, and a row of the
 completion or history list, which accepts that row.

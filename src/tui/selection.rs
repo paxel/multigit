@@ -91,11 +91,12 @@ fn cut(line: &Line, from: usize, to: usize) -> String {
 }
 
 /// Whether the right pane of the shown tab selects text: the Commits
-/// tab's.
+/// tab's, and the commit pane of Branches
+/// ([mgit-1096](https://github.com/paxel/multigit/issues/181)).
 pub fn offered(app: &App) -> bool {
     app.repo_view
         .as_ref()
-        .is_some_and(|v| v.tab == RepoTab::Commits)
+        .is_some_and(|v| matches!(v.tab, RepoTab::Commits | RepoTab::Branches))
 }
 
 /// What the pane shows now.

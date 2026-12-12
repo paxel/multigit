@@ -6011,3 +6011,76 @@ fn shift_and_the_arrows_select_whole_lines_of_the_commit_pane() {
     press(&mut app, KeyCode::Down);
     assert!(app.gui.pane_selection.is_none());
 }
+
+#[test]
+fn the_branches_commit_pane_selects_and_copies_as_the_commits_pane_does() {
+    use super::actions::Action;
+    use super::state::Mode;
+    let (mut app, backend) = repo_app();
+    *backend.branches.lock().unwrap() = Some(crate::app::tests::branches_data());
+    open_view(&mut app);
+    press(&mut app, KeyCode::Char('2'));
+    crate::app::tests::settle(&mut app, |app| {
+        app.repo_view
+            .as_ref()
+            .is_some_and(|v| matches!(v.branches.log, Some(Ok(_))))
+    });
+    // The first commit of the middle column, shown in the pane.
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Enter);
+    settle_diff(&mut app);
+    screen(&mut app, 140, 30);
+    let pane = app.gui.pane_area;
+    let rows = super::repo::pane_rows(app.repo_view.as_ref().unwrap());
+    let mouse = |app: &mut App, kind: MouseEventKind, x: u16, y: u16| {
+        keys::on_mouse(app, mouse_event(kind, x, y));
+    };
+    // A drag over the first row's cells 1 to 4 copies them on release.
+    mouse(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Left),
+        pane.x + 1,
+        pane.y,
+    );
+    mouse(
+        &mut app,
+        MouseEventKind::Drag(MouseButton::Left),
+        pane.x + 4,
+        pane.y,
+    );
+    assert!(reversed_at(&mut app, 140, 30, pane.x + 1, pane.y));
+    mouse(
+        &mut app,
+        MouseEventKind::Up(MouseButton::Left),
+        pane.x + 4,
+        pane.y,
+    );
+    let selected: String = rows[0].line.to_string().chars().skip(1).take(4).collect();
+    assert_eq!(app.gui.copies, std::slice::from_ref(&selected));
+    press(&mut app, KeyCode::Char('y'));
+    assert_eq!(app.gui.copies.last(), Some(&selected));
+    // The right click offers Copy.
+    screen(&mut app, 140, 30);
+    right_click(&mut app, pane.x + 2, pane.y + 2);
+    let Mode::Menu(menu) = &app.gui.mode else {
+        panic!("no menu");
+    };
+    assert_eq!(menu.items[0].label, "Copy");
+    assert_eq!(menu.items[0].action, Action::Copy(selected.clone()));
+    press(&mut app, KeyCode::Esc);
+    // Esc lets the selection go before it leaves.
+    press(&mut app, KeyCode::Esc);
+    assert!(app.repo_view.is_some());
+    assert!(app.gui.pane_selection.is_none());
+    // With the keys in the pane Shift and the arrows select lines.
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+    assert!(app.gui.pane_focus);
+    on_event(
+        &mut app,
+        Event::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT)),
+    );
+    press(&mut app, KeyCode::Char('y'));
+    let lines: Vec<String> = rows[..2].iter().map(|r| r.line.to_string()).collect();
+    assert_eq!(app.gui.copies.last(), Some(&lines.join("\n")));
+}

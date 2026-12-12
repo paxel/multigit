@@ -131,6 +131,8 @@ pub const BRANCHES_HELP: HelpTable = &[
         "on a commit in the middle: as in Commits",
     ),
     ("click on (dirty)", "the Files tab"),
+    ("drag in the pane", "select text; the release copies it"),
+    ("right click in the pane", "Copy"),
 ];
 
 /// The keys of the Commits tab.
@@ -175,7 +177,10 @@ pub const PANE_HELP: HelpTable = &[
     ("Tab", "pane: keys back to the list"),
     ("j / k, Enter", "pane: move / unfold the file (a click too)"),
     ("e", "pane: edit the file in $EDITOR"),
-    ("Shift+arrows", "Commits pane: select lines (y copies)"),
+    (
+        "Shift+arrows",
+        "Commits, Branches pane: select lines (y copies)",
+    ),
     (
         "x, Shift+arrows",
         "Commits pane: remove the file, folder or lines from the commit",

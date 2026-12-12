@@ -388,7 +388,9 @@ A right click on text in the right pane (a commit message, a diff, the
 content of a file) and on the output of a command in the output panel opens a
 menu: **Copy** copies the marked text and leaves it marked, **Copy all**
 copies the whole text, the lines that are not on screen included. In the
-right pane of the Commits tab text marked with a drag is copied when the
+right pane of the Commits tab, and in the commit pane of the Branches tab
+([mgit-1096](https://github.com/paxel/multigit/issues/181)), text marked
+with a drag is copied when the
 button is let go, and `y` copies the marked text, or all of the pane while
 nothing is marked
 ([mgit-1097](https://github.com/paxel/multigit/issues/182)).
@@ -733,7 +735,9 @@ commit box, where Ctrl+S (or Enter three times at the end) commits. In the
 Stash tab Space applies the picked stash, `P` pops it and `d` drops it.
 `e` edits the picked file in the terminal: in the editor of the Settings,
 else `$VISUAL` or `$EDITOR`, else `vi`; multigit comes back when it ends.
-In the right pane of the Commits tab a mouse drag selects characters from
+In the right pane of the Commits tab, and in the commit pane of the
+Branches tab ([mgit-1096](https://github.com/paxel/multigit/issues/181)),
+a mouse drag selects characters from
 where it starts to where it ends, across lines as in an editor, shows them
 reversed and copies them when the button is let go; a click without a drag
 does what it always did. Shift+Up and Shift+Down select whole lines, `y`

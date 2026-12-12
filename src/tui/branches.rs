@@ -440,11 +440,13 @@ fn on_dirty(row: &Row, x: usize) -> bool {
 /// pane; `false` when the pointer is in none.
 pub fn mouse(app: &mut App, x: u16, y: u16, kind: MouseAt) -> bool {
     // What a click in the pane does was drawn there to be clicked; the
-    // wheel scrolls it.
+    // wheel scrolls it, a right click offers Copy
+    // ([mgit-1096](https://github.com/paxel/multigit/issues/181)).
     if app.gui.pane_area.contains((x, y).into()) {
         match kind {
             MouseAt::Down | MouseAt::Up => pane_wheel(app, kind == MouseAt::Down),
-            MouseAt::Click | MouseAt::RightClick => {}
+            MouseAt::RightClick => app.gui.mode = Mode::Menu(super::selection::menu(app)),
+            MouseAt::Click => {}
         }
         return true;
     }

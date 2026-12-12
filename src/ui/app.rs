@@ -69,12 +69,14 @@ impl App {
             self.gui.text_picked = picked;
             return;
         }
-        // The right pane of Commits copies a drag on release and has `y`
-        // ([mgit-1097](https://github.com/paxel/multigit/issues/182)).
+        // The right pane of Commits and the commit pane of Branches copy a
+        // drag on release and have `y`
+        // ([mgit-1097](https://github.com/paxel/multigit/issues/182),
+        // [mgit-1096](https://github.com/paxel/multigit/issues/181)).
         let offered = self
             .repo_view
             .as_ref()
-            .is_some_and(|view| view.tab == RepoTab::Commits);
+            .is_some_and(|view| matches!(view.tab, RepoTab::Commits | RepoTab::Branches));
         let marked = ctx
             .plugin::<egui::text_selection::LabelSelectionState>()
             .lock()

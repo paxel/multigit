@@ -1338,9 +1338,37 @@ fn draw_toast(frame: &mut Frame, app: &App, status: ratatui::layout::Rect) {
     );
 }
 
+/// Whether column `x` of a folder's row is its fold arrow or the blank
+/// after it.
+fn on_fold_arrow(row: &ViewRow, x: usize) -> bool {
+    let text = row.line.to_string();
+    let arrow = text.len().saturating_sub(text.trim_start().len());
+    (arrow..=arrow.saturating_add(1)).contains(&x)
+}
+
+/// Whether a click on the folder at `path` is the second of a double
+/// click; the first is remembered.
+fn folder_double_click(app: &mut App, path: &str) -> bool {
+    let now = std::time::Instant::now();
+    let double = app
+        .gui
+        .last_folder_click
+        .as_ref()
+        .is_some_and(|(last, at)| {
+            last == path && now.duration_since(*at) < super::keys::DOUBLE_CLICK
+        });
+    app.gui.last_folder_click = if double {
+        None
+    } else {
+        Some((path.to_owned(), now))
+    };
+    double
+}
+
 /// A click in the list picks its row and a right click opens its menu;
-/// the wheel scrolls the list or the pane, whichever lies under the
-/// pointer.
+/// a folder of the Files tab is only selected, and folds with a click on
+/// its arrow or a double click. The wheel scrolls the list or the pane,
+/// whichever lies under the pointer.
 pub fn mouse(app: &mut App, column: u16, row: u16, kind: MouseAt) {
     if branches_tab(app) && super::branches::mouse(app, column, row, kind) {
         return;
@@ -1370,6 +1398,12 @@ pub fn mouse(app: &mut App, column: u16, row: u16, kind: MouseAt) {
             if let Some(entry) = all.get(index) {
                 app.gui.pane_focus = false;
                 set_cursor(app, index);
+                if let Pick::Fold(path) = &entry.pick {
+                    let x = usize::from(column.saturating_sub(area.x));
+                    if !on_fold_arrow(entry, x) && !folder_double_click(app, path) {
+                        return;
+                    }
+                }
                 pick(app, entry);
             }
         }

@@ -507,8 +507,9 @@ fn fold_icon(ui: &Ui, open: bool, response: &egui::Response) {
     ));
 }
 
-/// The Files tab: the changed files as a tree. A folder folds on a click;
-/// a file is picked for the right pane. `doing` is what the repository is
+/// The Files tab: the changed files as a tree. A folder folds on a click
+/// on its arrow or a double click on its name
+/// ([mgit-1089](https://github.com/paxel/multigit/issues/174)); a file is picked for the right pane. `doing` is what the repository is
 /// in the middle of; it names the sides of a conflicted file.
 fn file_list(
     ui: &mut Ui,
@@ -554,9 +555,14 @@ fn file_list(
                     let (_, icon) = ui.allocate_exact_size(size, egui::Sense::click());
                     fold_icon(ui, entry.open, &icon);
                     let name = egui::Button::new(format!("{}/", entry.name)).frame(false);
-                    let hover = if entry.open { "Fold" } else { "Unfold" };
+                    let hover = if entry.open {
+                        "Double click to fold"
+                    } else {
+                        "Double click to unfold"
+                    };
                     let name = ui.add(name).on_hover_text(hover);
-                    if name.clicked() || icon.clicked() {
+                    // The name folds on a double click, the arrow on a click.
+                    if name.double_clicked() || icon.clicked() {
                         *act = Some(Act::Fold(entry.path.clone()));
                     }
                     file_menu(&name, &view.repo, &entry.path, None, act);

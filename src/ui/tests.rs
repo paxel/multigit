@@ -1415,20 +1415,20 @@ fn double_click_opens_the_repository_view_and_leaves_the_mark() {
     h.get_by_label(" A new.rs");
     h.get_by_label(" D old.rs");
     h.get_by_label(" A notes.txt");
-    // A folder folds away what is in it, and unfolds again.
+    // A click on a folder's name does not fold it; a double click folds
+    // away what is in it, and unfolds again.
     h.get_by_label("ui/deep/").click();
     h.run();
+    h.get_by_label(" A new.rs");
+    double_click(&mut h, "ui/deep/");
     assert!(h.query_by_label(" A new.rs").is_none());
     h.get_by_label(" M main.rs");
-    h.get_by_label("src/").click();
-    h.run();
+    double_click(&mut h, "src/");
     assert!(h.query_by_label(" M main.rs").is_none());
     assert!(h.query_by_label("ui/deep/").is_none());
     h.get_by_label(" A notes.txt");
-    h.get_by_label("src/").click();
-    h.run();
-    h.get_by_label("ui/deep/").click();
-    h.run();
+    double_click(&mut h, "src/");
+    double_click(&mut h, "ui/deep/");
     let pick = |h: &mut Harness<'static, App>, label: &str| {
         h.get_by_label(label).click();
         h.run();
@@ -2512,6 +2512,25 @@ fn a_card_shows_its_pr_and_ci_chips_and_a_click_opens_the_page() {
         ["https://example.org/pr"]
     );
     assert!(h.state().marked.is_empty(), "a chip click does not mark");
+}
+
+/// Two clicks on the widget named `label`, one frame apart: a double
+/// click.
+fn double_click(h: &mut Harness<'static, App>, label: &str) {
+    let at = h.get_by_label(label).rect().center();
+    h.event(egui::Event::PointerMoved(at));
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+        }
+        h.step();
+    }
+    h.run();
 }
 
 fn view_open(h: &mut Harness<'static, App>) {

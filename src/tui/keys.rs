@@ -14,7 +14,7 @@ use ratatui::crossterm::event::{
 };
 
 /// Two clicks on the same row within this time are a double click.
-const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(400);
+pub const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// A key press.
 pub fn on_key(app: &mut App, key: KeyEvent) {

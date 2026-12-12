@@ -1598,7 +1598,19 @@ fn the_repository_view_takes_the_mouse_and_scrolls_its_pane() {
     let click = |row| mouse_event(MouseEventKind::Down(MouseButton::Left), list.x + 1, row);
     keys::on_mouse(&mut app, click(list.y));
     let lines = screen(&mut app, 120, 30);
-    assert!(shown(&lines, "\u{25b8} src/"), "a click folded the folder");
+    assert!(
+        shown(&lines, "\u{25b8} src/"),
+        "a click on the arrow folded it"
+    );
+    // A click on a folder's name selects it; a second one right after
+    // it is a double click and unfolds it.
+    let name = mouse_event(MouseEventKind::Down(MouseButton::Left), list.x + 3, list.y);
+    keys::on_mouse(&mut app, name);
+    let lines = screen(&mut app, 120, 30);
+    assert!(shown(&lines, "\u{25b8} src/"), "a click only selects");
+    keys::on_mouse(&mut app, name);
+    let lines = screen(&mut app, 120, 30);
+    assert!(shown(&lines, "\u{25be} src/"), "a double click unfolded it");
     keys::on_mouse(
         &mut app,
         mouse_event(MouseEventKind::ScrollDown, list.x + 1, list.y),

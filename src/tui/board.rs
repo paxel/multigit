@@ -114,6 +114,10 @@ pub const FILES_HELP: HelpTable = &[
     ("e", "edit the file in $EDITOR (in the pane too)"),
     ("c", "commit what is staged (Ctrl+S sends)"),
     ("a", "amend what is staged into a commit you pick"),
+    (
+        "click on a folder",
+        "select it; on its arrow or double: fold",
+    ),
 ];
 
 /// The keys of the Branches tab.

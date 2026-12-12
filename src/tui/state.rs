@@ -72,6 +72,8 @@ pub struct Tui {
     pub pane_area: Rect,
     /// The last click on a board row, for a double click.
     pub last_click: Option<(PathBuf, Instant)>,
+    /// The last click on a folder of the Files tab, for a double click.
+    pub last_folder_click: Option<(String, Instant)>,
     /// The repository view's right pane has the keys.
     pub pane_focus: bool,
     /// The right pane's cursor row while it has the keys.
@@ -148,6 +150,7 @@ impl Default for Tui {
             list_top: 0,
             pane_area: Rect::default(),
             last_click: None,
+            last_folder_click: None,
             pane_focus: false,
             pane_cursor: 0,
             branch_column: 0,

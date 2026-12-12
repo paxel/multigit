@@ -121,8 +121,10 @@ view of that repository over the board. It has six tabs, and
 **Back** and **Forward** step through what was looked at:
 
 - **Files**, where the view opens when the repository has changes: the
-  changed files as a tree with folders that fold, or as a flat list in
-  git's order when **Tree** over the list is switched off. Each file is
+  changed files as a tree with folders that fold with a click on their
+  arrow or a double click (a single click on a folder only selects it,
+  [mgit-1089](https://github.com/paxel/multigit/issues/174)), or as a flat
+  list in git's order when **Tree** over the list is switched off. Each file is
   listed once, with git's two letters for it, colored as lazygit colors
   them: the first for what is staged (green), the second for what is not
   (red), `??` for a new file. A picked file shows its content when it is

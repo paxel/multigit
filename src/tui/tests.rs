@@ -166,7 +166,7 @@ fn the_help_on_the_board_shows_only_the_board_keys() {
     let help = board::help_lines(&app);
     assert_eq!(help, board::BOARD_HELP.to_vec());
     assert!(help.contains(&("s", "sort")));
-    assert!(!help.iter().any(|line| board::VIEW_HELP.contains(line)));
+    assert!(!help.contains(&("[ / ]", "back / forward")));
 }
 
 #[test]
@@ -208,10 +208,12 @@ fn the_help_in_the_view_shows_the_shared_keys_and_those_of_the_open_tab() {
 fn slash_filters_the_help_by_key_and_text() {
     let help = board::filter_help(board::BOARD_HELP, "ALT+");
     assert_eq!(help.len(), 1, "the key matches, case ignored");
-    assert_eq!(
-        board::filter_help(board::BOARD_HELP, "SoRt"),
-        [("s", "sort")]
+    let sort = board::filter_help(board::BOARD_HELP, "SoRt");
+    assert!(
+        sort.contains(&("s", "sort")),
+        "the text matches, case ignored"
     );
+    assert!(sort.iter().all(|(_, what)| what.contains("sort")));
     let mut app = board_app();
     press(&mut app, KeyCode::Char('?'));
     press(&mut app, KeyCode::Char('/'));

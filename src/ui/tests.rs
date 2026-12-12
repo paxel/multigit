@@ -4633,3 +4633,35 @@ fn a_commit_s_menu_sets_a_tag_lightweight_without_a_message() {
         Some("tag v1 aaaabbbb")
     );
 }
+
+#[test]
+fn a_drag_over_the_branches_commit_pane_copies_on_release() {
+    use egui::PointerButton::Primary;
+    let mut h = repo_view_app();
+    h.state_mut().open_repo_view(std::path::Path::new("/repo"));
+    settle(&mut h, |a| a.repo_view.as_ref().unwrap().details.is_some());
+    h.run();
+    h.get_by_label("Branches").click();
+    h.run();
+    settle(&mut h, |a| {
+        matches!(a.repo_view.as_ref().unwrap().branches.log, Some(Ok(_)))
+    });
+    h.run();
+    h.get_by_label("tip of main").click();
+    h.run();
+    settle(&mut h, |a| a.repo_view.as_ref().unwrap().diff.is_some());
+    h.event(egui::Event::PointerGone);
+    h.run();
+    let text = h
+        .get_by_label("Fix the thing\n\nBecause it was broken.")
+        .rect();
+    // As in Commits ([mgit-1096](https://github.com/paxel/multigit/issues/181)).
+    let from = text.left_top() + egui::vec2(0.5, 6.0);
+    let to = egui::pos2(text.right() - 1.0, from.y);
+    send(&mut h, vec![egui::Event::PointerMoved(from)]);
+    send(&mut h, vec![pointer_button(from, Primary, true)]);
+    send(&mut h, vec![egui::Event::PointerMoved(to)]);
+    send(&mut h, vec![pointer_button(to, Primary, false)]);
+    assert!(text_is_marked(&h));
+    assert_eq!(copied(&h), vec!["Fix the thing".to_owned()]);
+}

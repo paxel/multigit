@@ -1,9 +1,10 @@
 //! The Branches tab in the window
 //! ([mgit-1069](https://github.com/paxel/multigit/issues/153)): local
 //! branches on the left, the commits of the picked branch in the middle,
-//! the remote branches of one remote on the right, or the picked commit.
+//! the remote branches of one remote on the right over the picked commit
+//! ([mgit-1094](https://github.com/paxel/multigit/issues/179)).
 
-use super::{Act, LANE, graph_lines, lane_color, row, tag_menu};
+use super::{Act, LANE, MenuCommit, commit_menu, graph_lines, lane_color, reveal_offset, row};
 use crate::app::{BranchPick, NamePrompt, RepoView};
 use crate::domain::branches::{BranchAct, BranchEntry, BranchesData, Tint, sign};
 use crate::domain::details::DiffTarget;
@@ -150,10 +151,8 @@ fn local_list(ui: &mut Ui, app: &App, view: &RepoView, data: &BranchesData, act:
             }
             for branch in &data.locals {
                 // The window's font has no \u{2191} and \u{2193}.
-                let mut after = branch.arrows_with('\u{2b06}', '\u{2b07}');
-                if branch.current && app.view_dirty() {
-                    after = format!("{after} (dirty)").trim().to_owned();
-                }
+                let after = branch.arrows_with('\u{2b06}', '\u{2b07}');
+                let dirty = branch.current && app.view_dirty();
                 let text = branch_text(
                     ui,
                     sign(branch.main, branch.merged),
@@ -175,14 +174,22 @@ fn local_list(ui: &mut Ui, app: &App, view: &RepoView, data: &BranchesData, act:
                         section.format.underline = egui::Stroke::new(1.0, section.format.color);
                     }
                 }
-                let shown = branch_row(
-                    ui,
-                    view,
-                    BranchPick::Local(branch.name.clone()),
-                    text,
-                    &hover,
-                    act,
-                );
+                let shown = ui
+                    .horizontal(|ui| {
+                        let shown = branch_row(
+                            ui,
+                            view,
+                            BranchPick::Local(branch.name.clone()),
+                            text,
+                            &hover,
+                            act,
+                        );
+                        if dirty {
+                            dirty_link(ui, act);
+                        }
+                        shown
+                    })
+                    .inner;
                 shown.context_menu(|ui| {
                     menu_entries(ui, app.local_branch_entries(&branch.name), &upstreams, act);
                     tip_tags(ui, app, &branch.hash, act);
@@ -191,11 +198,28 @@ fn local_list(ui: &mut Ui, app: &App, view: &RepoView, data: &BranchesData, act:
         });
 }
 
+/// `(dirty)` after the checked-out branch while the working tree has
+/// changes; a click on it goes to the Files tab
+/// ([mgit-1092](https://github.com/paxel/multigit/issues/177)).
+fn dirty_link(ui: &mut Ui, act: &mut Option<Act>) {
+    let text = RichText::new("(dirty)").color(ui.visuals().weak_text_color());
+    let link = ui
+        .add(egui::Button::new(text).frame(false))
+        .on_hover_text("Show the local changes in the Files tab");
+    if link.clicked() {
+        *act = Some(Act::Tab(crate::domain::details::RepoTab::Files));
+    }
+}
+
 /// The middle column: the commits of the picked branch with their lanes.
+/// A commit's menu is the commit menu of the Commits tab
+/// ([mgit-1093](https://github.com/paxel/multigit/issues/178)): the rewrites
+/// for a commit that tab lists, with `amendable` and `reset` as there.
 fn commit_list(
     ui: &mut Ui,
     view: &RepoView,
     data: &BranchesData,
+    (amendable, reset): (Option<&str>, bool),
     tag_remote: Option<&str>,
     act: &mut Option<Act>,
 ) {
@@ -226,53 +250,69 @@ fn commit_list(
     }
     let lanes = rows.iter().map(GraphRow::width).max().unwrap_or(1);
     let pitch = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+    let offset = reveal_offset(ui, view, &rows, pitch, act);
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        egui::ScrollArea::both()
+        let mut area = egui::ScrollArea::both()
             .id_salt(("branches-commits", name.to_owned()))
-            .auto_shrink([false, false])
-            .show_rows(ui, pitch, rows.len(), |ui, shown| {
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                for entry in rows.get(shown).unwrap_or_default() {
-                    ui.horizontal(|ui| {
-                        ui.set_height(pitch);
-                        let size = egui::vec2(lanes as f32 * LANE, pitch);
-                        let (gutter, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-                        graph_lines(ui, gutter, entry);
-                        let RowKind::Commit {
-                            hash,
-                            author,
-                            subject,
-                            labels,
-                            ..
-                        } = &entry.kind
-                        else {
-                            return;
+            .auto_shrink([false, false]);
+        if let Some(offset) = offset {
+            area = area.vertical_scroll_offset(offset);
+        }
+        area.show_rows(ui, pitch, rows.len(), |ui, shown| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            for entry in rows.get(shown).unwrap_or_default() {
+                ui.horizontal(|ui| {
+                    ui.set_height(pitch);
+                    let size = egui::vec2(lanes as f32 * LANE, pitch);
+                    let (gutter, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                    graph_lines(ui, gutter, entry);
+                    let RowKind::Commit {
+                        hash,
+                        author,
+                        subject,
+                        labels,
+                        ..
+                    } = &entry.kind
+                    else {
+                        return;
+                    };
+                    for label in labels {
+                        let fill = match label.kind {
+                            LabelKind::Local | LabelKind::Both => lane_color(ui, entry.lane),
+                            LabelKind::Remote => ui.visuals().weak_text_color(),
+                            LabelKind::Tag => ui.visuals().warn_fg_color,
                         };
-                        for label in labels {
-                            let fill = match label.kind {
-                                LabelKind::Local | LabelKind::Both => lane_color(ui, entry.lane),
-                                LabelKind::Remote => ui.visuals().weak_text_color(),
-                                LabelKind::Tag => ui.visuals().warn_fg_color,
-                            };
-                            let text = RichText::new(format!(" {} ", label.text))
-                                .monospace()
-                                .background_color(fill.gamma_multiply(0.3))
-                                .color(ui.visuals().strong_text_color());
-                            ui.label(text);
-                        }
-                        let target = DiffTarget::Commit(hash.clone());
-                        let hover = format!("{author}\n{subject}");
-                        let shown = row(ui, view, target, RichText::new(subject), &hover, act);
-                        let tags: Vec<String> = labels
-                            .iter()
-                            .filter(|l| l.kind == LabelKind::Tag)
-                            .map(|l| l.text.clone())
-                            .collect();
-                        shown.context_menu(|ui| tag_menu(ui, hash, &tags, tag_remote, act));
+                        let text = RichText::new(format!(" {} ", label.text))
+                            .monospace()
+                            .background_color(fill.gamma_multiply(0.3))
+                            .color(ui.visuals().strong_text_color());
+                        ui.label(text);
+                    }
+                    let target = DiffTarget::Commit(hash.clone());
+                    let hover = format!("{author}\n{subject}");
+                    let shown = row(ui, view, target, RichText::new(subject), &hover, act);
+                    let tags: Vec<String> = labels
+                        .iter()
+                        .filter(|l| l.kind == LabelKind::Tag)
+                        .map(|l| l.text.clone())
+                        .collect();
+                    shown.context_menu(|ui| {
+                        let listed = match &view.details {
+                            Some(Ok(details)) => details.commits.iter().find(|c| &c.hash == hash),
+                            _ => None,
+                        };
+                        let offer = MenuCommit {
+                            hash,
+                            tags: &tags,
+                            amend: amendable == Some(hash.as_str()),
+                            listed,
+                        };
+                        commit_menu(ui, view, &offer, reset, tag_remote, act);
                     });
-                }
-            });
+                });
+            }
+        });
     });
 }
 
@@ -361,8 +401,8 @@ fn remote_list(
 }
 
 impl App {
-    /// The Branches tab: its three columns, or the picked commit in place
-    /// of the right one.
+    /// The Branches tab: its three columns, the right one split: the remote
+    /// branches on its top third, the picked commit below them.
     pub(super) fn branches_tab(&self, ui: &mut Ui, view: &RepoView, act: &mut Option<Act>) {
         let data = match &view.branches.data {
             None => {
@@ -383,34 +423,27 @@ impl App {
                 ui.take_available_width();
                 local_list(ui, self, view, data, act);
             });
-        egui::Panel::right(egui::Id::unique((
-            "branches-right",
-            self.branch_commit_shown(),
-        )))
-        .resizable(true)
-        .default_size((width * 0.35).max(240.0))
-        .show(ui, |ui| {
-            ui.take_available_width();
-            if self.branch_commit_shown() {
-                let back = format!(
-                    "Back to {}",
-                    view.branches.remote.as_deref().unwrap_or("remote branches")
-                );
-                if ui
-                    .link(back)
-                    .on_hover_text("Back to the remote branches (Esc)")
-                    .clicked()
-                {
-                    *act = Some(Act::CloseBranchCommit);
-                }
-                super::diff_pane(ui, view, false, act);
-            } else {
-                remote_list(ui, self, view, data, act);
-            }
-        });
+        egui::Panel::right(egui::Id::unique("branches-right"))
+            .resizable(true)
+            .default_size((width * 0.35).max(240.0))
+            .show(ui, |ui| {
+                ui.take_available_width();
+                let height = ui.available_height();
+                egui::Panel::top(egui::Id::unique("branches-remote"))
+                    .resizable(true)
+                    .default_size(height / 3.0)
+                    .show(ui, |ui| {
+                        ui.take_available_width();
+                        remote_list(ui, self, view, data, act);
+                    });
+                egui::CentralPanel::default().show(ui, |ui| {
+                    super::diff_pane(ui, view, false, false, false, act)
+                });
+            });
         let tag_remote = self.view_tag_remote();
+        let can = (self.amendable(), self.can_reset());
         egui::CentralPanel::default().show(ui, |ui| {
-            commit_list(ui, view, data, tag_remote.as_deref(), act)
+            commit_list(ui, view, data, can, tag_remote.as_deref(), act)
         });
     }
 

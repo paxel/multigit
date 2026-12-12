@@ -4,19 +4,26 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [1.0.0]
+## [1.1.0]
 
 ### Added
-- A **Branches** tab in the repository view, between Files and Commits (window and terminal, where the tab keys are now `1` to `6`): the local branches with lazygit's arrows, green with an upstream, blue when more than one remote has the name and red without, the checked-out one first and marked `(dirty)`; the commits of the picked branch with the graph's lanes; and the remote branches of one remote, green when tracked and red when not, with `⚠` on the main branch and `♻` on what is merged into it on both sides; right-click menus rebase onto main, push, fast-forward, rebase onto, merge, check out, delete, set the upstream, rename (on the remote too) and copy a branch, pull and delete a remote branch, and the remote's name picks, adds and removes remotes ([mgit-1069](https://github.com/paxel/multigit/issues/153)).
-- Tags from the right-click menus of commits (Commits, Graph, Branches) and branches, in the window and the terminal (`T`): set a lightweight or annotated tag and push it at once if wanted, push a tag, and delete it here, on the remote or both, after asking ([mgit-1070](https://github.com/paxel/multigit/issues/154)).
-- A pull request chip for repositories on bitbucket.org, read through Atlassian's `twg` and lit by the branch's newest pipeline or else the review, with a Settings switch in the window and the terminal ([mgit-1084](https://github.com/paxel/multigit/issues/168)).
+
+- In the terminal, `/` in the `?` help filters its lines by the typed text ([mgit-1086](https://github.com/paxel/multigit/issues/171)).
+- In the Branches tab, a click on `(dirty)` after the checked-out branch goes to the Files tab ([mgit-1092](https://github.com/paxel/multigit/issues/177)).
+- In the Commits tab's right pane a mouse drag selects text and copies it on release, Shift+arrows select whole lines in the terminal, `y` copies the selection or the whole pane, and the terminal's right click offers Copy ([mgit-1097](https://github.com/paxel/multigit/issues/182)).
+- The Branches tab's commit pane selects and copies text the same way: a drag copies on release, Shift+arrows select lines in the terminal, `y` copies, and the terminal's right click offers Copy ([mgit-1096](https://github.com/paxel/multigit/issues/181)).
+- The Files tab's right pane shows the picked file's Unstaged and Staged changes as two diffs, where Space stages or unstages the selected lines or the hunk, `d` discards them after asking, a right click offers these with Copy and Edit, and text is selected and copied as in the Commits tab ([mgit-1091](https://github.com/paxel/multigit/issues/176)).
 
 ### Changed
-- On GitHub a branch whose pull request is merged shows `merged #12` instead of its upstream, before the remote branch is pruned; a click goes back to main and deletes the branch with `branch -D` when its tip is the pull request's last commit, squash merges included, and the gone filter counts it ([mgit-1083](https://github.com/paxel/multigit/issues/167)).
 
-### Fixed
-- `config.toml` changed outside while multigit runs is read again and taken over, added and removed repositories included, instead of being overwritten by the next save ([mgit-1082](https://github.com/paxel/multigit/issues/166)).
-- `multigit --version` prints the version and `--help` the usage instead of opening a window; an unknown argument is refused with the usage ([mgit-1081](https://github.com/paxel/multigit/issues/165)).
+- In the terminal, `?` shows only the keys of the board, or of the repository view and its open tab ([mgit-1085](https://github.com/paxel/multigit/issues/170)).
+- The repository view opens on Branches when the repository has no local changes, instead of Commits ([mgit-1087](https://github.com/paxel/multigit/issues/172)).
+- A click on a folder of the Files tree selects it; a click on its arrow or a double click folds it ([mgit-1089](https://github.com/paxel/multigit/issues/174)).
+- In the terminal's Branches tab, space checks out the branch under the cursor; the row's menu moved to `x` and the right click ([mgit-1088](https://github.com/paxel/multigit/issues/173)).
+- In the terminal, the repository view's tab line starts with `[back(esc)]`, `[<]` and `[>]`: `<` and `>` step through what was looked at instead of `[` and `]`, and Esc goes straight back to the board once nothing is open on top ([mgit-1090](https://github.com/paxel/multigit/issues/175)).
+- In the Branches tab the right column is split: the remote branches stay on its top third and the picked commit shows on the bottom two thirds, instead of taking the remote branches' place ([mgit-1094](https://github.com/paxel/multigit/issues/179)).
+- In the Branches tab a commit's menu (right click, and `x` in the terminal) is the full commit menu of the Commits tab instead of only its tags ([mgit-1093](https://github.com/paxel/multigit/issues/178)).
+- Going to a parent of a commit in Branches and Commits moves the list's mark to it, `p` goes straight to a single parent (only a merge lists its parents), and a parent the list does not hold is marked in the Graph tab ([mgit-1095](https://github.com/paxel/multigit/issues/180)).
 
 ---
 

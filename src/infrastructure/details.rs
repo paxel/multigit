@@ -16,7 +16,7 @@ use crate::domain::graph::{
     parse_graph_log, parse_refs,
 };
 use crate::domain::output::ProcessOutput;
-use crate::domain::staging::parse_states;
+use crate::domain::staging::{SECTION_BREAK, join_sections, parse_states};
 use crate::domain::status::{Head, parse_porcelain_v2};
 use crate::infrastructure::git::GitRunner;
 use std::collections::HashSet;
@@ -286,33 +286,49 @@ fn a_hash(hash: &str) -> Result<&str, String> {
     Ok(hash)
 }
 
-/// How the file differs from the last commit, staged or not. A file git
-/// does not track yet, and any new file before the first commit, is
-/// compared with nothing.
-fn file_diff(
+/// What of the file is not staged and what is, each git's diff cut to
+/// what the pane shows, in one text ([`join_sections`],
+/// [mgit-1091](https://github.com/paxel/multigit/issues/176)). A file git
+/// does not track yet is not staged at all: it is compared with nothing.
+fn file_sections(
     runner: &GitRunner,
     dir: &Path,
     path: &str,
     kind: ChangeKind,
 ) -> Result<String, String> {
-    let mut args = vec!["diff"];
-    args.extend(PLAIN_DIFF);
-    args.extend(["HEAD", "--", path]);
-    let out = query(runner, dir, &args)?;
-    let new = kind == ChangeKind::Added;
-    match (out.success(), new) {
-        (true, false) => Ok(out.stdout),
-        (true, true) if !out.stdout.is_empty() => Ok(out.stdout),
-        (_, true) => untracked_diff(runner, dir, path),
-        (false, false) => Err(error_of(&out)),
+    // The path as it is: a `*` or `[` in it must not take in other files,
+    // whose hunks would be staged as this file's.
+    let read = |cached: bool| {
+        let mut args = vec!["--literal-pathspecs", "diff"];
+        args.extend(PLAIN_DIFF);
+        if cached {
+            args.push("--cached");
+        }
+        args.extend(["--", path]);
+        stdout(runner, dir, &args)
+    };
+    let mut unstaged = read(false)?;
+    let staged = read(true)?;
+    if unstaged.is_empty() && kind == ChangeKind::Added {
+        let others = ["--literal-pathspecs", "ls-files", "--others", "--", path];
+        if !stdout(runner, dir, &others)?.trim().is_empty() {
+            unstaged = untracked_diff(runner, dir, path)?;
+        }
     }
+    // A text diff git was told to show may hold the break itself.
+    if unstaged.contains(SECTION_BREAK) || staged.contains(SECTION_BREAK) {
+        return Err(format!(
+            "{path}: the diff holds a NUL byte and cannot be shown"
+        ));
+    }
+    Ok(join_sections(&cut_diff(&unstaged), &cut_diff(&staged)))
 }
 
 /// The diff of `target` in the repository at `dir`, cut to what the pane
 /// shows.
 pub fn diff(runner: &GitRunner, dir: &Path, target: &DiffTarget) -> Result<String, String> {
     let shown = match target {
-        DiffTarget::File(file) => file_diff(runner, dir, &file.path, file.kind)?,
+        DiffTarget::File(file) => return file_sections(runner, dir, &file.path, file.kind),
         // The commit, its files and their line counts, for `parse_commit`.
         DiffTarget::Commit(hash) => {
             let mut args = vec!["show", "--no-show-signature", "-z", "--raw", "--numstat"];
@@ -335,6 +351,7 @@ pub fn diff(runner: &GitRunner, dir: &Path, target: &DiffTarget) -> Result<Strin
 mod tests {
     use super::*;
     use crate::domain::details::FileChange;
+    use crate::domain::staging::{Section, section_diff};
     use crate::infrastructure::testutil::{TestRepo, isolated_runner};
     use std::collections::HashSet;
 
@@ -727,6 +744,36 @@ mod tests {
         assert!(graph(&runner, dir.path(), now, false).is_err());
     }
 
+    // A `*` cannot stand in a file name on Windows.
+    #[cfg(unix)]
+    #[test]
+    fn a_files_sections_hold_that_file_alone_when_its_name_is_a_pattern() {
+        let repo = TestRepo::new();
+        let runner = isolated_runner();
+        std::fs::create_dir(repo.path().join("dir")).unwrap();
+        repo.commit("dir/a*.txt", "a\n");
+        repo.commit("dir/ab.txt", "b\n");
+        repo.write("dir/a*.txt", "a\nmore\n");
+        repo.write("dir/ab.txt", "b\nother\n");
+        repo.git(&["add", "--all"]);
+        repo.write("dir/a*.txt", "a\nmore\nstill\n");
+        repo.write("dir/ab.txt", "b\nother\nagain\n");
+        let shown = diff(
+            &runner,
+            repo.path(),
+            &file("dir/a*.txt", ChangeKind::Modified),
+        )
+        .unwrap();
+        for section in [Section::Unstaged, Section::Staged] {
+            let text = section_diff(&shown, section);
+            assert_eq!(text.matches("diff --git").count(), 1, "{text}");
+            assert!(
+                !text.contains("ab.txt") && !text.contains("other"),
+                "{text}"
+            );
+        }
+    }
+
     #[test]
     fn diffs_of_files_and_commits() {
         let repo = TestRepo::new();
@@ -738,33 +785,47 @@ mod tests {
         repo.git(&["add", "b.txt"]);
         repo.write("-new.txt", "brand new\n");
 
-        let modified = diff(&runner, repo.path(), &file("a.txt", ChangeKind::Modified)).unwrap();
-        assert!(
-            modified.contains("+changed") && !modified.contains("staged"),
-            "{modified}"
-        );
-        // Staged or not, a file is compared with the last commit.
-        let staged = diff(&runner, repo.path(), &file("b.txt", ChangeKind::Modified)).unwrap();
+        // Two sections: what is not staged, and what is.
+        let sections = |path: &str, kind: ChangeKind| {
+            let shown = diff(&runner, repo.path(), &file(path, kind)).unwrap();
+            let unstaged = section_diff(&shown, Section::Unstaged).to_owned();
+            let staged = section_diff(&shown, Section::Staged).to_owned();
+            (unstaged, staged)
+        };
+        let (unstaged, staged) = sections("a.txt", ChangeKind::Modified);
+        assert!(unstaged.contains("+changed"), "{unstaged}");
+        assert_eq!(staged, "");
+        let (unstaged, staged) = sections("b.txt", ChangeKind::Modified);
+        assert_eq!(unstaged, "");
         assert!(
             staged.contains("-two") && staged.contains("+staged"),
             "{staged}"
         );
         repo.write("b.txt", "staged\nand more\n");
-        let both = diff(&runner, repo.path(), &file("b.txt", ChangeKind::Modified)).unwrap();
+        let (unstaged, staged) = sections("b.txt", ChangeKind::Modified);
         assert!(
-            both.contains("-two") && both.contains("+staged") && both.contains("+and more"),
-            "{both}"
+            unstaged.contains(" staged") && unstaged.contains("+and more"),
+            "{unstaged}"
         );
-        // A name like an option is still a file.
-        let untracked = diff(&runner, repo.path(), &file("-new.txt", ChangeKind::Added)).unwrap();
+        assert!(!unstaged.contains("-two"), "{unstaged}");
+        assert!(
+            staged.contains("-two") && !staged.contains("and more"),
+            "{staged}"
+        );
+        // A name like an option is still a file; a file git does not track
+        // is all unstaged.
+        let (untracked, staged) = sections("-new.txt", ChangeKind::Added);
         assert!(untracked.contains("+brand new"), "{untracked}");
+        assert!(untracked.contains("new file mode"), "{untracked}");
+        assert_eq!(staged, "");
         // A new file that is staged, and a deleted one.
         repo.write("added.txt", "staged new\n");
         repo.git(&["add", "added.txt"]);
-        let added = diff(&runner, repo.path(), &file("added.txt", ChangeKind::Added)).unwrap();
+        let (unstaged, added) = sections("added.txt", ChangeKind::Added);
         assert!(added.contains("+staged new"), "{added}");
+        assert_eq!(unstaged, "");
         std::fs::remove_file(repo.path().join("a.txt")).unwrap();
-        let deleted = diff(&runner, repo.path(), &file("a.txt", ChangeKind::Deleted)).unwrap();
+        let (deleted, _) = sections("a.txt", ChangeKind::Deleted);
         assert!(
             deleted.contains("-one") && deleted.contains("deleted file"),
             "{deleted}"
@@ -808,8 +869,8 @@ mod tests {
         };
         assert!(diff(&runner, repo.path(), &bad).is_err());
 
-        // Before the first commit there is nothing to compare with: a new
-        // file shows whole.
+        // Before the first commit a new file is compared with nothing,
+        // staged or not.
         let unborn = TestRepo::new();
         unborn.write("first.txt", "hello\n");
         let first = diff(
@@ -818,14 +879,25 @@ mod tests {
             &file("first.txt", ChangeKind::Added),
         )
         .unwrap();
-        assert!(first.contains("+hello"), "{first}");
         assert!(
-            diff(
-                &runner,
-                unborn.path(),
-                &file("first.txt", ChangeKind::Modified)
-            )
-            .is_err()
+            section_diff(&first, Section::Unstaged).contains("+hello"),
+            "{first}"
+        );
+        unborn.git(&["add", "first.txt"]);
+        unborn.write("first.txt", "hello\nagain\n");
+        let first = diff(
+            &runner,
+            unborn.path(),
+            &file("first.txt", ChangeKind::Added),
+        )
+        .unwrap();
+        assert!(
+            section_diff(&first, Section::Staged).contains("+hello"),
+            "{first}"
+        );
+        assert!(
+            section_diff(&first, Section::Unstaged).contains("+again"),
+            "{first}"
         );
 
         for bad in ["", "--output=/tmp/x", "HEAD"] {

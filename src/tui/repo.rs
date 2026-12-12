@@ -8,20 +8,24 @@ use super::board::{Part, cols, record, width_of};
 use super::commits::PaneRow;
 use super::state::Mode;
 use super::widgets::{Item, Menu, plain};
-use crate::app::{MeldAsk, RepoView, RunAsk, TextOf};
-use crate::domain::details::{ChangeKind, DiffTarget, LineKind, RepoTab, file_lines, file_rows};
+use crate::app::{MeldAsk, RepoView, RunAsk};
+use crate::domain::details::{ChangeKind, DiffTarget, LineKind, RepoTab, file_rows};
 use crate::domain::naming::title;
+use crate::domain::patch::{changed_lines, hunk_lines};
 use crate::domain::rewrite::{MeldKeep, ResetMode, RewriteAct};
-use crate::domain::staging::{FileAct, FileState, StashAct};
+use crate::domain::staging::{
+    FileAct, FileState, LinesAct, Section, StashAct, section_diff, section_lines,
+};
 use crate::domain::status::RepoState;
 use crate::domain::stopped::{Side, StopAct, stop_acts, stopped_text};
 use crate::domain::sync::Push;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton};
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
+use std::collections::BTreeSet;
 
 /// What picking a row of a list does.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -274,17 +278,20 @@ fn reset_commit(app: &App, row: &ViewRow) -> Option<String> {
         return None;
     };
     let tab = app.repo_view.as_ref()?.tab;
-    let listed = matches!(tab, RepoTab::Commits | RepoTab::Graph | RepoTab::Reflog);
+    let listed = matches!(
+        tab,
+        RepoTab::Commits | RepoTab::Graph | RepoTab::Reflog | RepoTab::Branches
+    );
     (listed && app.can_reset()).then(|| hash.clone())
 }
 
-/// The commit of a Commits or Graph row, which can be tagged.
+/// The commit of a Commits, Graph or Branches row, which can be tagged.
 fn tag_commit(app: &App, row: &ViewRow) -> Option<String> {
     let Pick::Select(DiffTarget::Commit(hash)) = &row.pick else {
         return None;
     };
     let tab = app.repo_view.as_ref()?.tab;
-    matches!(tab, RepoTab::Commits | RepoTab::Graph).then(|| hash.clone())
+    matches!(tab, RepoTab::Commits | RepoTab::Graph | RepoTab::Branches).then(|| hash.clone())
 }
 
 /// "Tags…" in the menu of a commit: what `T` does.
@@ -442,6 +449,25 @@ struct Offered {
     meld: bool,
     amend_staged: bool,
     reset: bool,
+}
+
+/// The menu of the commit of a Commits, Reflog or Branches row: what is
+/// offered for it, and its tag entries where it can be tagged.
+pub fn full_commit_menu(app: &App, row: &ViewRow, hash: &str) -> Menu {
+    let offered = Offered {
+        amend: amendable_row(app, row),
+        revert: revert_commit(app, row).is_some(),
+        reword: rewrite_commit(app, row, RewriteAct::Reword).is_some(),
+        drop: rewrite_commit(app, row, RewriteAct::Drop).is_some(),
+        meld: meld_commit(app, row).is_some(),
+        amend_staged: rewrite_commit(app, row, RewriteAct::AmendStaged).is_some(),
+        reset: reset_commit(app, row).is_some(),
+    };
+    let mut menu = commit_menu(hash, offered);
+    if tag_commit(app, row).is_some() {
+        menu.items.push(tags_item());
+    }
+    menu
 }
 
 /// The menu of a Commits or Reflog row: what `a`, `c` and `p` do there,
@@ -670,27 +696,30 @@ fn pane_lines(view: &RepoView) -> Vec<PaneRow> {
         // Shown inside its commit, never picked.
         DiffTarget::CommitFile { .. } => return Vec::new(),
     };
-    let mut lines = vec![Line::from(vec![
+    let mut rows = vec![PaneRow::text(Line::from(vec![
         Span::styled(
             format!("{} ", file.kind.label()),
             Style::new().fg(change_color(file.kind)),
         ),
         Span::styled(file.path.clone(), Style::new().add_modifier(Modifier::BOLD)),
-    ])];
-    let body = file_lines(file.kind, diff);
+    ]))];
+    // What is not staged over what is, each a diff of its own
+    // ([mgit-1091](https://github.com/paxel/multigit/issues/176)).
+    let body = section_lines(diff);
     if body.is_empty() {
-        let empty = if file.kind == ChangeKind::Added {
-            "empty file"
-        } else {
-            "no difference"
-        };
-        lines.push(Line::styled(empty, dim()));
+        rows.push(PaneRow::text(Line::styled("no difference", dim())));
     }
-    lines.extend(
-        body.into_iter()
-            .map(|(kind, text)| Line::styled(text.to_owned(), line_style(kind))),
-    );
-    lines.into_iter().map(PaneRow::text).collect()
+    rows.extend(body.into_iter().map(|line| {
+        let style = match line.at {
+            None => Style::new().add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+            Some(_) => line_style(line.kind),
+        };
+        PaneRow {
+            section_at: Some((line.section, line.at)),
+            ..PaneRow::text(Line::styled(line.text.to_owned(), style))
+        }
+    }));
+    rows
 }
 
 /// Give the right pane the keys and pick this row of it, as Tab, moving
@@ -713,7 +742,8 @@ fn pane_key(app: &mut App, key: KeyEvent) {
     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
     let take_out = take_out_commit(app);
     match key.code {
-        KeyCode::Tab | KeyCode::Esc => app.gui.pane_focus = false,
+        KeyCode::Tab => app.gui.pane_focus = false,
+        KeyCode::Esc => esc(app),
         KeyCode::Char('e') => {
             if let Some(path) = rows.get(at).and_then(|row| row.file.clone()) {
                 app.edit_file(&path);
@@ -724,13 +754,27 @@ fn pane_key(app: &mut App, key: KeyEvent) {
                 take_out_row(app, hash, rows.get(at));
             }
         }
-        // Shift and an arrow pick the lines the cursor goes over.
-        KeyCode::Down | KeyCode::Up if shift && take_out.is_some() => {
+        // In the Files tab Space stages or unstages and `d` discards the
+        // selected lines, else the hunk under the cursor
+        // ([mgit-1091](https://github.com/paxel/multigit/issues/176)).
+        KeyCode::Char(' ') if files_tab(app) => lines_key(app, &rows, at, false),
+        KeyCode::Char('d') if files_tab(app) => lines_key(app, &rows, at, true),
+        // Shift and an arrow select the lines the cursor goes over
+        // ([mgit-1097](https://github.com/paxel/multigit/issues/182)) and,
+        // where they can be taken out of the commit, pick them for that.
+        KeyCode::Down | KeyCode::Up
+            if shift && (take_out.is_some() || super::selection::offered(app)) =>
+        {
             let next = if key.code == KeyCode::Down {
                 at.saturating_add(1).min(last)
             } else {
                 at.saturating_sub(1)
             };
+            super::selection::extend_lines(app, at, next);
+            app.gui.pane_cursor = next;
+            if take_out.is_none() {
+                return;
+            }
             if let Some((path, line)) = rows.get(at).and_then(|row| row.line_at.clone()) {
                 let started = view
                     .picked_lines
@@ -740,32 +784,142 @@ fn pane_key(app: &mut App, key: KeyEvent) {
                     app.pick_line(&path, line, false);
                 }
             }
-            app.gui.pane_cursor = next;
             if let Some((path, line)) = rows.get(next).and_then(|row| row.line_at.clone()) {
                 app.pick_line(&path, line, true);
             }
         }
         KeyCode::Char('j') | KeyCode::Down => {
             app.clear_picked_lines();
+            super::selection::clear(app);
             app.gui.pane_cursor = at.saturating_add(1).min(last);
         }
         KeyCode::Char('k') | KeyCode::Up => {
             app.clear_picked_lines();
+            super::selection::clear(app);
             app.gui.pane_cursor = at.saturating_sub(1);
         }
         KeyCode::Char('g') | KeyCode::Home => app.gui.pane_cursor = 0,
         KeyCode::Char('G') | KeyCode::End => app.gui.pane_cursor = last,
+        // Folding changes the rows the selection was made on.
         KeyCode::Enter | KeyCode::Char(' ') => match rows.get(at) {
             Some(PaneRow {
                 folder: Some(path), ..
-            }) => app.toggle_commit_folder(&path.clone()),
+            }) => {
+                super::selection::clear(app);
+                app.toggle_commit_folder(&path.clone());
+            }
             Some(PaneRow {
                 file: Some(path), ..
-            }) => app.toggle_commit_file(&path.clone()),
+            }) => {
+                super::selection::clear(app);
+                app.toggle_commit_file(&path.clone());
+            }
             _ => {}
         },
         _ => list_key(app, key),
     }
+}
+
+/// The diff of `section` of the file picked in the Files tab.
+fn section_text(app: &App, section: Section) -> String {
+    match app.repo_view.as_ref().and_then(|v| v.diff.as_ref()) {
+        Some(Ok(diff)) => section_diff(diff, section).to_owned(),
+        _ => String::new(),
+    }
+}
+
+/// The places in the diff of `section` of the rows the selected lines
+/// (Shift and the arrows) reach in the Files tab's pane `rows`. A
+/// selection of characters is for copying and picks no lines.
+fn selected_lines(app: &App, rows: &[PaneRow], section: Section) -> BTreeSet<usize> {
+    let Some(selection) = super::selection::current(app).filter(|s| s.lines) else {
+        return BTreeSet::new();
+    };
+    rows.iter()
+        .enumerate()
+        .filter(|(i, _)| selection.cells(*i).is_some())
+        .filter_map(|(_, row)| match row.section_at {
+            Some((of, Some(at))) if of == section => Some(at),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Space (or with `discard` `d`) on row `at` of the Files tab's pane: the
+/// selected lines of its section are staged or unstaged (discarded),
+/// else the hunk under the cursor. Only unstaged lines are discarded.
+fn lines_key(app: &mut App, rows: &[PaneRow], at: usize, discard: bool) {
+    let Some((section, place)) = rows.get(at).and_then(|row| row.section_at) else {
+        return;
+    };
+    let act = match (discard, section) {
+        (false, section) => LinesAct::toggle(section),
+        (true, Section::Unstaged) => LinesAct::Discard,
+        (true, Section::Staged) => {
+            app.toast("Only unstaged lines are discarded; unstage them first");
+            return;
+        }
+    };
+    let lines = selected_lines(app, rows, section);
+    // The rows change with the act, and may keep their count.
+    super::selection::clear(app);
+    if !lines.is_empty() {
+        app.lines_act(act, &lines);
+        return;
+    }
+    match place {
+        Some(place) => app.hunk_act(act, place),
+        None => app.toast("No hunk here"),
+    }
+}
+
+/// The right-click menu of row `index` of the Files tab's pane: what can
+/// be done to the selected lines of its section and to the hunk under
+/// it, then Copy and Edit.
+fn lines_menu(app: &App, rows: &[PaneRow], index: usize) -> Menu {
+    let mut items = Vec::new();
+    if let Some((section, place)) = rows.get(index).and_then(|row| row.section_at) {
+        let diff = section_text(app, section);
+        let changed = changed_lines(&diff);
+        let lines: BTreeSet<usize> = selected_lines(app, rows, section)
+            .into_iter()
+            .filter(|at| changed.contains(at))
+            .collect();
+        let hunk: BTreeSet<usize> = place
+            .map(|at| hunk_lines(&diff, at).into_iter().collect())
+            .unwrap_or_default();
+        let acts: &[LinesAct] = match section {
+            Section::Unstaged => &[LinesAct::Stage, LinesAct::Discard],
+            Section::Staged => &[LinesAct::Unstage],
+        };
+        for act in acts {
+            if !lines.is_empty() {
+                items.push(Item::new(
+                    act.label(false),
+                    Action::Lines(*act, lines.clone()),
+                ));
+            }
+            if !hunk.is_empty() {
+                items.push(Item::new(
+                    act.label(true),
+                    Action::Lines(*act, hunk.clone()),
+                ));
+            }
+        }
+    }
+    items.extend(super::selection::menu(app).items);
+    let path = match app.repo_view.as_ref().and_then(|v| v.selected.as_ref()) {
+        Some(DiffTarget::File(file)) => Some(file.path.clone()),
+        _ => None,
+    };
+    if let Some(path) = path {
+        items.push(if app.can_edit(&path) {
+            Item::new("Edit in $EDITOR", Action::Edit(path))
+        } else {
+            Item::disabled("Edit in $EDITOR (not in the working tree)")
+        });
+    }
+    Menu::new("lines", items)
 }
 
 /// The picked commit, when files and lines can be taken out of it
@@ -825,8 +979,23 @@ pub fn key(app: &mut App, key: KeyEvent) {
             _ => {}
         }
     }
+    // The Branches tab's commit pane is the fourth stop of Tab and
+    // Shift+Tab after its three columns
+    // ([mgit-1094](https://github.com/paxel/multigit/issues/179)).
     if branches_tab(app) {
-        if !super::branches::key(app, key) {
+        if app.gui.pane_focus {
+            match key.code {
+                KeyCode::Tab => {
+                    app.gui.pane_focus = false;
+                    app.gui.branch_column = super::branches::LOCAL;
+                }
+                KeyCode::BackTab => {
+                    app.gui.pane_focus = false;
+                    app.gui.branch_column = super::branches::REMOTE;
+                }
+                _ => pane_key(app, key),
+            }
+        } else if !super::branches::key(app, key) {
             list_key(app, key);
         }
         return;
@@ -836,6 +1005,33 @@ pub fn key(app: &mut App, key: KeyEvent) {
     } else {
         list_key(app, key);
     }
+}
+
+/// Esc in the view ([mgit-1090](https://github.com/paxel/multigit/issues/175)):
+/// what is selected or picked in the pane goes first
+/// ([mgit-1097](https://github.com/paxel/multigit/issues/182)), else the
+/// view is left for the board. What is open above the view (a menu, a
+/// dialog, a text entry, picking the commit to amend into) has taken Esc
+/// before.
+fn esc(app: &mut App) {
+    let selected = super::selection::current(app).is_some();
+    super::selection::clear(app);
+    let picked = app
+        .repo_view
+        .as_ref()
+        .is_some_and(|v| v.picked_lines.is_some());
+    if picked {
+        app.clear_picked_lines();
+    } else if !selected {
+        leave(app);
+    }
+}
+
+/// Leave the repository view for the board.
+pub fn leave(app: &mut App) {
+    app.close_repo_view();
+    app.gui.view_cursor.clear();
+    app.gui.pane_focus = false;
 }
 
 /// The Branches tab is shown: its columns take the keys and the mouse.
@@ -855,22 +1051,34 @@ fn files_tab(app: &App) -> bool {
 fn list_key(app: &mut App, key: KeyEvent) {
     let all = rows(app);
     let at = cursor(app, all.len());
+    // The keys of a commit act on the row under the cursor; in Branches
+    // on the commit under the middle column's cursor while that column
+    // has the keys ([mgit-1093](https://github.com/paxel/multigit/issues/178)).
+    let row = if branches_tab(app) {
+        super::branches::commit_row(app)
+    } else {
+        all.get(at).cloned()
+    };
+    let row = row.as_ref();
     let last = all.len().saturating_sub(1);
-    let page = usize::from(app.gui.list_area.height.max(1));
+    // The Branches tab has no list beside the pane: a page is the pane's.
+    let page_of = if branches_tab(app) {
+        app.gui.pane_area
+    } else {
+        app.gui.list_area
+    };
+    let page = usize::from(page_of.height.max(1));
     match key.code {
-        KeyCode::Esc | KeyCode::Char('q') => {
-            app.close_repo_view();
-            app.gui.view_cursor.clear();
-            app.gui.pane_focus = false;
-        }
+        KeyCode::Esc => esc(app),
+        KeyCode::Char('q') => leave(app),
         KeyCode::Char('1') => app.switch_repo_tab(RepoTab::Files),
         KeyCode::Char('2') => app.switch_repo_tab(RepoTab::Branches),
         KeyCode::Char('3') => app.switch_repo_tab(RepoTab::Commits),
         KeyCode::Char('4') => app.switch_repo_tab(RepoTab::Graph),
         KeyCode::Char('5') => app.switch_repo_tab(RepoTab::Stash),
         KeyCode::Char('6') => app.switch_repo_tab(RepoTab::Reflog),
-        KeyCode::Char('[') | KeyCode::Backspace => app.repo_view_back(),
-        KeyCode::Char(']') => app.repo_view_forward(),
+        KeyCode::Char('<') | KeyCode::Backspace => app.repo_view_back(),
+        KeyCode::Char('>') => app.repo_view_forward(),
         KeyCode::Char('r') => app.refresh_repo_view_and_chips(),
         KeyCode::Char('f') => app.fetch_in_view(),
         KeyCode::Char('u') => app.pull_in_view(),
@@ -907,56 +1115,58 @@ fn list_key(app: &mut App, key: KeyEvent) {
                 app.gui.pane_focus = false;
             }
         }
+        // One parent is gone to straight away, a merge's are a menu
+        // ([mgit-1095](https://github.com/paxel/multigit/issues/180)).
         KeyCode::Char('p') => {
             if let Some(commit) = super::commits::picked(app) {
-                app.gui.mode = Mode::Menu(super::commits::parents_menu(&commit));
+                match commit.parents.as_slice() {
+                    [only] => app.go_to_parent(only),
+                    _ => app.gui.mode = Mode::Menu(super::commits::parents_menu(&commit)),
+                }
             }
         }
         KeyCode::Char('A') => {
-            if all.get(at).is_some_and(|row| amendable_row(app, row)) {
+            if row.is_some_and(|row| amendable_row(app, row)) {
                 app.gui.commit_cursor = usize::MAX;
                 app.start_amend();
             }
         }
         KeyCode::Char('R') => {
-            if let Some(hash) = all.get(at).and_then(|row| reset_commit(app, row)) {
+            if let Some(hash) = row.and_then(|row| reset_commit(app, row)) {
                 app.gui.mode = Mode::Menu(reset_menu(&hash));
             }
         }
         KeyCode::Char('T') => {
-            if let Some(hash) = all.get(at).and_then(|row| tag_commit(app, row)) {
+            if let Some(hash) = row.and_then(|row| tag_commit(app, row)) {
                 let short: String = hash.chars().take(10).collect();
                 let items = super::actions::tag_items(app, &hash);
                 app.gui.mode = Mode::Menu(Menu::new(format!("tags of {short}"), items));
             }
         }
         KeyCode::Char('V') => {
-            if let Some(hash) = all.get(at).and_then(|row| revert_commit(app, row)) {
+            if let Some(hash) = row.and_then(|row| revert_commit(app, row)) {
                 app.revert(&hash);
             }
         }
         KeyCode::Char('W') => {
-            let row = all.get(at);
             if let Some(hash) = row.and_then(|row| rewrite_commit(app, row, RewriteAct::Reword)) {
                 app.gui.commit_cursor = usize::MAX;
                 app.start_rewrite(RewriteAct::Reword, &hash);
             }
         }
         KeyCode::Char('D') => {
-            let row = all.get(at);
             if let Some(hash) = row.and_then(|row| rewrite_commit(app, row, RewriteAct::Drop)) {
                 app.start_rewrite(RewriteAct::Drop, &hash);
             }
         }
         KeyCode::Char('F') => {
-            if let Some(hash) = all.get(at).and_then(|row| meld_commit(app, row)) {
+            if let Some(hash) = row.and_then(|row| meld_commit(app, row)) {
                 // The commit box of "Both, edit…" starts at its end.
                 app.gui.commit_cursor = usize::MAX;
                 app.start_meld(&hash);
             }
         }
         KeyCode::Char('M') => {
-            let row = all.get(at);
             if let Some(hash) =
                 row.and_then(|row| rewrite_commit(app, row, RewriteAct::AmendStaged))
             {
@@ -1025,8 +1235,10 @@ fn list_key(app: &mut App, key: KeyEvent) {
             app.gui.pane_scroll = app.gui.pane_scroll.saturating_add(page);
         }
         KeyCode::PageUp => app.gui.pane_scroll = app.gui.pane_scroll.saturating_sub(page),
+        // The selection, else the whole pane
+        // ([mgit-1097](https://github.com/paxel/multigit/issues/182)).
         KeyCode::Char('y') => {
-            if let Some(text) = app.text_of(&TextOf::Pane) {
+            if let Some(text) = super::selection::copy_text(app) {
                 copy(app, text);
             }
         }
@@ -1081,8 +1293,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             (label, KeyCode::Char(key))
         })
         .collect();
-    // What each key does now: with the keys in the pane Tab and Esc give
-    // them back.
+    // What each key does now: with the keys in the pane Tab gives them
+    // back.
     // Keys added to this line go between refresh and the card buttons.
     hints.extend([
         ("r refresh", KeyCode::Char('r')),
@@ -1106,15 +1318,12 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if view.tab == RepoTab::Files {
         hints.push(("c commit", KeyCode::Char('c')));
     }
-    let esc = if view.amend_picking {
-        "Esc cancel"
-    } else if focused {
-        "Esc list"
-    } else {
-        "Esc close"
-    };
+    // Esc goes back to the board from the tab line; here only while it
+    // cancels something first.
+    if view.amend_picking {
+        hints.push(("Esc cancel", KeyCode::Esc));
+    }
     hints.extend([
-        (esc, KeyCode::Esc),
         (if focused { "Tab list" } else { "Tab pane" }, KeyCode::Tab),
         ("y copy", KeyCode::Char('y')),
     ]);
@@ -1162,16 +1371,32 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let nav = |enabled: bool, text: &str| {
         Span::styled(text.to_owned(), if enabled { Style::new() } else { dim() })
     };
-    tab_parts.push(Part::key(0, 0, cols("[ back"), plain(KeyCode::Char('['))));
-    tab_spans.push(nav(view.trail.can_back(), "[ back"));
-    tab_spans.push(Span::raw("  "));
+    // Back to the board, then back and forward through the trail
+    // ([mgit-1090](https://github.com/paxel/multigit/issues/175)).
+    tab_parts.push(Part::act(
+        0,
+        0,
+        cols("[back(esc)]"),
+        MouseButton::Left,
+        Action::LeaveView,
+    ));
+    tab_spans.push(Span::raw("[back(esc)]"));
+    tab_spans.push(Span::raw(" "));
     tab_parts.push(Part::key(
         0,
         width_of(&tab_spans),
-        cols("] forward"),
-        plain(KeyCode::Char(']')),
+        cols("[<]"),
+        plain(KeyCode::Char('<')),
     ));
-    tab_spans.push(nav(view.trail.can_forward(), "] forward"));
+    tab_spans.push(nav(view.trail.can_back(), "[<]"));
+    tab_spans.push(Span::raw(" "));
+    tab_parts.push(Part::key(
+        0,
+        width_of(&tab_spans),
+        cols("[>]"),
+        plain(KeyCode::Char('>')),
+    ));
+    tab_spans.push(nav(view.trail.can_forward(), "[>]"));
     tab_spans.push(Span::raw("   "));
     for (key, tab) in (1u32..).zip(RepoTab::ALL) {
         let style = if tab == view.tab {
@@ -1197,7 +1422,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         record(&mut app.gui, tabs, tab_parts);
     }
     if view.tab == RepoTab::Branches {
-        super::branches::draw(frame, app, body);
+        super::branches::draw(frame, app, body, live);
         draw_toast(frame, app, status);
         return;
     }
@@ -1211,6 +1436,18 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Layout::horizontal([Constraint::Percentage(share), Constraint::Percentage(rest)])
             .areas(body);
     let all = rows(app);
+    // A commit gone to gets the cursor once the list holds it
+    // ([mgit-1095](https://github.com/paxel/multigit/issues/180)).
+    let hashes: Vec<Option<&str>> = all
+        .iter()
+        .map(|row| match &row.pick {
+            Pick::Select(DiffTarget::Commit(hash)) => Some(hash.as_str()),
+            _ => None,
+        })
+        .collect();
+    if let Some(index) = revealed_at(app, &hashes) {
+        set_cursor(app, index);
+    }
     let at = cursor(app, all.len());
     let height = usize::from(list_area.height.saturating_sub(1));
     let top = at.saturating_sub(height.saturating_sub(1));
@@ -1260,8 +1497,41 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     frame.render_widget(Paragraph::new(lines).block(block), list_area);
     app.gui.list_area = inner;
     app.gui.list_top = top;
-    let pane = pane_rows(&view);
-    let room = usize::from(pane_area.height.saturating_sub(1));
+    let border = if focused {
+        Style::new().fg(Color::Cyan)
+    } else {
+        dim()
+    };
+    let block = Block::new().borders(Borders::TOP).border_style(border);
+    draw_pane(frame, app, &view, pane_area, block, live);
+    draw_toast(frame, app, status);
+}
+
+/// The place of the commit gone to among the commits of a list's rows,
+/// when they hold it; it is taken then, so the cursor goes there once.
+pub fn revealed_at(app: &mut App, hashes: &[Option<&str>]) -> Option<usize> {
+    let view = app.repo_view.as_mut()?;
+    let hash = view.reveal.as_deref()?;
+    let index = hashes.iter().position(|row| *row == Some(hash))?;
+    view.reveal = None;
+    Some(index)
+}
+
+/// Draw the right pane of the picked file or commit into `area` under
+/// `block`: with the keys it follows its cursor; with `live` what a click
+/// in it does is recorded.
+pub fn draw_pane(
+    frame: &mut Frame,
+    app: &mut App,
+    view: &RepoView,
+    area: Rect,
+    block: Block,
+    live: bool,
+) {
+    let focused = app.gui.pane_focus;
+    let pane = pane_rows(view);
+    let inner = block.inner(area);
+    let room = usize::from(inner.height);
     let cursor_at = app.gui.pane_cursor.min(pane.len().saturating_sub(1));
     // With the keys the pane follows its cursor.
     if focused {
@@ -1277,11 +1547,12 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     // value copies, a parent is gone to.
     let mut pane_parts = Vec::new();
     for (line, (i, row)) in (0u16..).zip(pane.iter().enumerate().skip(scroll).take(room)) {
-        if row.file.is_some() || row.folder.is_some() {
+        // A line of the Files tab's pane gets the cursor and the keys.
+        if row.file.is_some() || row.folder.is_some() || row.section_at.is_some() {
             pane_parts.push(Part::act(
                 line,
                 0,
-                usize::from(pane_area.width),
+                usize::from(inner.width),
                 MouseButton::Left,
                 Action::PaneRow(i),
             ));
@@ -1297,32 +1568,26 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         }
     }
     let shown: Vec<Line> = pane
-        .into_iter()
+        .iter()
         .enumerate()
         .skip(scroll)
         .take(room)
         .map(|(i, row)| {
             if focused && i == cursor_at {
                 row.line
+                    .clone()
                     .patch_style(Style::new().add_modifier(Modifier::REVERSED))
             } else {
-                row.line
+                row.line.clone()
             }
         })
         .collect();
-    let border = if focused {
-        Style::new().fg(Color::Cyan)
-    } else {
-        dim()
-    };
-    let block = Block::new().borders(Borders::TOP).border_style(border);
-    let inner = block.inner(pane_area);
-    frame.render_widget(Paragraph::new(shown).block(block), pane_area);
+    frame.render_widget(Paragraph::new(shown).block(block), area);
+    super::selection::draw(app, frame.buffer_mut(), inner, scroll, &pane);
     app.gui.pane_area = inner;
     if live {
         record(&mut app.gui, inner, pane_parts);
     }
-    draw_toast(frame, app, status);
 }
 
 /// The newest toast on the last line.
@@ -1338,9 +1603,37 @@ fn draw_toast(frame: &mut Frame, app: &App, status: ratatui::layout::Rect) {
     );
 }
 
+/// Whether column `x` of a folder's row is its fold arrow or the blank
+/// after it.
+fn on_fold_arrow(row: &ViewRow, x: usize) -> bool {
+    let text = row.line.to_string();
+    let arrow = text.len().saturating_sub(text.trim_start().len());
+    (arrow..=arrow.saturating_add(1)).contains(&x)
+}
+
+/// Whether a click on the folder at `path` is the second of a double
+/// click; the first is remembered.
+fn folder_double_click(app: &mut App, path: &str) -> bool {
+    let now = std::time::Instant::now();
+    let double = app
+        .gui
+        .last_folder_click
+        .as_ref()
+        .is_some_and(|(last, at)| {
+            last == path && now.duration_since(*at) < super::keys::DOUBLE_CLICK
+        });
+    app.gui.last_folder_click = if double {
+        None
+    } else {
+        Some((path.to_owned(), now))
+    };
+    double
+}
+
 /// A click in the list picks its row and a right click opens its menu;
-/// the wheel scrolls the list or the pane, whichever lies under the
-/// pointer.
+/// a folder of the Files tab is only selected, and folds with a click on
+/// its arrow or a double click. The wheel scrolls the list or the pane,
+/// whichever lies under the pointer.
 pub fn mouse(app: &mut App, column: u16, row: u16, kind: MouseAt) {
     if branches_tab(app) && super::branches::mouse(app, column, row, kind) {
         return;
@@ -1370,6 +1663,12 @@ pub fn mouse(app: &mut App, column: u16, row: u16, kind: MouseAt) {
             if let Some(entry) = all.get(index) {
                 app.gui.pane_focus = false;
                 set_cursor(app, index);
+                if let Pick::Fold(path) = &entry.pick {
+                    let x = usize::from(column.saturating_sub(area.x));
+                    if !on_fold_arrow(entry, x) && !folder_double_click(app, path) {
+                        return;
+                    }
+                }
                 pick(app, entry);
             }
         }
@@ -1402,20 +1701,7 @@ pub fn mouse(app: &mut App, column: u16, row: u16, kind: MouseAt) {
                 if !picked {
                     pick(app, entry);
                 }
-                let offered = Offered {
-                    amend: amendable_row(app, entry),
-                    revert: revert_commit(app, entry).is_some(),
-                    reword: rewrite_commit(app, entry, RewriteAct::Reword).is_some(),
-                    drop: rewrite_commit(app, entry, RewriteAct::Drop).is_some(),
-                    meld: meld_commit(app, entry).is_some(),
-                    amend_staged: rewrite_commit(app, entry, RewriteAct::AmendStaged).is_some(),
-                    reset: reset_commit(app, entry).is_some(),
-                };
-                let mut menu = commit_menu(&hash, offered);
-                if tag_commit(app, entry).is_some() {
-                    menu.items.push(tags_item());
-                }
-                app.gui.mode = Mode::Menu(menu);
+                app.gui.mode = Mode::Menu(full_commit_menu(app, entry, &hash));
                 return;
             }
             if files_tab(app)
@@ -1432,23 +1718,43 @@ pub fn mouse(app: &mut App, column: u16, row: u16, kind: MouseAt) {
             read_on(app, last);
         }
         MouseAt::Up if in_list => set_cursor(app, at.saturating_sub(3)),
-        MouseAt::Down | MouseAt::Up if in_pane => {
-            let down = kind == MouseAt::Down;
-            // With the keys the pane follows its cursor, so that moves.
-            let (place, end) = if app.gui.pane_focus {
-                let rows = app.repo_view.as_ref().map_or(0, |v| pane_rows(v).len());
-                (&mut app.gui.pane_cursor, rows.saturating_sub(1))
-            } else {
-                (&mut app.gui.pane_scroll, usize::MAX)
-            };
-            *place = if down {
-                place.saturating_add(3).min(end)
-            } else {
-                place.saturating_sub(3)
-            };
+        MouseAt::Down | MouseAt::Up if in_pane => pane_wheel(app, kind == MouseAt::Down),
+        // The lines' menu: the right-clicked row gets the pane's cursor
+        // ([mgit-1091](https://github.com/paxel/multigit/issues/176)).
+        MouseAt::RightClick if in_pane && files_tab(app) => {
+            let rows = app.repo_view.as_ref().map(pane_rows).unwrap_or_default();
+            let index = app
+                .gui
+                .pane_scroll
+                .saturating_add(usize::from(row.saturating_sub(app.gui.pane_area.y)));
+            if index < rows.len() {
+                app.gui.pane_focus = true;
+                app.gui.pane_cursor = index;
+            }
+            app.gui.mode = Mode::Menu(lines_menu(app, &rows, index));
+        }
+        // Copy ([mgit-1097](https://github.com/paxel/multigit/issues/182)).
+        MouseAt::RightClick if in_pane && super::selection::offered(app) => {
+            app.gui.mode = Mode::Menu(super::selection::menu(app));
         }
         _ => {}
     }
+}
+
+/// The wheel over the right pane: with the keys the pane follows its
+/// cursor, so that moves; else the pane scrolls.
+pub fn pane_wheel(app: &mut App, down: bool) {
+    let (place, end) = if app.gui.pane_focus {
+        let rows = app.repo_view.as_ref().map_or(0, |v| pane_rows(v).len());
+        (&mut app.gui.pane_cursor, rows.saturating_sub(1))
+    } else {
+        (&mut app.gui.pane_scroll, usize::MAX)
+    };
+    *place = if down {
+        place.saturating_add(3).min(end)
+    } else {
+        place.saturating_sub(3)
+    };
 }
 
 /// What the mouse did in the view.

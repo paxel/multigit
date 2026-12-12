@@ -26,6 +26,8 @@ pub enum Action {
     BackMarked,
     /// Card button `n` in the repository of the open view.
     Button(usize),
+    /// Leave the repository view for the board.
+    LeaveView,
     /// Put this text on the clipboard.
     Copy(String),
     /// Copy the whole fetch error of this row and take it off the row.
@@ -58,7 +60,7 @@ pub enum Action {
     DeleteFavorite(usize),
     /// The read-only view of this repository.
     Open(PathBuf),
-    /// Show this commit in the repository view.
+    /// Go to this parent of the shown commit.
     GoToCommit(String),
     /// A card button with this label and these arguments at the end.
     AddButton(String, String),
@@ -76,6 +78,12 @@ pub enum Action {
     StartStash(String),
     /// Edit the file at this path of the repository view.
     Edit(String),
+    /// Stage, unstage or discard these lines (places in the diff of the
+    /// act's section) of the file picked in the Files tab.
+    Lines(
+        crate::domain::staging::LinesAct,
+        std::collections::BTreeSet<usize>,
+    ),
     /// Check out a branch or a commit of the Graph tab.
     Checkout(crate::domain::checkout::Checkout),
     /// Apply, pop or drop the stash git names so.
@@ -199,6 +207,7 @@ pub fn perform(app: &mut App, action: Action) {
         Action::PublishMarked => app.publish_marked(),
         Action::BackMarked => app.back_marked(),
         Action::Button(index) => app.run_button_in_view(index),
+        Action::LeaveView => super::repo::leave(app),
         Action::Copy(text) => copy(app, text),
         Action::CopyFetchError(path) => {
             if let Some(text) = app.take_fetch_error(&path) {
@@ -250,9 +259,7 @@ pub fn perform(app: &mut App, action: Action) {
             .config
             .buttons
             .push(crate::domain::config::ButtonDef::new(&label, &args)),
-        Action::GoToCommit(hash) => {
-            app.select_in_repo_view(crate::domain::details::DiffTarget::Commit(hash));
-        }
+        Action::GoToCommit(hash) => app.go_to_parent(&hash),
         Action::Remove(repos) => app.remove_cards(&repos),
         Action::Hide(repos) => app.hide_cards(&repos),
         Action::File(act, path) => app.file_act(act, &path),
@@ -266,6 +273,11 @@ pub fn perform(app: &mut App, action: Action) {
         }
         Action::Stash(act, name) => app.stash_act(act, &name),
         Action::Edit(path) => app.edit_file(&path),
+        Action::Lines(act, lines) => {
+            // The rows change with the act, and may keep their count.
+            super::selection::clear(app);
+            app.lines_act(act, &lines);
+        }
         Action::Checkout(way) => app.check_out(way),
         Action::Apply(hash) => {
             app.start_apply(&hash);

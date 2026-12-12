@@ -72,10 +72,18 @@ pub struct Tui {
     pub pane_area: Rect,
     /// The last click on a board row, for a double click.
     pub last_click: Option<(PathBuf, Instant)>,
+    /// The last click on a folder of the Files tab, for a double click.
+    pub last_folder_click: Option<(String, Instant)>,
     /// The repository view's right pane has the keys.
     pub pane_focus: bool,
     /// The right pane's cursor row while it has the keys.
     pub pane_cursor: usize,
+    /// What is selected in the right pane to copy.
+    pub pane_selection: Option<super::selection::Selection>,
+    /// Where the left button went down in the right pane and is still
+    /// down, on screen and in the pane: its release copies a drag or
+    /// clicks there.
+    pub pane_press: Option<((u16, u16), super::selection::Place)>,
     /// The column of the Branches tab that has the keys.
     pub branch_column: usize,
     /// The cursor row of each column of the Branches tab.
@@ -88,6 +96,10 @@ pub struct Tui {
     pub branch_heading: Rect,
     /// How far the key help is scrolled.
     pub help_scroll: usize,
+    /// The text that filters the key help's lines.
+    pub help_filter: String,
+    /// The key help's filter has the keys.
+    pub help_typing: bool,
     /// The Settings page's cursor row.
     pub settings_cursor: usize,
     /// The cursor in the commit dialog's text, a byte position; past the
@@ -144,14 +156,19 @@ impl Default for Tui {
             list_top: 0,
             pane_area: Rect::default(),
             last_click: None,
+            last_folder_click: None,
             pane_focus: false,
             pane_cursor: 0,
+            pane_selection: None,
+            pane_press: None,
             branch_column: 0,
             branch_cursor: [0; 3],
             branch_areas: [Rect::default(); 3],
             branch_tops: [0; 3],
             branch_heading: Rect::default(),
             help_scroll: 0,
+            help_filter: String::new(),
+            help_typing: false,
             settings_cursor: 0,
             commit_cursor: 0,
         }

@@ -8,13 +8,17 @@ use crate::app::{BranchPick, CommitRow, commit_rows};
 use crate::domain::branches::BranchAct;
 use crate::domain::checkout::{Checkout, checkouts};
 use crate::domain::details::{
-    ChangeKind, Details, DiffTarget, LineKind, LogEntry, RepoTab, author_hue, file_lines,
-    file_rows, initials, parse_commit, short_age,
+    ChangeKind, Details, DiffTarget, LineKind, LogEntry, RepoTab, author_hue, file_rows, initials,
+    parse_commit, short_age,
 };
 use crate::domain::graph::{GraphData, GraphRow, LabelKind, RowKind, graph_rows, labels};
 use crate::domain::naming::title;
+use crate::domain::patch::{changed_lines, hunk_lines};
 use crate::domain::rewrite::{ResetMode, RewriteAct, meld_parent};
-use crate::domain::staging::{FileAct, FileState, Staged, StashAct, files_of, staged};
+use crate::domain::staging::{
+    FileAct, FileState, LinesAct, Section, SectionLine, Staged, StashAct, files_of, section_diff,
+    section_lines, staged,
+};
 use crate::domain::status::RepoState;
 use crate::domain::stopped::{Side, StopAct, stop_acts, stopped_text};
 use crate::domain::sync::{Pull, Push};
@@ -23,6 +27,7 @@ use crate::ui::app::{App, RepoView};
 use crate::ui::text_menu::{self, TextOf};
 use crate::ui::view::{BoardAction, card_buttons, ok_color};
 use egui::{Color32, RichText, Ui};
+use std::collections::BTreeSet;
 
 /// What was clicked in the repository view.
 enum Act {
@@ -60,6 +65,11 @@ enum Act {
     PickLine(String, usize, bool),
     /// Take the picked lines out of the picked commit.
     TakeOutLines,
+    /// Pick the line at this place of this section of the Files tab's
+    /// pane; with `true` the lines from where the picking started.
+    PickSectionLine(Section, usize, bool),
+    /// Stage, unstage or discard these lines of the picked file.
+    Lines(LinesAct, BTreeSet<usize>),
     /// Check out a branch or a commit of the graph.
     Checkout(Checkout),
     /// Take this commit to the board, to apply it to other repositories.
@@ -110,13 +120,27 @@ enum Act {
     AddRemote,
     /// Remove this remote, after asking.
     RemoveRemote(String),
-    /// The remote branches again in place of the picked commit.
-    CloseBranchCommit,
     /// What a tag entry says.
     Tag(TagAct),
+    /// Go to this parent of the shown commit.
+    GoToParent(String),
+    /// The list scrolled to the commit gone to.
+    Revealed,
 }
 
 impl App {
+    /// A question or dialog is open over the view: its keys are its own.
+    fn over_view(&self) -> bool {
+        self.confirm.is_some()
+            || self.teach.is_some()
+            || self.meld.is_some()
+            || self.run_ask.is_some()
+            || self.commit_dialog.is_some()
+            || self.stash_prompt.is_some()
+            || self.name_prompt.is_some()
+            || self.tag_prompt.is_some()
+    }
+
     pub(super) fn repo_view_dialog(&mut self, ui: &Ui) {
         let Some(view) = &self.repo_view else {
             return;
@@ -271,24 +295,23 @@ impl App {
                         Some(DiffTarget::Commit(hash)) => self.can_take_out(hash),
                         _ => false,
                     };
-                    egui::CentralPanel::default()
-                        .show(ui, |ui| diff_pane(ui, view, take_out, &mut act));
+                    let editable = match &view.selected {
+                        Some(DiffTarget::File(file)) => self.can_edit(&file.path),
+                        _ => false,
+                    };
+                    // The pane's keys are not for a question or dialog over
+                    // the view.
+                    let keys = !self.over_view();
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        diff_pane(ui, view, take_out, editable, keys, &mut act);
+                    });
                 }
             }
             // Esc in a question or dialog over the view is theirs.
-            let over = self.confirm.is_some()
-                || self.teach.is_some()
-                || self.meld.is_some()
-                || self.run_ask.is_some()
-                || self.commit_dialog.is_some()
-                || self.stash_prompt.is_some()
-                || self.name_prompt.is_some()
-                || self.tag_prompt.is_some();
+            let over = self.over_view();
             if !over && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 act = Some(if view.amend_picking {
                     Act::CancelPick
-                } else if self.branch_commit_shown() {
-                    Act::CloseBranchCommit
                 } else {
                     Act::Close
                 });
@@ -314,6 +337,10 @@ impl App {
             Some(Act::TakeOut(hash, path)) => self.take_out_path(&hash, &path),
             Some(Act::PickLine(path, at, extend)) => self.pick_line(&path, at, extend),
             Some(Act::TakeOutLines) => self.take_out_lines(),
+            Some(Act::PickSectionLine(section, at, extend)) => {
+                self.pick_section_line(section, at, extend);
+            }
+            Some(Act::Lines(lines_act, lines)) => self.lines_act(lines_act, &lines),
             Some(Act::Checkout(way)) => self.check_out(way),
             Some(Act::Apply(hash)) => self.start_apply(&hash),
             Some(Act::Reset(mode, hash)) => self.reset_to(mode, &hash),
@@ -339,8 +366,13 @@ impl App {
             Some(Act::PickRemote(remote)) => self.pick_remote(&remote),
             Some(Act::AddRemote) => self.start_add_remote(),
             Some(Act::RemoveRemote(remote)) => self.remove_remote(&remote),
-            Some(Act::CloseBranchCommit) => self.close_branch_commit(),
             Some(Act::Tag(tag_act)) => self.tag_act(tag_act),
+            Some(Act::GoToParent(hash)) => self.go_to_parent(&hash),
+            Some(Act::Revealed) => {
+                if let Some(view) = &mut self.repo_view {
+                    view.reveal = None;
+                }
+            }
             None => {}
         }
         self.meld_window(ui);
@@ -507,8 +539,9 @@ fn fold_icon(ui: &Ui, open: bool, response: &egui::Response) {
     ));
 }
 
-/// The Files tab: the changed files as a tree. A folder folds on a click;
-/// a file is picked for the right pane. `doing` is what the repository is
+/// The Files tab: the changed files as a tree. A folder folds on a click
+/// on its arrow or a double click on its name
+/// ([mgit-1089](https://github.com/paxel/multigit/issues/174)); a file is picked for the right pane. `doing` is what the repository is
 /// in the middle of; it names the sides of a conflicted file.
 fn file_list(
     ui: &mut Ui,
@@ -554,9 +587,14 @@ fn file_list(
                     let (_, icon) = ui.allocate_exact_size(size, egui::Sense::click());
                     fold_icon(ui, entry.open, &icon);
                     let name = egui::Button::new(format!("{}/", entry.name)).frame(false);
-                    let hover = if entry.open { "Fold" } else { "Unfold" };
+                    let hover = if entry.open {
+                        "Double click to fold"
+                    } else {
+                        "Double click to unfold"
+                    };
                     let name = ui.add(name).on_hover_text(hover);
-                    if name.clicked() || icon.clicked() {
+                    // The name folds on a double click, the arrow on a click.
+                    if name.double_clicked() || icon.clicked() {
                         *act = Some(Act::Fold(entry.path.clone()));
                     }
                     file_menu(&name, &view.repo, &entry.path, None, act);
@@ -763,13 +801,8 @@ fn now() -> i64 {
 const COMMIT_MENU_HINT: &str = "Right-click: reword, drop, amend, meld, reset, revert, tags";
 
 /// A row of the commit list: the author's initials in the author's color,
-/// the short hash and the title, and the age at the right edge. With
-/// `amend` its menu offers to amend it, with `reset` to reset the branch
-/// to it and, unless it is a merge, to revert, reword and drop it (the
-/// first commit of the repository is not dropped), to meld it into its
-/// parent (when that is listed and no merge) and, when something is
-/// staged, to amend it with that: all are offered while the branch can be
-/// rewritten.
+/// the short hash and the title, and the age at the right edge; its menu
+/// is the commit menu, with `amend` and `reset` as there.
 fn commit_row(
     ui: &mut Ui,
     view: &RepoView,
@@ -828,67 +861,104 @@ fn commit_row(
             }
             let target = DiffTarget::Commit(commit.hash.clone());
             let shown = row(ui, view, target, text, &hover, act);
-            shown.context_menu(|ui| {
-                apply_entry(ui, &commit.hash, act);
-                if amend {
-                    let entry = ui
-                        .button("Amend\u{2026}")
-                        .on_hover_text("Add what is staged to it, change its message, or both");
-                    if entry.clicked() {
-                        *act = Some(Act::Amend);
-                    }
-                }
-                if reset && !commit.merge {
-                    let entry = ui
-                        .button("Revert")
-                        .on_hover_text("A new commit that undoes this one");
-                    if entry.clicked() {
-                        *act = Some(Act::Revert(commit.hash.clone()));
-                    }
-                    let entry = ui
-                        .button("Reword\u{2026}")
-                        .on_hover_text("Change its message; the commits after it are rebased");
-                    if entry.clicked() {
-                        *act = Some(Act::Rewrite(RewriteAct::Reword, commit.hash.clone()));
-                    }
-                    if !commit.root {
-                        let entry = ui.button("Drop\u{2026}").on_hover_text(
-                            "Remove it from the branch; the commits after it are rebased",
-                        );
-                        if entry.clicked() {
-                            *act = Some(Act::Rewrite(RewriteAct::Drop, commit.hash.clone()));
-                        }
-                    }
-                    // Looked up here, where the menu is open, not for every row.
-                    let meld = matches!(&view.details, Some(Ok(details))
-                        if meld_parent(&details.commits, &commit.hash).is_some());
-                    if meld {
-                        let entry = ui.button("Fixup into parent\u{2026}").on_hover_text(
-                            "Put its changes into the commit below it, and choose the message",
-                        );
-                        if entry.clicked() {
-                            *act = Some(Act::Meld(commit.hash.clone()));
-                        }
-                    }
-                    let staged = matches!(&view.details, Some(Ok(details))
-                        if details.states.values().any(|s| s.staged()));
-                    if staged {
-                        let entry = ui.button("Amend with staged").on_hover_text(
-                            "Put what is staged into it; its message stays, \
-                             and the commits after it are rebased",
-                        );
-                        if entry.clicked() {
-                            *act = Some(Act::Rewrite(RewriteAct::AmendStaged, commit.hash.clone()));
-                        }
-                    }
-                }
-                if reset {
-                    reset_entries(ui, &commit.hash, act);
-                }
-                tag_menu(ui, &commit.hash, &commit.tags, tag_remote, act);
-            });
+            if view.reveal.as_deref() == Some(commit.hash.as_str()) {
+                shown.scroll_to_me(Some(egui::Align::Center));
+                act.get_or_insert(Act::Revealed);
+            }
+            let offer = MenuCommit {
+                hash: &commit.hash,
+                tags: &commit.tags,
+                amend,
+                listed: Some(commit),
+            };
+            shown.context_menu(|ui| commit_menu(ui, view, &offer, reset, tag_remote, act));
         });
     });
+}
+
+/// A commit as its menu sees it: its hash and tags, whether it is the
+/// newest that can be amended, and its entry in the Commits tab's list,
+/// where the rewrites look it up.
+struct MenuCommit<'a> {
+    hash: &'a str,
+    tags: &'a [String],
+    amend: bool,
+    listed: Option<&'a LogEntry>,
+}
+
+/// The menu of a commit of the Commits tab, and of the Branches tab's
+/// middle column ([mgit-1093](https://github.com/paxel/multigit/issues/178)):
+/// with `amend` it offers to amend it, with `reset` to reset the branch to
+/// it and, when the Commits tab lists it and it is no merge, to revert,
+/// reword and drop it (the first commit of the repository is not
+/// dropped), to meld it into its parent (when that is listed and no
+/// merge) and, when something is staged, to amend it with that.
+fn commit_menu(
+    ui: &mut Ui,
+    view: &RepoView,
+    commit: &MenuCommit,
+    reset: bool,
+    tag_remote: Option<&str>,
+    act: &mut Option<Act>,
+) {
+    let hash = commit.hash;
+    apply_entry(ui, hash, act);
+    if commit.amend {
+        let entry = ui
+            .button("Amend\u{2026}")
+            .on_hover_text("Add what is staged to it, change its message, or both");
+        if entry.clicked() {
+            *act = Some(Act::Amend);
+        }
+    }
+    if reset && let Some(listed) = commit.listed.filter(|c| !c.merge) {
+        let entry = ui
+            .button("Revert")
+            .on_hover_text("A new commit that undoes this one");
+        if entry.clicked() {
+            *act = Some(Act::Revert(hash.to_owned()));
+        }
+        let entry = ui
+            .button("Reword\u{2026}")
+            .on_hover_text("Change its message; the commits after it are rebased");
+        if entry.clicked() {
+            *act = Some(Act::Rewrite(RewriteAct::Reword, hash.to_owned()));
+        }
+        if !listed.root {
+            let entry = ui
+                .button("Drop\u{2026}")
+                .on_hover_text("Remove it from the branch; the commits after it are rebased");
+            if entry.clicked() {
+                *act = Some(Act::Rewrite(RewriteAct::Drop, hash.to_owned()));
+            }
+        }
+        // Looked up here, where the menu is open, not for every row.
+        let meld = matches!(&view.details, Some(Ok(details))
+            if meld_parent(&details.commits, hash).is_some());
+        if meld {
+            let entry = ui
+                .button("Fixup into parent\u{2026}")
+                .on_hover_text("Put its changes into the commit below it, and choose the message");
+            if entry.clicked() {
+                *act = Some(Act::Meld(hash.to_owned()));
+            }
+        }
+        let staged = matches!(&view.details, Some(Ok(details))
+            if details.states.values().any(|s| s.staged()));
+        if staged {
+            let entry = ui.button("Amend with staged").on_hover_text(
+                "Put what is staged into it; its message stays, \
+                 and the commits after it are rebased",
+            );
+            if entry.clicked() {
+                *act = Some(Act::Rewrite(RewriteAct::AmendStaged, hash.to_owned()));
+            }
+        }
+    }
+    if reset {
+        reset_entries(ui, hash, act);
+    }
+    tag_menu(ui, hash, commit.tags, tag_remote, act);
 }
 
 /// The tag entries of a commit's menu: a new tag, and for each of its
@@ -1051,24 +1121,46 @@ fn graph_list(
     // A row is as high as one of the Commits tab with the space below it,
     // and nothing lies between two rows: the lines of one meet the next's.
     let pitch = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+    let offset = reveal_offset(ui, view, &rows, pitch, act);
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        egui::ScrollArea::both()
+        let mut area = egui::ScrollArea::both()
             .id_salt(RepoTab::Graph)
-            .auto_shrink([false, false])
-            .show_rows(ui, pitch, rows.len(), |ui, shown| {
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                for entry in rows.get(shown).unwrap_or_default() {
-                    ui.horizontal(|ui| {
-                        ui.set_height(pitch);
-                        let size = egui::vec2(lanes as f32 * LANE, pitch);
-                        let (gutter, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-                        graph_lines(ui, gutter, entry);
-                        graph_row_text(ui, view, entry, &ways, (reset, tag_remote), act);
-                    });
-                }
-            });
+            .auto_shrink([false, false]);
+        if let Some(offset) = offset {
+            area = area.vertical_scroll_offset(offset);
+        }
+        area.show_rows(ui, pitch, rows.len(), |ui, shown| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            for entry in rows.get(shown).unwrap_or_default() {
+                ui.horizontal(|ui| {
+                    ui.set_height(pitch);
+                    let size = egui::vec2(lanes as f32 * LANE, pitch);
+                    let (gutter, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                    graph_lines(ui, gutter, entry);
+                    graph_row_text(ui, view, entry, &ways, (reset, tag_remote), act);
+                });
+            }
+        });
     });
+}
+
+/// Where a list of graph rows `pitch` high scrolls to, once, to put the
+/// commit gone to in its middle
+/// ([mgit-1095](https://github.com/paxel/multigit/issues/180)).
+fn reveal_offset(
+    ui: &Ui,
+    view: &RepoView,
+    rows: &[GraphRow],
+    pitch: f32,
+    act: &mut Option<Act>,
+) -> Option<f32> {
+    let hash = view.reveal.as_deref()?;
+    let index = rows.iter().position(
+        |row| matches!(&row.kind, RowKind::Commit { hash: there, .. } if there == hash),
+    )?;
+    act.get_or_insert(Act::Revealed);
+    Some((index as f32 * pitch - ui.available_height() / 2.0).max(0.0))
 }
 
 /// The lines above the graph: old remote branches left out, and a history
@@ -1167,7 +1259,14 @@ fn graph_row_text(
 
 /// What is picked, on the right: a commit, or a file with the content of
 /// an added one, what is gone of a deleted one, and the diff of any other.
-fn diff_pane(ui: &mut Ui, view: &RepoView, take_out: bool, act: &mut Option<Act>) {
+fn diff_pane(
+    ui: &mut Ui,
+    view: &RepoView,
+    take_out: bool,
+    editable: bool,
+    keys: bool,
+    act: &mut Option<Act>,
+) {
     let (target, diff) = match (&view.selected, &view.diff) {
         (None, _) => {
             ui.weak(match view.tab {
@@ -1200,16 +1299,166 @@ fn diff_pane(ui: &mut Ui, view: &RepoView, take_out: bool, act: &mut Option<Act>
         ui.label(RichText::new(&file.path).monospace().strong());
     });
     ui.separator();
-    let lines = file_lines(file.kind, diff);
-    if lines.is_empty() {
-        ui.weak(if file.kind == ChangeKind::Added {
-            "empty file"
-        } else {
-            "no difference"
-        });
+    files_pane(ui, view, &file.path, diff, editable, keys, act);
+}
+
+/// The picked file's pane in the Files tab: "Unstaged" over "Staged", each
+/// git's diff ([mgit-1091](https://github.com/paxel/multigit/issues/176)).
+/// A click picks a changed line, Shift+click the lines up to it; Space
+/// stages or unstages the picked lines and `d` discards them; a right
+/// click on a line offers what can be done to the picked lines and to its
+/// hunk, Copy and Edit.
+fn files_pane(
+    ui: &mut Ui,
+    view: &RepoView,
+    path: &str,
+    diff: &str,
+    editable: bool,
+    keys: bool,
+    act: &mut Option<Act>,
+) {
+    let rows = section_lines(diff);
+    if rows.is_empty() {
+        ui.weak("no difference");
         return;
     }
-    diff_lines(ui, "repo-view-diff", &lines);
+    let picked = view
+        .picked_lines
+        .as_ref()
+        .filter(|p| p.path == path)
+        .and_then(|p| Some((p.section?, &p.lines)));
+    let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
+    let (added, removed) = (ok_color(ui), ui.visuals().error_fg_color);
+    let shown = egui::ScrollArea::both()
+        .id_salt("repo-view-sections")
+        .auto_shrink([false, false])
+        .show_rows(ui, row_height, rows.len(), |ui, range| {
+            // Rows keep their width: a long line must not wrap.
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            for row in rows.get(range).unwrap_or_default() {
+                let Some(at) = row.at else {
+                    ui.label(RichText::new(row.text).monospace().strong().underline());
+                    continue;
+                };
+                let mut text = RichText::new(row.text).monospace();
+                text = match row.kind {
+                    LineKind::Added => text.color(added),
+                    LineKind::Removed => text.color(removed),
+                    LineKind::Header => text.strong(),
+                    LineKind::Plain => text,
+                };
+                if picked
+                    .is_some_and(|(section, lines)| section == row.section && lines.contains(&at))
+                {
+                    text = text.background_color(ui.visuals().selection.bg_fill);
+                }
+                let line = ui
+                    .add(egui::Label::new(text).sense(egui::Sense::click()))
+                    .on_hover_text(
+                        "A click picks a changed line, Shift+click the lines up to it; \
+                         Space stages or unstages them, d discards them; \
+                         a right click offers more",
+                    );
+                if line.clicked() {
+                    let extend = ui.input(|i| i.modifiers.shift);
+                    *act = Some(Act::PickSectionLine(row.section, at, extend));
+                }
+                line.context_menu(|ui| {
+                    lines_menu(ui, view, diff, row, at, editable, act);
+                });
+            }
+        });
+    // A drag copies and `y` copies; the right click is the lines' menu.
+    text_menu::area(ui, shown.inner_rect, TextOf::Pane);
+    // Space and `d` act on the picked lines, while no text field, question
+    // or dialog has the keys.
+    let Some((section, lines)) = picked else {
+        return;
+    };
+    if !keys || ui.ctx().text_edit_focused() {
+        return;
+    }
+    let (space, d) = ui.input(|i| {
+        let plain = i.modifiers.is_none();
+        (
+            plain && i.key_pressed(egui::Key::Space),
+            plain && i.key_pressed(egui::Key::D),
+        )
+    });
+    if space {
+        *act = Some(Act::Lines(LinesAct::toggle(section), lines.clone()));
+    } else if d && section == Section::Unstaged {
+        *act = Some(Act::Lines(LinesAct::Discard, lines.clone()));
+    }
+}
+
+/// The right-click menu of the line at `at` of `row`'s section: what can
+/// be done to the picked lines of that section and to the line's hunk,
+/// Copy (the picked lines, else the whole pane) and Edit.
+fn lines_menu(
+    ui: &mut Ui,
+    view: &RepoView,
+    diff: &str,
+    row: &SectionLine,
+    at: usize,
+    editable: bool,
+    act: &mut Option<Act>,
+) {
+    let section_text = section_diff(diff, row.section);
+    let changed = changed_lines(section_text);
+    let picked: BTreeSet<usize> = view
+        .picked_lines
+        .as_ref()
+        .filter(|p| p.section == Some(row.section))
+        .map(|p| {
+            p.lines
+                .iter()
+                .copied()
+                .filter(|l| changed.contains(l))
+                .collect()
+        })
+        .unwrap_or_default();
+    let hunk: BTreeSet<usize> = hunk_lines(section_text, at).into_iter().collect();
+    let acts: &[LinesAct] = match row.section {
+        Section::Unstaged => &[LinesAct::Stage, LinesAct::Discard],
+        Section::Staged => &[LinesAct::Unstage],
+    };
+    for lines_act in acts {
+        if !picked.is_empty() && ui.button(lines_act.label(false)).clicked() {
+            *act = Some(Act::Lines(*lines_act, picked.clone()));
+        }
+        if !hunk.is_empty() && ui.button(lines_act.label(true)).clicked() {
+            *act = Some(Act::Lines(*lines_act, hunk.clone()));
+        }
+    }
+    let copy = if picked.is_empty() {
+        view.text_of(&TextOf::Pane)
+    } else {
+        let lines: Vec<&str> = section_text
+            .lines()
+            .enumerate()
+            .filter(|(i, _)| picked.contains(i))
+            .map(|(_, line)| line)
+            .collect();
+        Some(lines.join("\n"))
+    };
+    let label = if picked.is_empty() {
+        "Copy all"
+    } else {
+        "Copy lines"
+    };
+    let copied = ui.button(label);
+    if copied.clicked()
+        && let Some(text) = copy
+    {
+        *act = Some(Act::Copy(text, copied.rect.center()));
+    }
+    let edit = ui.add_enabled(editable, egui::Button::new("Edit"));
+    if edit.clicked()
+        && let Some(DiffTarget::File(file)) = &view.selected
+    {
+        *act = Some(Act::Edit(file.path.clone()));
+    }
 }
 
 /// A value of the commit pane that goes to the clipboard on a click, like
@@ -1286,8 +1535,10 @@ fn commit_pane(ui: &mut Ui, view: &RepoView, raw: &str, take_out: bool, act: &mu
                 let go = ui
                     .link(RichText::new(short).monospace())
                     .on_hover_text("Go to this commit");
+                // Straight there, the list's mark too
+                // ([mgit-1095](https://github.com/paxel/multigit/issues/180)).
                 if go.clicked() {
-                    *act = Some(Act::Select(DiffTarget::Commit(parent.clone())));
+                    *act = Some(Act::GoToParent(parent.clone()));
                 }
             }
         });
@@ -1437,27 +1688,4 @@ fn commit_pane(ui: &mut Ui, view: &RepoView, raw: &str, take_out: bool, act: &mu
 fn remove_button(ui: &mut Ui, hover: &str) -> bool {
     let remove = egui::Button::new(RichText::new("remove").small()).frame(false);
     ui.add(remove).on_hover_text(hover).clicked()
-}
-
-/// Lines of a diff or of a file, colored by kind, scrolling both ways.
-fn diff_lines(ui: &mut Ui, id: &str, lines: &[(LineKind, &str)]) {
-    let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
-    let (added, removed) = (ok_color(ui), ui.visuals().error_fg_color);
-    let shown = egui::ScrollArea::both()
-        .id_salt(id)
-        .auto_shrink([false, false])
-        .show_rows(ui, row_height, lines.len(), |ui, rows| {
-            // Rows keep their width: a long line must not wrap.
-            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-            for (kind, line) in lines.get(rows).unwrap_or_default() {
-                let text = RichText::new(*line).monospace();
-                ui.label(match kind {
-                    LineKind::Added => text.color(added),
-                    LineKind::Removed => text.color(removed),
-                    LineKind::Header => text.strong(),
-                    LineKind::Plain => text,
-                });
-            }
-        });
-    text_menu::area(ui, shown.inner_rect, TextOf::Pane);
 }

@@ -3,6 +3,7 @@
 
 mod branches;
 mod config_watch;
+mod parents;
 mod tags;
 
 pub use branches::{BranchPick, BranchesView, NamePrompt};
@@ -28,7 +29,7 @@ use crate::domain::critters::{News, Troupe};
 use crate::domain::destructive::is_destructive;
 use crate::domain::details::{
     ChangeKind, CommitDetail, Details, DiffTarget, FileChange, LineKind, LogEntry, Place, RepoTab,
-    Trail, TreeRow, file_lines, file_lines_at, file_rows, parse_commit, was_cut,
+    Trail, TreeRow, file_lines_at, file_rows, parse_commit, was_cut,
 };
 use crate::domain::favorites::{FavoriteDraft, active_after_delete, forget};
 use crate::domain::graph::GraphData;
@@ -36,7 +37,7 @@ use crate::domain::history::History;
 use crate::domain::kawaii;
 use crate::domain::naming::{board_order, title};
 use crate::domain::output::{OutputLog, ProcessOutput, SectionState, skipped_line, skipped_title};
-use crate::domain::patch::{changed_lines, lines_patch};
+use crate::domain::patch::{changed_lines, hunk_lines, lines_patch};
 use crate::domain::remote::host_and_path;
 use crate::domain::repo::{FetchError, ProbeError, Snapshot};
 use crate::domain::rewrite::{
@@ -49,7 +50,8 @@ use crate::domain::rewrite::{
 use crate::domain::services::{ChipQuery, MergedPr, ServiceChip};
 use crate::domain::songs::{STYLES, styles_on};
 use crate::domain::staging::{
-    FileAct, FileState, Staged, StashAct, file_steps, files_of, staged, stash_push, states_of,
+    FileAct, FileState, LinesAct, Section, Staged, StashAct, file_steps, files_of, section_diff,
+    section_lines, staged, stash_push, states_of,
 };
 use crate::domain::status::{Head, RepoState, Upstream};
 use crate::domain::stopped::{Side, StopAct, abort_question, take_steps};
@@ -302,6 +304,9 @@ pub struct RewriteWanted {
 pub struct PickedLines {
     /// The file's path.
     pub path: String,
+    /// The section of the Files tab's pane they are in; `None` for a
+    /// commit's file ([mgit-1091](https://github.com/paxel/multigit/issues/176)).
+    pub section: Option<Section>,
     /// The places of the lines in the file's diff.
     pub lines: BTreeSet<usize>,
     /// Where a range picked with Shift starts.
@@ -339,6 +344,15 @@ fn git_run(repo: PathBuf, args: Vec<String>, lesson: Option<Lesson>) -> PendingR
         commit_after: false,
         pick_after: false,
         lesson,
+    }
+}
+
+/// The built-in action of a lines act.
+fn lines_lesson(act: LinesAct) -> Lesson {
+    match act {
+        LinesAct::Stage => Lesson::StageLines,
+        LinesAct::Unstage => Lesson::UnstageLines,
+        LinesAct::Discard => Lesson::DiscardLines,
     }
 }
 
@@ -408,6 +422,13 @@ pub struct RepoView {
     pub more_commits: bool,
     /// The next page of commits is being read.
     pub loading_commits: bool,
+    /// The commit gone to, whose row the shown list is to put its mark on
+    /// once it holds it; the frontend takes it then
+    /// ([mgit-1095](https://github.com/paxel/multigit/issues/180)).
+    pub reveal: Option<String>,
+    /// The parent the Commits tab reads on for, with how many more pages
+    /// it may read.
+    pub seek: Option<(String, usize)>,
     /// The diff of `selected`; `None` while it is read.
     pub diff: Option<Result<String, String>>,
     /// The newest commit is to be amended once it is read: the commit box
@@ -444,6 +465,7 @@ impl RepoView {
     fn drop_what_is_gone(&mut self) {
         if self.selected.as_ref().is_some_and(|t| !self.holds(t)) {
             self.selected = None;
+            self.reveal = None;
             self.amend_wanted = false;
             self.rewrite_wanted = None;
             self.diff = None;
@@ -455,6 +477,13 @@ impl RepoView {
         kept.retain(|_, target| self.holds(target));
         self.kept = kept;
     }
+}
+
+/// Whether the commit menu of the Commits tab is offered in `tab`: there,
+/// and on a commit of the Branches tab's middle column
+/// ([mgit-1093](https://github.com/paxel/multigit/issues/178)).
+fn commit_menu_tab(tab: RepoTab) -> bool {
+    matches!(tab, RepoTab::Commits | RepoTab::Branches)
 }
 
 /// What the settings window shows.
@@ -614,11 +643,8 @@ impl RepoView {
         };
         match (text, self.selected.as_ref()?) {
             (TextOf::Message, DiffTarget::Commit(_)) => Some(parse_commit(diff)?.message),
-            (TextOf::Pane, DiffTarget::File(file)) => {
-                let lines: Vec<&str> = file_lines(file.kind, diff)
-                    .into_iter()
-                    .map(|(_, line)| line)
-                    .collect();
+            (TextOf::Pane, DiffTarget::File(_)) => {
+                let lines: Vec<&str> = section_lines(diff).into_iter().map(|l| l.text).collect();
                 Some(lines.join("\n"))
             }
             (TextOf::Pane, DiffTarget::Commit(_)) => {
@@ -1151,7 +1177,7 @@ impl<G: Default> App<G> {
     }
 
     /// Open the read-only view of `repo` and read its lists. It opens on
-    /// the changes of a repository that has some, else on its history.
+    /// the changes of a repository that has some, else on its branches.
     pub fn open_repo_view(&mut self, repo: &Path) {
         let dirty = self
             .cards
@@ -1178,6 +1204,8 @@ impl<G: Default> App<G> {
             branches: BranchesView::default(),
             more_commits: true,
             loading_commits: false,
+            reveal: None,
+            seek: None,
             diff: None,
             amend_wanted: false,
             rewrite_wanted: None,
@@ -1185,6 +1213,9 @@ impl<G: Default> App<G> {
             amend_picking: false,
         });
         self.engine.load_details(repo.to_path_buf(), 0);
+        if tab == RepoTab::Branches {
+            self.engine.load_branches(repo.to_path_buf());
+        }
     }
 
     pub fn close_repo_view(&mut self) {
@@ -1317,6 +1348,8 @@ impl<G: Default> App<G> {
         view.selected = held.clone();
         view.amend_wanted = false;
         view.rewrite_wanted = None;
+        view.reveal = None;
+        view.seek = None;
         // Picking the commit to amend into is done in the Commits tab.
         view.amend_picking &= tab == RepoTab::Commits;
         view.diff = None;
@@ -1336,6 +1369,8 @@ impl<G: Default> App<G> {
             view.selected = Some(target.clone());
             view.amend_wanted = false;
             view.rewrite_wanted = None;
+            view.reveal = None;
+            view.seek = None;
             view.diff = None;
             view.unfolded.clear();
             view.picked_lines = None;
@@ -1410,6 +1445,7 @@ impl<G: Default> App<G> {
                 self.toast(format!("Cannot read more commits: {error}"));
             }
         }
+        self.seek_on();
     }
 
     /// The graph of the open view was read.
@@ -1419,6 +1455,7 @@ impl<G: Default> App<G> {
         };
         view.graph = Some(result);
         view.drop_what_is_gone();
+        self.unfold_reveal();
     }
 
     /// A click on a folded run of the graph: show its commits.
@@ -1517,8 +1554,10 @@ impl<G: Default> App<G> {
         };
         view.details = Some(result);
         view.drop_what_is_gone();
-        // A page asked for before this reload no longer fits the list.
+        // A page asked for before this reload no longer fits the list, nor
+        // does reading on for a parent.
         view.loading_commits = false;
+        view.seek = None;
         if let Some(Ok(details)) = &view.details {
             let page = crate::domain::details::LOG_PAGE;
             view.more_commits = details.commits.len() >= page && details.commits.len() % page == 0;
@@ -2456,7 +2495,7 @@ impl<G: Default> App<G> {
     /// branch is checked out and no rebase or merge is in progress.
     pub fn amendable(&self) -> Option<&str> {
         let view = self.repo_view.as_ref()?;
-        if view.tab != RepoTab::Commits {
+        if !commit_menu_tab(view.tab) {
             return None;
         }
         let Some(Ok(details)) = &view.details else {
@@ -2650,6 +2689,136 @@ impl<G: Default> App<G> {
         self.run_in_view(steps, file_lesson(act), AfterRun::Refresh);
     }
 
+    /// The picked file of the Files tab and the diff of `section` of it,
+    /// when it is read.
+    fn section_of(&self, section: Section) -> Option<(String, String)> {
+        let view = self.repo_view.as_ref()?;
+        let Some(DiffTarget::File(file)) = &view.selected else {
+            return None;
+        };
+        let Some(Ok(diff)) = &view.diff else {
+            return None;
+        };
+        Some((file.path.clone(), section_diff(diff, section).to_owned()))
+    }
+
+    /// Stage, unstage or discard the `lines` (places in the diff of the
+    /// act's section) of the picked file in the Files tab
+    /// ([mgit-1091](https://github.com/paxel/multigit/issues/176)): a patch
+    /// of them goes through `git apply`. Lines that are no change are left
+    /// out; a diff the pane shows cut is refused, as is one with no lines
+    /// to pick (a binary file, a conflict). Discarding asks first.
+    pub fn lines_act(&mut self, act: LinesAct, lines: &BTreeSet<usize>) {
+        let Some((path, diff)) = self.section_of(act.section()) else {
+            return;
+        };
+        let what = act.label(false).to_lowercase();
+        if was_cut(&diff) {
+            self.toast(format!(
+                "The diff of {path} is too long to {what}; use the file's row in the list."
+            ));
+            return;
+        }
+        let changed: BTreeSet<usize> = changed_lines(&diff)
+            .into_iter()
+            .filter(|at| lines.contains(at))
+            .collect();
+        let Some(patch) = act.patch(&path, &diff, &changed) else {
+            self.toast(format!("No changed line of {path} to {what}"));
+            return;
+        };
+        let name = format!("{}.patch", what.replace(' ', "-"));
+        let file = match write_scratch_file(&self.scratch, &name, &patch) {
+            Ok(file) => file,
+            Err(e) => {
+                self.toast(format!("Cannot write the patch: {e}"));
+                return;
+            }
+        };
+        let steps = act.steps(&file.to_string_lossy());
+        if let Some(view) = &mut self.repo_view {
+            view.picked_lines = None;
+        }
+        if act == LinesAct::Discard {
+            let Some(repo) = self.repo_view.as_ref().map(|v| v.repo.clone()) else {
+                return;
+            };
+            let count = match changed.len() {
+                1 => "1 changed line".to_owned(),
+                n => format!("{n} changed lines"),
+            };
+            let question = format!("Discard {count} of {path}? This cannot be undone.");
+            self.confirm = Some(PendingRun {
+                command: steps_line(&steps),
+                job: Job::Steps(steps),
+                repos: vec![repo],
+                ask: Some((act.label(false).to_owned(), question)),
+                commit_after: false,
+                pick_after: false,
+                lesson: Some(lines_lesson(act)),
+            });
+            return;
+        }
+        self.run_in_view(steps, lines_lesson(act), AfterRun::Refresh);
+    }
+
+    /// [`App::lines_act`] on the hunk of the act's section that holds the
+    /// line at `at`.
+    pub fn hunk_act(&mut self, act: LinesAct, at: usize) {
+        let Some((_, diff)) = self.section_of(act.section()) else {
+            return;
+        };
+        let lines: BTreeSet<usize> = hunk_lines(&diff, at).into_iter().collect();
+        if lines.is_empty() {
+            self.toast("No hunk here");
+            return;
+        }
+        self.lines_act(act, &lines);
+    }
+
+    /// Pick the line at `at` of `section` of the picked file in the Files
+    /// tab; with `extend` the lines from where the picking started to it.
+    /// A click on the one picked line takes it off again. Only changed
+    /// lines are picked.
+    pub fn pick_section_line(&mut self, section: Section, at: usize, extend: bool) {
+        let Some((path, diff)) = self.section_of(section) else {
+            return;
+        };
+        let changed = changed_lines(&diff);
+        if !changed.contains(&at) {
+            return;
+        }
+        let Some(view) = &mut self.repo_view else {
+            return;
+        };
+        let picked = view
+            .picked_lines
+            .as_ref()
+            .filter(|p| p.path == path && p.section == Some(section));
+        let next = match picked {
+            Some(picked) if extend => {
+                let (from, to) = (picked.anchor.min(at), picked.anchor.max(at));
+                Some(PickedLines {
+                    path,
+                    section: Some(section),
+                    lines: changed
+                        .into_iter()
+                        .filter(|line| (from..=to).contains(line))
+                        .collect(),
+                    anchor: picked.anchor,
+                })
+            }
+            Some(picked) if picked.lines.len() == 1 && picked.lines.contains(&at) => None,
+            _ => Some(PickedLines {
+                path,
+                section: Some(section),
+                lines: BTreeSet::from([at]),
+                anchor: at,
+            }),
+        };
+        view.picked_lines = next;
+    }
+
     /// The ways to check out the commit `hash` of the Graph tab: its
     /// branches, then the commit itself.
     pub fn checkouts_of(&self, hash: &str) -> Vec<Checkout> {
@@ -2830,7 +2999,7 @@ impl<G: Default> App<G> {
         let Some(Ok(details)) = &view.details else {
             return false;
         };
-        view.tab == RepoTab::Commits
+        commit_menu_tab(view.tab)
             && self.can_reset()
             && details.commits.iter().any(|c| c.hash == hash && !c.merge)
     }
@@ -2861,7 +3030,7 @@ impl<G: Default> App<G> {
             RewriteAct::AmendStaged => details.states.values().any(|s| s.staged()),
             RewriteAct::TakeOut => true,
         };
-        fits && view.tab == RepoTab::Commits
+        fits && commit_menu_tab(view.tab)
             && self.can_reset()
             && details.commits.iter().any(|c| c.hash == hash && !c.merge)
     }
@@ -3012,7 +3181,10 @@ impl<G: Default> App<G> {
     /// Commits tab: the branch can be rewritten and the commit is no merge
     /// ([mgit-1064](https://github.com/paxel/multigit/issues/147)).
     pub fn can_take_out(&self, hash: &str) -> bool {
-        self.can_rewrite_commit(RewriteAct::TakeOut, hash)
+        self.repo_view
+            .as_ref()
+            .is_some_and(|v| v.tab == RepoTab::Commits)
+            && self.can_rewrite_commit(RewriteAct::TakeOut, hash)
     }
 
     /// Whether `take_out` is all files of the picked commit `hash`, which
@@ -3100,6 +3272,7 @@ impl<G: Default> App<G> {
                 let (from, to) = (picked.anchor.min(at), picked.anchor.max(at));
                 Some(PickedLines {
                     path: path.to_owned(),
+                    section: None,
                     lines: changed
                         .into_iter()
                         .filter(|line| (from..=to).contains(line))
@@ -3110,6 +3283,7 @@ impl<G: Default> App<G> {
             Some(picked) if picked.lines.len() == 1 && picked.lines.contains(&at) => None,
             _ => Some(PickedLines {
                 path: path.to_owned(),
+                section: None,
                 lines: BTreeSet::from([at]),
                 anchor: at,
             }),
@@ -3341,7 +3515,7 @@ impl<G: Default> App<G> {
         let Some(Ok(details)) = &view.details else {
             return None;
         };
-        if view.tab != RepoTab::Commits || !self.can_reset() {
+        if !commit_menu_tab(view.tab) || !self.can_reset() {
             return None;
         }
         meld_parent(&details.commits, hash)
@@ -3892,6 +4066,16 @@ impl<G: Default> App<G> {
                     return;
                 };
                 if view.selected.as_ref() == Some(&target) {
+                    // Lines picked in the Files tab's sections are places
+                    // in the diff that was shown.
+                    if view.diff.as_ref() != Some(&result)
+                        && view
+                            .picked_lines
+                            .as_ref()
+                            .is_some_and(|p| p.section.is_some())
+                    {
+                        view.picked_lines = None;
+                    }
                     view.diff = Some(result);
                     self.amend_when_read();
                     self.rewrite_when_read();
@@ -4396,15 +4580,21 @@ pub(crate) mod tests {
                     }
                     _ => format!("--- a/{0}\n+++ b/{0}\n-old\n+new", file.path),
                 },
-                // The commit `bbbbcccc` was committed by somebody else.
+                // The commit `bbbbcccc` was committed by somebody else;
+                // `eeeeffff` is a merge.
                 DiffTarget::Commit(hash) => {
                     let committer = if hash == "bbbbcccc" {
                         "Grace Hopper\0grace@example.org"
                     } else {
                         "Ada Lovelace\0ada@example.org"
                     };
+                    let parents = if hash == "eeeeffff" {
+                        "bbbbcccc aaaabbbb"
+                    } else {
+                        "bbbbcccc"
+                    };
                     format!(
-                        "{hash}\0bbbbcccc\0Ada Lovelace\0ada@example.org\0{committer}\x002026-11-12 20:03\0HEAD -> main, tag: v9\0Fix the thing\n\nBecause it was broken.\n\0\0\n:100644 100644 1111111 2222222 M\0src/main.rs\0:000000 100644 0000000 3333333 A\0docs/new.md\x003\t1\tsrc/main.rs\x0012\t0\tdocs/new.md\0"
+                        "{hash}\0{parents}\0Ada Lovelace\0ada@example.org\0{committer}\x002026-11-12 20:03\0HEAD -> main, tag: v9\0Fix the thing\n\nBecause it was broken.\n\0\0\n:100644 100644 1111111 2222222 M\0src/main.rs\0:000000 100644 0000000 3333333 A\0docs/new.md\x003\t1\tsrc/main.rs\x0012\t0\tdocs/new.md\0"
                     )
                 }
                 DiffTarget::CommitFile { path, .. } => {
@@ -5445,6 +5635,102 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn lines_and_hunks_of_the_picked_file_are_staged_and_a_discard_asks_first() {
+        use crate::domain::details::ChangeKind;
+        use crate::domain::staging::{LinesAct, Section, join_sections};
+        let backend = Arc::new(FakeBackend::default());
+        let file = FileChange {
+            path: "a.txt".into(),
+            kind: ChangeKind::Modified,
+        };
+        *backend.details.lock().unwrap() = Some(Details {
+            files: vec![file.clone()],
+            ..Details::default()
+        });
+        let mut app = app_with(backend.clone(), None);
+        app.open_repo_view(Path::new("/x/a"));
+        settle(&mut app, |a| {
+            a.repo_view.as_ref().unwrap().details.is_some()
+        });
+        let unstaged = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n\
+                        @@ -1 +1,3 @@\n one\n+two\n+three\n";
+        let staged = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n\
+                      @@ -1 +1,2 @@\n one\n+zero\n";
+        let view = app.repo_view.as_mut().unwrap();
+        view.selected = Some(DiffTarget::File(file));
+        view.diff = Some(Ok(join_sections(unstaged, staged)));
+        let last_run =
+            |backend: &FakeBackend| backend.runs.lock().unwrap().last().unwrap().1.join(" ");
+        let patch_of =
+            |ran: &str| std::fs::read_to_string(ran.rsplit(' ').next().unwrap()).unwrap();
+
+        // A context line alone is nothing to stage.
+        app.lines_act(LinesAct::Stage, &BTreeSet::from([4]));
+        assert!(backend.runs.lock().unwrap().is_empty());
+        // One added line of the Unstaged section.
+        app.lines_act(LinesAct::Stage, &BTreeSet::from([6]));
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 1);
+        let ran = last_run(&backend);
+        assert!(
+            ran.starts_with("apply --whitespace=nowarn --cached /"),
+            "{ran}"
+        );
+        assert!(patch_of(&ran).ends_with("@@ -1,1 +1,2 @@\n one\n+three\n"));
+        // The hunk of the Staged section the header heads.
+        app.hunk_act(LinesAct::Unstage, 3);
+        // The run reads the file again: the fake's diff has no sections.
+        settle(&mut app, |a| {
+            backend.runs.lock().unwrap().len() == 2
+                && matches!(&a.repo_view.as_ref().unwrap().diff, Some(Ok(d)) if !d.contains('\0'))
+        });
+        let ran = last_run(&backend);
+        assert!(ran.contains("--cached -R"), "{ran}");
+        assert!(patch_of(&ran).ends_with("@@ -1,1 +1,2 @@\n one\n+zero\n"));
+
+        // A discard asks first and runs only then.
+        let view = app.repo_view.as_mut().unwrap();
+        view.diff = Some(Ok(join_sections(unstaged, staged)));
+        app.hunk_act(LinesAct::Discard, 5);
+        let pending = app.confirm.clone().expect("a discard asks");
+        let (heading, question) = pending.ask.unwrap();
+        assert_eq!(heading, "Discard lines");
+        assert!(question.contains("2 changed lines of a.txt"), "{question}");
+        assert_eq!(backend.runs.lock().unwrap().len(), 2, "nothing ran yet");
+        app.confirm_run();
+        settle(&mut app, |_| backend.runs.lock().unwrap().len() == 3);
+        assert!(last_run(&backend).starts_with("apply --whitespace=nowarn -R /"));
+
+        // A cut diff is refused.
+        let long: String = (0..6000).map(|n| format!("+{n}\n")).collect();
+        let cut = crate::domain::details::cut_diff(&format!("@@ -0,0 +1,6000 @@\n{long}"));
+        let view = app.repo_view.as_mut().unwrap();
+        view.diff = Some(Ok(join_sections(&cut, "")));
+        app.lines_act(LinesAct::Stage, &BTreeSet::from([1]));
+        assert!(app.confirm.is_none());
+        assert_eq!(backend.runs.lock().unwrap().len(), 3);
+
+        // Lines picked in the window, by section; a click on the one
+        // picked line takes it off.
+        let view = app.repo_view.as_mut().unwrap();
+        view.diff = Some(Ok(join_sections(unstaged, staged)));
+        app.pick_section_line(Section::Unstaged, 5, false);
+        app.pick_section_line(Section::Unstaged, 6, true);
+        let picked = app
+            .repo_view
+            .as_ref()
+            .unwrap()
+            .picked_lines
+            .clone()
+            .unwrap();
+        assert_eq!(picked.section, Some(Section::Unstaged));
+        assert_eq!(picked.lines, BTreeSet::from([5, 6]));
+        app.pick_section_line(Section::Staged, 4, false);
+        app.pick_section_line(Section::Staged, 5, false);
+        app.pick_section_line(Section::Staged, 5, false);
+        assert_eq!(app.repo_view.as_ref().unwrap().picked_lines, None);
+    }
+
+    #[test]
     fn a_commit_is_written_in_its_dialog_and_a_failure_keeps_the_message() {
         use crate::domain::details::ChangeKind;
         use crate::domain::staging::FileState;
@@ -5563,7 +5849,8 @@ pub(crate) mod tests {
             a.repo_view.as_ref().unwrap().details.is_some()
         });
 
-        // Only the Commits tab has a commit to amend: the newest.
+        // Only the Commits and Branches tabs have a commit to amend: the
+        // newest.
         app.switch_repo_tab(RepoTab::Reflog);
         assert_eq!(app.amendable(), None);
         app.switch_repo_tab(RepoTab::Commits);
@@ -6045,7 +6332,7 @@ pub(crate) mod tests {
             a.repo_view.as_ref().unwrap().details.is_some()
         });
 
-        // Only in the Commits tab.
+        // Only in the Commits and Branches tabs.
         read_as(&mut app, on_main());
         app.switch_repo_tab(RepoTab::Reflog);
         assert!(!app.can_rewrite_commit(Reword, "aaaa1111"));
@@ -6257,7 +6544,7 @@ pub(crate) mod tests {
             a.repo_view.as_ref().unwrap().details.is_some()
         });
 
-        // Only in the Commits tab, and not in a rebase.
+        // Only in the Commits and Branches tabs, and not in a rebase.
         read_as(&mut app, on_main());
         app.switch_repo_tab(RepoTab::Reflog);
         assert!(!app.can_meld("aaaa1111"));
@@ -6475,7 +6762,7 @@ pub(crate) mod tests {
             a.repo_view.as_ref().unwrap().details.is_some()
         });
 
-        // Only in the Commits tab, and not in a rebase.
+        // Only in the Commits and Branches tabs, and not in a rebase.
         read_as(&mut app, on_main());
         app.switch_repo_tab(RepoTab::Reflog);
         assert!(!app.can_rewrite_commit(AmendStaged, "aaaa1111"));
@@ -6923,11 +7210,16 @@ pub(crate) mod tests {
             a.repo_view.as_ref().unwrap().details.is_some()
         });
 
-        // Only in the Commits tab, where a clean repository opens.
+        // Only in the Commits tab, and in Branches, where a clean
+        // repository opens, for a commit the Commits tab lists
+        // ([mgit-1093](https://github.com/paxel/multigit/issues/178)).
         read_as(&mut app, on_main());
         app.switch_repo_tab(RepoTab::Reflog);
         assert!(!app.can_revert("aaaa1111"));
         app.revert("aaaa1111");
+        app.switch_repo_tab(RepoTab::Branches);
+        assert!(app.can_revert("aaaa1111"));
+        assert!(!app.can_revert("12345678"));
         app.switch_repo_tab(RepoTab::Commits);
 
         // Not in a rebase, and not without a branch.
@@ -7085,11 +7377,12 @@ pub(crate) mod tests {
         // through tabs and picks.
         assert_eq!(
             view(&app).tab,
-            RepoTab::Commits,
-            "no changes known: history"
+            RepoTab::Branches,
+            "no changes known: branches"
         );
         let commit = DiffTarget::Commit("aaaa".into());
         let one = DiffTarget::File(file("one.rs"));
+        app.switch_repo_tab(RepoTab::Commits);
         app.select_in_repo_view(commit.clone());
         app.switch_repo_tab(RepoTab::Files);
         assert_eq!(
@@ -7104,7 +7397,8 @@ pub(crate) mod tests {
         settle(&mut app, |a| view(a).diff.is_some());
         app.switch_repo_tab(RepoTab::Files);
         assert_eq!(view(&app).selected, Some(one.clone()));
-        // Commits+aaaa, Files, Files+one, Commits+aaaa, Files+one.
+        // Branches, Commits, Commits+aaaa, Files, Files+one, Commits+aaaa,
+        // Files+one.
         assert!(!view(&app).trail.can_forward());
         app.repo_view_back();
         assert_eq!(
@@ -7133,7 +7427,7 @@ pub(crate) mod tests {
         for _ in 0..9 {
             app.repo_view_back();
         }
-        assert_eq!(view(&app).tab, RepoTab::Commits);
+        assert_eq!(view(&app).tab, RepoTab::Branches);
         assert!(!view(&app).trail.can_back());
         app.repo_view_forward();
 
@@ -7228,6 +7522,90 @@ pub(crate) mod tests {
         app.close_repo_view();
         app.open_repo_view(Path::new("/x/a"));
         assert!(!app.repo_view.as_ref().unwrap().tree);
+    }
+
+    #[test]
+    fn a_parent_is_marked_in_the_list_after_more_pages_or_else_in_the_graph() {
+        use crate::domain::graph::{GraphCommit, GraphRef, RefKind};
+        let backend = Arc::new(FakeBackend::default());
+        *backend.details.lock().unwrap() = Some(Details::default());
+        *backend.log_length.lock().unwrap() = 1500;
+        *backend.branches.lock().unwrap() = Some(branches_data());
+        let hash = |i: usize| fake_commit(i).hash;
+        let commit = |hash: &str, parent: &str| GraphCommit {
+            hash: hash.into(),
+            parents: vec![parent.into()],
+            author: "Ada".into(),
+            subject: "s".into(),
+        };
+        // The far parent sits in the middle of a folded run of the graph.
+        *backend.graph.lock().unwrap() = Some(GraphData {
+            commits: vec![
+                commit("tip", "p1"),
+                commit("p1", &hash(1450)),
+                commit(&hash(1450), "p3"),
+                commit("p3", "p4"),
+            ],
+            refs: vec![GraphRef {
+                name: "main".into(),
+                kind: RefKind::Local,
+                hash: "tip".into(),
+                time: 0,
+            }],
+            hidden: 0,
+            cut: false,
+        });
+        let mut app = app_with(backend.clone(), None);
+        let view = |app: &App| app.repo_view.clone().unwrap();
+        let commits = |app: &App| view(app).details.unwrap().unwrap().commits.len();
+        let picked = |i: usize| Some(DiffTarget::Commit(hash(i)));
+        app.open_repo_view(Path::new("/x/a"));
+        settle(&mut app, |a| {
+            view(a).details.is_some() && matches!(view(a).branches.log, Some(Ok(_)))
+        });
+
+        // Branches: a parent of the middle column is marked there; the tab
+        // stays.
+        assert_eq!(view(&app).tab, RepoTab::Branches);
+        app.go_to_parent("main");
+        assert_eq!(view(&app).tab, RepoTab::Branches);
+        assert_eq!(view(&app).selected, Some(DiffTarget::Commit("main".into())));
+        assert_eq!(view(&app).reveal.as_deref(), Some("main"));
+
+        // Commits: a listed parent is marked in the list.
+        app.switch_repo_tab(RepoTab::Commits);
+        assert_eq!(commits(&app), 100);
+        app.go_to_parent(&hash(5));
+        assert_eq!(view(&app).selected, picked(5));
+        assert_eq!(view(&app).reveal, Some(hash(5)));
+        // One not read yet: the list reads on until it holds it.
+        app.go_to_parent(&hash(250));
+        assert!(view(&app).seek.is_some());
+        settle(&mut app, |a| {
+            view(a).seek.is_none() && !view(a).loading_commits
+        });
+        assert_eq!(commits(&app), 300);
+        assert_eq!(view(&app).tab, RepoTab::Commits);
+        assert_eq!(view(&app).selected, picked(250));
+        assert_eq!(view(&app).reveal, Some(hash(250)));
+        // Past the pages it may read: the Graph tab, with the parent marked
+        // and its folded run unfolded.
+        app.go_to_parent(&hash(1450));
+        settle(&mut app, |a| view(a).tab == RepoTab::Graph);
+        assert_eq!(commits(&app), 300 + parents::SEEK_PAGES * 100);
+        settle(&mut app, |a| view(a).graph.is_some());
+        assert_eq!(view(&app).selected, picked(1450));
+        assert_eq!(view(&app).reveal, Some(hash(1450)));
+        assert!(view(&app).graph_open.contains("p1"));
+        // Back goes to where the parent was gone to from.
+        app.repo_view_back();
+        assert_eq!(view(&app).tab, RepoTab::Commits);
+
+        // A parent the middle column of Branches does not hold: the graph.
+        app.switch_repo_tab(RepoTab::Branches);
+        app.go_to_parent("p3");
+        assert_eq!(view(&app).tab, RepoTab::Graph);
+        assert_eq!(view(&app).selected, Some(DiffTarget::Commit("p3".into())));
     }
 
     #[test]
@@ -7438,9 +7816,11 @@ refs/remotes/origin/done\td\t100\t\t\t\n";
         let mut app = app_with(backend.clone(), None);
         let view = |app: &App| app.repo_view.clone().unwrap();
         app.open_repo_view(Path::new("/x/a"));
-        settle(&mut app, |a| view(a).details.is_some());
-        assert_eq!(view(&app).branches.data, None, "nobody looked yet");
-        app.switch_repo_tab(RepoTab::Branches);
+        assert_eq!(
+            view(&app).tab,
+            RepoTab::Branches,
+            "a clean repository opens on its branches"
+        );
         settle(&mut app, |a| matches!(view(a).branches.log, Some(Ok(_))));
         // The checked-out branch and the remote of its upstream come first.
         assert_eq!(
@@ -7454,16 +7834,17 @@ refs/remotes/origin/done\td\t100\t\t\t\n";
             *backend.branch_logs.lock().unwrap(),
             ["main", "origin/done"]
         );
-        // A commit of the middle column takes the right column's place
-        // until Esc, and outlives a reload.
+        // A commit of the middle column outlives a reload and another
+        // remote picked over it.
+        let commit = Some(DiffTarget::Commit("origin/done".into()));
         app.select_in_repo_view(DiffTarget::Commit("origin/done".into()));
-        assert!(app.branch_commit_shown());
+        assert_eq!(view(&app).selected, commit);
         app.refresh_repo_view();
         settle(&mut app, |_| backend.branch_logs.lock().unwrap().len() == 3);
         app.handle_events();
-        assert!(app.branch_commit_shown());
-        app.close_branch_commit();
-        assert!(!app.branch_commit_shown());
+        assert_eq!(view(&app).selected, commit);
+        app.pick_remote("origin");
+        assert_eq!(view(&app).selected, commit);
 
         // The menus' entries run their git commands in the repository.
         app.branch_act(BranchAct::FastForward("topic".into()));

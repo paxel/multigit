@@ -14,7 +14,7 @@ use ratatui::crossterm::event::{
 };
 
 /// Two clicks on the same row within this time are a double click.
-const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(400);
+pub const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// A key press.
 pub fn on_key(app: &mut App, key: KeyEvent) {
@@ -25,8 +25,13 @@ pub fn on_key(app: &mut App, key: KeyEvent) {
         app.gui.quit = true;
         return;
     }
+    if app.gui.help && app.gui.help_typing {
+        help_filter_key(app, key);
+        return;
+    }
     if app.gui.help {
-        // The scroll keys scroll it, any other closes it; `q` still quits.
+        // The scroll keys scroll it, `/` filters it, any other closes it;
+        // `q` still quits.
         let scroll = &mut app.gui.help_scroll;
         match key.code {
             KeyCode::Char('j') | KeyCode::Down => *scroll = scroll.saturating_add(1),
@@ -35,9 +40,11 @@ pub fn on_key(app: &mut App, key: KeyEvent) {
                 *scroll = scroll.saturating_add(usize::from(u16::MAX));
             }
             KeyCode::PageUp | KeyCode::Char('g') | KeyCode::Home => *scroll = 0,
+            KeyCode::Char('/') => app.gui.help_typing = true,
             _ => {
                 app.gui.help = false;
                 app.gui.help_scroll = 0;
+                app.gui.help_filter.clear();
                 if key.code != KeyCode::Char('q') {
                     return;
                 }
@@ -206,6 +213,37 @@ fn board_key(app: &mut App, key: KeyEvent) {
     }
 }
 
+/// A key while the help's filter has the keys: typed text filters the
+/// lines, Enter and Esc leave the filter and keep its text, as on the
+/// board, and the arrows (the wheel too) still scroll
+/// ([mgit-1086](https://github.com/paxel/multigit/issues/171)).
+fn help_filter_key(app: &mut App, key: KeyEvent) {
+    let gui = &mut app.gui;
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    match key.code {
+        KeyCode::Enter | KeyCode::Esc => gui.help_typing = false,
+        KeyCode::Down => gui.help_scroll = gui.help_scroll.saturating_add(1),
+        KeyCode::Up => gui.help_scroll = gui.help_scroll.saturating_sub(1),
+        KeyCode::PageDown => {
+            gui.help_scroll = gui.help_scroll.saturating_add(usize::from(u16::MAX))
+        }
+        KeyCode::PageUp => gui.help_scroll = 0,
+        KeyCode::Backspace => {
+            gui.help_filter.pop();
+            gui.help_scroll = 0;
+        }
+        KeyCode::Char('u') if ctrl => {
+            gui.help_filter.clear();
+            gui.help_scroll = 0;
+        }
+        KeyCode::Char(c) if !ctrl => {
+            gui.help_filter.push(c);
+            gui.help_scroll = 0;
+        }
+        _ => {}
+    }
+}
+
 fn filter_key(app: &mut App, key: KeyEvent) {
     match key.code {
         KeyCode::Enter | KeyCode::Esc => return,
@@ -337,6 +375,11 @@ pub fn on_mouse(app: &mut App, mouse: MouseEvent) {
         return;
     }
     if app.repo_view.is_some() {
+        // A press in the right pane clicks on its release, unless it was a
+        // drag that selects ([mgit-1097](https://github.com/paxel/multigit/issues/182)).
+        let Some(mouse) = super::selection::mouse(app, mouse) else {
+            return;
+        };
         if let MouseEventKind::Down(button) = mouse.kind {
             // Only the view's top takes keys by a click. With the keys in
             // the pane such a click takes them back first, as Tab does, and

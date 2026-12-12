@@ -56,6 +56,17 @@ reason = """Scorecard counts only pull requests merged with SAST; the first comm
 repository were pushed directly. CodeQL and SonarQube Cloud run on every push and pull \
 request, and the finding clears once changes arrive through pull requests."""
 
+# Scorecard reads Cargo.lock against OSV without osv-scanner.toml: the four advisories it
+# reports are the unmaintained crates osv-scanner.toml accepts, with the same date.
+[[IgnoredAlerts]]
+tool = "Scorecard"
+rule = "VulnerabilitiesID"
+ignoreUntil = 2027-05-10
+reason = """RUSTSEC-2026-0192 (ttf-parser) and RUSTSEC-2026-0370, -0371, -0372 (zvariant, \
+zbus_names, zvariant_derive) say the crates are unmaintained and describe no vulnerability. \
+They come only through eframe's title bar and egui's accessibility; osv-scanner.toml gives \
+the reasons per crate. No update removes them until egui moves to zbus 6."""
+
 # A Dart repository: Scorecard knows no Dart fuzzer, so the weekly run of fuzz.yml with
 # stack: dart still scores 0. Uncomment it where fuzz.yml uses the dart stack, with a review
 # date six months ahead.

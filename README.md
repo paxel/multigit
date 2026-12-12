@@ -121,12 +121,25 @@ view of that repository over the board. It has six tabs, and
 **Back** and **Forward** step through what was looked at:
 
 - **Files**, where the view opens when the repository has changes: the
-  changed files as a tree with folders that fold, or as a flat list in
-  git's order when **Tree** over the list is switched off. Each file is
+  changed files as a tree with folders that fold with a click on their
+  arrow or a double click (a single click on a folder only selects it,
+  [mgit-1089](https://github.com/paxel/multigit/issues/174)), or as a flat
+  list in git's order when **Tree** over the list is switched off. Each file is
   listed once, with git's two letters for it, colored as lazygit colors
   them: the first for what is staged (green), the second for what is not
-  (red), `??` for a new file. A picked file shows its content when it is
-  new, what is gone when it was deleted, and its diff otherwise. The box
+  (red), `??` for a new file. A picked file shows two sections, git's diff
+  of what is not staged (**Unstaged**) over that of what is (**Staged**);
+  a section without changes is left out
+  ([mgit-1091](https://github.com/paxel/multigit/issues/176)). A click
+  picks a changed line, Shift+click the lines up to it; Space stages the
+  picked lines of Unstaged or unstages those of Staged, `d` discards
+  picked lines of Unstaged after asking, and a right click on a line offers
+  **Stage lines** (**Unstage lines**), **Stage hunk** (**Unstage hunk**),
+  **Discard lines**, **Discard hunk**, **Copy lines** (or **Copy all**)
+  and **Edit**. A drag selects text and copies it when the button is let
+  go, and `y` copies it, as in the Commits tab. A diff too long to be
+  shown whole is staged by the file's row only, and the lines of a file
+  git does not track yet are staged as a new file with just them. The box
   before a file or folder stages it, or unstages it when all of it is
   staged; a right click on it offers **Stage**, **Unstage**, **Discard all
   changes** and **Discard unstaged changes**, and a discard asks first.
@@ -135,16 +148,22 @@ view of that repository over the board. It has six tabs, and
   the Settings (`{file}` in it stands for the file, else the file comes
   last), or without one in the system's program for it.
 - **Branches** ([mgit-1069](https://github.com/paxel/multigit/issues/153)),
-  in three columns. On the left the local branches, by name, the
+  where the view opens when the repository is clean
+  ([mgit-1087](https://github.com/paxel/multigit/issues/172)), in three
+  columns. On the left the local branches, by name, the
   checked-out one first (marked `(dirty)` while the working tree has
-  changes or an operation is stopped) and the others newest first. Each
+  changes or an operation is stopped; a click on `(dirty)` goes to the
+  Files tab, [mgit-1092](https://github.com/paxel/multigit/issues/177))
+  and the others newest first. Each
   shows lazygit's arrows for unpushed and unpulled commits (`⬆2⬇1`, or
   `gone`) and is green with an upstream, blue when the same name is on more
   than one remote, and red without upstream. `⚠` marks the main branch (the
   default branch of the remote, what `origin/HEAD` names) and `♻` a branch
   merged into it. In the middle the commits of the picked branch, each a
-  row with the graph's lanes in front; a click on one shows it in place of
-  the right column, and **Back to origin** or Esc brings that back. On the
+  row with the graph's lanes in front; a click on one shows it on the
+  bottom two thirds of the right column
+  ([mgit-1094](https://github.com/paxel/multigit/issues/179)), which says
+  "Pick a commit to see it." while none is picked. On the top third of the
   right the remote branches of one remote, newest first, green when a
   local branch tracks them and red when none does, with the same signs. Its
   heading **Remote: origin** picks another remote, adds one (a name and a
@@ -167,18 +186,27 @@ view of that repository over the board. It has six tabs, and
     (when the checked-out branch tracks it), **Merge into current**,
     **Rebase current onto** it, **Set as upstream of current**, **Delete on
     the remote…** (`push <remote> --delete`, after asking) and **Copy
-    name**.
+    name**;
+  - a commit in the middle: the menu of a commit of the Commits tab
+    ([mgit-1093](https://github.com/paxel/multigit/issues/178)), the
+    rewrites (amend, revert, reword, drop, fixup, amend with staged) for a
+    commit of the checked-out branch's history that the Commits tab has
+    read.
 
   The entries that change the checked-out branch are offered while a
   branch is checked out and no operation is stopped; a rebase or merge
   that stops on a conflict is continued or aborted as below.
-- **Commits**, where it opens when the repository is clean: the history of
+- **Commits**: the history of
   the current branch, a row for each commit with the author's initials, the
   short hash, the tags on it, the title and the age. It reads on when scrolled to its end. A
   picked commit shows its hash, author, date, whole message and the branches
   and tags on it, and a click on one of these but the message copies it;
   it names the committer when that is not the author, and its parents, where
-  a click goes to that commit. Below that, the files it changed with the
+  a click goes to that commit and moves the list's mark to it, in Branches
+  and Commits alike; the Commits list reads on for it first, up to ten more
+  pages, and a parent the list does not hold is marked in the Graph tab,
+  its folded run unfolded
+  ([mgit-1095](https://github.com/paxel/multigit/issues/180)). Below that, the files it changed with the
   lines added and removed, and a click on a file shows what the commit did
   to it; **edit** next to a file opens today's copy in the working tree.
 - **Graph**: all local and remote branches as a graph of the commits that
@@ -370,7 +398,13 @@ commit) copies and does not open.
 A right click on text in the right pane (a commit message, a diff, the
 content of a file) and on the output of a command in the output panel opens a
 menu: **Copy** copies the marked text and leaves it marked, **Copy all**
-copies the whole text, the lines that are not on screen included.
+copies the whole text, the lines that are not on screen included. In the
+right pane of the Commits tab, and in the commit pane of the Branches tab
+([mgit-1096](https://github.com/paxel/multigit/issues/181)), text marked
+with a drag is copied when the
+button is let go, and `y` copies the marked text, or all of the pane while
+nothing is marked
+([mgit-1097](https://github.com/paxel/multigit/issues/182)).
 
 ## Favorites
 
@@ -577,7 +611,9 @@ CI chips after the remote; the row's menu (`x`) copies their links. Statuses
 refresh and fetches run as in the window; Autofetch is a line in Settings. No sounds and no music play in
 the terminal.
 
-Plain keys act on the board; `?` shows them all:
+Plain keys act on the board; `?` shows them (in the repository view it
+shows the keys all tabs share and those of the open tab, the right side's
+first while it has the keys):
 
 | Key               | Action                                                 |
 |-------------------|--------------------------------------------------------|
@@ -638,15 +674,27 @@ over SSH. Terminals that do not support it copy nothing; in tmux it takes
 
 The repository view fills the terminal: the list on the left, what is
 picked in it on the right. `1` to `6` pick the tabs Files, Branches,
-Commits, Graph, Stash and Reflog, `[` and `]` are Back and Forward, `j`/`k` and Enter (or a click) move
+Commits, Graph, Stash and Reflog, `<` and `>` step back and forward
+through what was looked at, `j`/`k` and Enter (or a click) move
 and pick, `J`/`K` and PgDn/PgUp scroll the right side, `r` reads the
-repository again, `y` copies all of the right side, and Esc or `q` closes
-it. The Branches tab has its three columns side by side: Tab and Shift+Tab
-go from one to the next, `j`/`k` move in the one that has the keys, Enter
-shows the branch's commits or the commit, Space (or a right click) opens
-the row's menu as in the window, `o` (or a click on the remote's name)
-lists the remotes to pick, add (`name URL` in one line) or remove, and Esc
-takes a shown commit away before it closes the view. The arrows there are
+repository again, `y` copies what is selected in the right side, or all
+of it, and Esc or `q` goes
+back to the board. Esc first cancels what is open on top of the view (a
+menu, a dialog, a text entry, picking the commit to amend into, lines
+selected or picked in the right side) and else goes back to the board, from the right
+side and with a shown commit in Branches too
+([mgit-1090](https://github.com/paxel/multigit/issues/175)). The Branches tab has its three columns side by side, the right one
+split: the remote branches on its top third, the picked commit's pane
+below them ([mgit-1094](https://github.com/paxel/multigit/issues/179)).
+Tab and Shift+Tab go from one column to the next and, after the remote
+branches, to the commit's pane, where the keys and the wheel work as in the
+right side of the other tabs; `j`/`k` move in the one that has the keys, Enter
+shows the branch's commits or the commit, Space checks out the branch
+under the cursor (a remote branch as its menu's **Checkout** does; nothing
+on the checked-out branch or a commit,
+[mgit-1088](https://github.com/paxel/multigit/issues/173)), `x` (or a right
+click) opens the row's menu as in the window, `o` (or a click on the remote's name)
+lists the remotes to pick, add (`name URL` in one line) or remove. The arrows there are
 `↑` and `↓`. `f` fetches, `u` pulls and `U` pushes, as **Fetch**, **Pull** and
 **Push** do in the window: the questions are menus, and `U push` reads
 `U force push` on a branch that has parted from its upstream. `m` (or a
@@ -654,9 +702,12 @@ click on `m buttons` in the line on top) lists the card
 buttons: a digit runs the button of that number in this repository, Enter
 the picked one, and the view reads the repository again when it is done.
 In the Commits tab the history reads on at its end; for a picked commit
-`c` lists its hash, author, mail, date, message and names to copy, `p` its
-parents to go to, and Tab gives the keys to the right side, where Enter
-unfolds what the commit did to a file (Tab or Esc gives them back). The
+`c` lists its hash, author, mail, date, message and names to copy, `p` goes
+to its parent, the list's cursor with it (a merge lists its parents to pick
+from; a parent the list does not hold is marked in the Graph tab, as a
+click on it does in the window,
+[mgit-1095](https://github.com/paxel/multigit/issues/180)), and Tab gives the keys to the right side, where Enter
+unfolds what the commit did to a file (Tab gives them back). The
 Graph tab draws the lanes with line characters; Enter on a folded run
 unfolds it, and on the line of hidden old remote branches shows them; `o`
 or a right click on a commit offers its checkouts. `a` on a commit starts
@@ -690,24 +741,43 @@ and `X` aborts it after asking; `d` and the right click on a file in
 conflict offer the two **Take …** entries of the window too.
 `` ` `` switches the file lists between tree and flat. In the Files tab
 Space stages or unstages the file or folder, `d` offers the two discards,
-and a right click opens the same menu as in the window; `c` opens the
+and a right click opens the same menu as in the window. In its right pane
+(Tab gives it the keys, a click on a line puts the cursor there) Space
+stages the lines selected with Shift+Up and Shift+Down in **Unstaged**, or
+unstages them in **Staged**, and with none selected the hunk under the
+cursor; `d` discards them (or the hunk) in **Unstaged** after asking, and a
+right click offers **Stage lines**, **Stage hunk**, **Discard lines**,
+**Discard hunk** (in **Staged** the two unstage entries), **Copy** and
+**Edit in $EDITOR** ([mgit-1091](https://github.com/paxel/multigit/issues/176)); `c` opens the
 commit box, where Ctrl+S (or Enter three times at the end) commits. In the
 Stash tab Space applies the picked stash, `P` pops it and `d` drops it.
 `e` edits the picked file in the terminal: in the editor of the Settings,
-else `$VISUAL` or `$EDITOR`, else `vi`; multigit comes back when it ends. To copy a part, mark it with the terminal's own selection (Shift and drag
-where the terminal leaves the mouse to multigit).
+else `$VISUAL` or `$EDITOR`, else `vi`; multigit comes back when it ends.
+In the right pane of the Commits and Files tabs, and in the commit pane of
+the Branches tab ([mgit-1096](https://github.com/paxel/multigit/issues/181)),
+a mouse drag selects characters from
+where it starts to where it ends, across lines as in an editor, shows them
+reversed and copies them when the button is let go; a click without a drag
+does what it always did. Shift+Up and Shift+Down select whole lines, `y`
+copies the selection (else the whole pane), a right click offers **Copy**,
+which does the same, and Esc lets the selection go
+([mgit-1097](https://github.com/paxel/multigit/issues/182)). Elsewhere, mark
+a part with the terminal's own selection (Shift and drag where the terminal
+leaves the mouse to multigit).
 
 The view takes the mouse like the board: whatever names a key takes a click
-that does what the key does. The tab names pick their tab and `[ back` and
-`] forward` step; on the line above them are `r refresh`, `f fetch`,
+that does what the key does. The tab line starts with `[back(esc)]`, which
+goes back to the board, and `[<]` and `[>]`, which step back and forward;
+the tab names pick their tab; on the line above them are `r refresh`, `f fetch`,
 `u pull` and `U push`, `m buttons`, the switch between
 tree and flat (`` ` flat `` or `` ` tree ``, what a click gives), `c commit`
 and `a amend into` in the Files tab, `C continue`, `S skip` and `X abort` while an operation is
-stopped, `Esc close`, Tab and `y copy` (with the keys in the
-right side Tab and Esc give them back, and say so). In the right side of a
+stopped, `Esc cancel` while the commit to amend into is picked, Tab and
+`y copy` (with the keys in the right side Tab gives them back, and says
+so). In the right side of a
 picked commit a click on a file unfolds what the commit did to it and gives
 that side the keys (a folder folds), a click on a parent goes to that
-commit (one on `(p goes there)` lists the parents), and a click on the hash, the author, the mail address, the date or a
+commit (one on `(p goes there)` does what `p` does), and a click on the hash, the author, the mail address, the date or a
 branch or tag name copies it. A right click on a row of Commits or Reflog
 offers **Apply to repositories…**, **Copy…** and **Go to parent…**, as `a`,
 `c` and `p` do, and on the newest commit of Commits **Amend…**, as `A`
@@ -720,7 +790,11 @@ Graph `T` (or **Tags…** in its menu) lists its tag entries as in the
 window; **Set tag…** takes the name and then the message in one line
 (`v1.2.0 First release`, or the name alone for a lightweight tag) and,
 with a remote, asks whether the tag goes there too. In the Branches tab
-the tag entries are in the menus of the branches and the commits.
+the tag entries are in the menus of the branches, and a commit of the
+middle column has the menu of a commit of Commits, `x` opening it too
+([mgit-1093](https://github.com/paxel/multigit/issues/178)); the keys of
+those entries (`c`, `p`, `A`, `V`, `W`, `D`, `F`, `M`, `R`, `T`) act on the
+commit under the cursor while the middle column has the keys.
 The wheel scrolls the list or the right side, whichever lies under the
 pointer, and at the end of the Commits list the history reads on. A click in
 the list gives the keys back to it.
@@ -729,7 +803,9 @@ A box over the screen takes the mouse: the question before a command runs,
 a prompt, the commit box, the form for a favorite and the help. The keys a
 box names (**Enter runs**, **Esc cancels**, …) can be clicked, as can the
 form's ◀ and ▶; a click beside the box does nothing and reaches nothing
-under it. The wheel scrolls the help and a click on it closes it. While the
+under it. The wheel scrolls the help and a click on it closes it. In the
+help `/` filters its lines by what is typed, case ignored; Enter or Esc (or
+a click) leaves the filter and keeps it. While the
 filter field or the command line has the keys, only what it shows itself
 takes a click: its Enter and Esc, the filter's `x`, and a row of the
 completion or history list, which accepts that row.
@@ -945,7 +1021,7 @@ To build the bundle yourself:
 
 ```sh
 cargo build --release
-packaging/macos/bundle.sh target/release/multigit 1.0.0 .
+packaging/macos/bundle.sh target/release/multigit 1.1.0 .
 ```
 
 ### Scoop (Windows x86_64)

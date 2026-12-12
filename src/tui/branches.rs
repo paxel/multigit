@@ -1,18 +1,19 @@
 //! The Branches tab in the terminal
 //! ([mgit-1069](https://github.com/paxel/multigit/issues/153)): three
 //! columns, the local branches, the commits of the picked branch, and the
-//! remote branches of one remote or the picked commit. Tab moves between
-//! the columns.
+//! remote branches of one remote over the picked commit
+//! ([mgit-1094](https://github.com/paxel/multigit/issues/179)). Tab moves
+//! between the columns and then to the commit's pane.
 
 use super::App;
 use super::actions::{Action, copy};
 use super::graph::{gutter, lane_color};
-use super::repo::MouseAt;
+use super::repo::{MouseAt, Pick, ViewRow, draw_pane, full_commit_menu, pane_wheel, revealed_at};
 use super::state::Mode;
 use super::widgets::{Item, Menu};
 use crate::app::BranchPick;
 use crate::domain::branches::{BranchAct, BranchEntry, Tint, sign};
-use crate::domain::details::DiffTarget;
+use crate::domain::details::{DiffTarget, RepoTab};
 use crate::domain::graph::{GraphRow, LabelKind, RowKind, labels, unfolded_rows};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
@@ -260,12 +261,49 @@ fn menu_of(app: &App, target: &Target) -> Option<Menu> {
             }
             Some(menu)
         }
-        Target::Commit(hash) => {
-            let short: String = hash.chars().take(10).collect();
-            let items = super::actions::tag_items(app, hash);
-            Some(Menu::new(format!("tags of {short}"), items))
-        }
+        // The full menu of a commit of the Commits tab
+        // ([mgit-1093](https://github.com/paxel/multigit/issues/178)).
+        Target::Commit(hash) => Some(full_commit_menu(app, &commit_view_row(hash), hash)),
         Target::Nothing => None,
+    }
+}
+
+/// Open the menu of a row. A commit is picked first, as a right click in
+/// the Commits tab does: what Copy and Go to parent offer is the picked
+/// commit's.
+fn open_menu(app: &mut App, target: &Target) {
+    if let Target::Commit(hash) = target {
+        let picked = app.repo_view.as_ref().and_then(|v| v.selected.as_ref())
+            == Some(&DiffTarget::Commit(hash.clone()));
+        if !picked {
+            pick(app, target);
+        }
+    }
+    if let Some(menu) = menu_of(app, target) {
+        app.gui.mode = Mode::Menu(menu);
+    }
+}
+
+/// A commit as a row of the view's lists, for what asks about one.
+fn commit_view_row(hash: &str) -> ViewRow {
+    ViewRow {
+        line: Line::default(),
+        pick: Pick::Select(DiffTarget::Commit(hash.to_owned())),
+    }
+}
+
+/// The commit under the middle column's cursor while that column has the
+/// keys: the one the keys of a commit act on, as on the row under the
+/// cursor in the Commits tab.
+pub fn commit_row(app: &App) -> Option<ViewRow> {
+    if app.gui.branch_column != COMMITS {
+        return None;
+    }
+    let all = rows(app, COMMITS);
+    let at = cursor(app, COMMITS, all.len());
+    match &all.get(at)?.target {
+        Target::Commit(hash) => Some(commit_view_row(hash)),
+        _ => None,
     }
 }
 
@@ -325,6 +363,31 @@ pub fn act(app: &mut App, act: BranchAct) {
     }
 }
 
+/// Space on a row ([mgit-1088](https://github.com/paxel/multigit/issues/173)):
+/// switch to a local branch, check out a remote one as its menu's first
+/// entry does. The checked-out branch and a commit take nothing.
+fn check_out(app: &mut App, target: &Target) {
+    match target {
+        Target::Local(name) => {
+            let current = app
+                .branches_data()
+                .and_then(|d| d.local(name))
+                .is_some_and(|b| b.current);
+            if !current {
+                act(app, BranchAct::Checkout(name.clone()));
+            }
+        }
+        Target::Remote(name) => act(app, BranchAct::CheckoutRemote(name.clone())),
+        Target::Commit(_) | Target::Nothing => {}
+    }
+}
+
+/// Give the commit's pane the keys, its cursor on its first row.
+fn to_pane(app: &mut App) {
+    app.gui.pane_focus = true;
+    app.gui.pane_cursor = 0;
+}
+
 /// A key in the Branches tab; `false` leaves it to the view.
 pub fn key(app: &mut App, key: KeyEvent) -> bool {
     let column = app.gui.branch_column.min(REMOTE);
@@ -332,9 +395,12 @@ pub fn key(app: &mut App, key: KeyEvent) -> bool {
     let at = cursor(app, column, all.len());
     let last = all.len().saturating_sub(1);
     match key.code {
-        KeyCode::Esc if app.branch_commit_shown() => app.close_branch_commit(),
-        KeyCode::Tab => app.gui.branch_column = column.saturating_add(1) % 3,
-        KeyCode::BackTab => app.gui.branch_column = column.saturating_add(2) % 3,
+        // The commit's pane comes after the right column and before the
+        // left one.
+        KeyCode::Tab if column == REMOTE => to_pane(app),
+        KeyCode::BackTab if column == LOCAL => to_pane(app),
+        KeyCode::Tab => app.gui.branch_column = column.saturating_add(1),
+        KeyCode::BackTab => app.gui.branch_column = column.saturating_sub(1),
         KeyCode::Char('j') | KeyCode::Down => {
             set_cursor(app, column, at.saturating_add(1).min(last))
         }
@@ -347,8 +413,13 @@ pub fn key(app: &mut App, key: KeyEvent) -> bool {
             }
         }
         KeyCode::Char(' ') => {
-            if let Some(menu) = all.get(at).and_then(|row| menu_of(app, &row.target)) {
-                app.gui.mode = Mode::Menu(menu);
+            if let Some(row) = all.get(at) {
+                check_out(app, &row.target.clone());
+            }
+        }
+        KeyCode::Char('x') => {
+            if let Some(row) = all.get(at) {
+                open_menu(app, &row.target.clone());
             }
         }
         KeyCode::Char('o') => app.gui.mode = Mode::Menu(remote_menu(app)),
@@ -357,9 +428,28 @@ pub fn key(app: &mut App, key: KeyEvent) -> bool {
     true
 }
 
-/// A click, right click or wheel in one of the columns; `false` when the
-/// pointer is in none.
+/// Whether column `x` of a local branch's row is on the `(dirty)` at its
+/// end ([mgit-1092](https://github.com/paxel/multigit/issues/177)).
+fn on_dirty(row: &Row, x: usize) -> bool {
+    const DIRTY: &str = "(dirty)";
+    let end = row.line.width();
+    row.line.to_string().ends_with(DIRTY) && (end.saturating_sub(DIRTY.len())..end).contains(&x)
+}
+
+/// A click, right click or wheel in one of the columns or in the commit's
+/// pane; `false` when the pointer is in none.
 pub fn mouse(app: &mut App, x: u16, y: u16, kind: MouseAt) -> bool {
+    // What a click in the pane does was drawn there to be clicked; the
+    // wheel scrolls it, a right click offers Copy
+    // ([mgit-1096](https://github.com/paxel/multigit/issues/181)).
+    if app.gui.pane_area.contains((x, y).into()) {
+        match kind {
+            MouseAt::Down | MouseAt::Up => pane_wheel(app, kind == MouseAt::Down),
+            MouseAt::RightClick => app.gui.mode = Mode::Menu(super::selection::menu(app)),
+            MouseAt::Click => {}
+        }
+        return true;
+    }
     let Some(column) = app
         .gui
         .branch_areas
@@ -368,24 +458,11 @@ pub fn mouse(app: &mut App, x: u16, y: u16, kind: MouseAt) -> bool {
     else {
         // The remote's name over the right column picks the remote.
         if kind == MouseAt::Click && app.gui.branch_heading.contains((x, y).into()) {
-            if app.branch_commit_shown() {
-                app.close_branch_commit();
-            } else {
-                app.gui.mode = Mode::Menu(remote_menu(app));
-            }
+            app.gui.mode = Mode::Menu(remote_menu(app));
             return true;
         }
         return false;
     };
-    // The picked commit's pane takes no pick of its own here.
-    if column == REMOTE && app.branch_commit_shown() {
-        match kind {
-            MouseAt::Down => app.gui.pane_scroll = app.gui.pane_scroll.saturating_add(3),
-            MouseAt::Up => app.gui.pane_scroll = app.gui.pane_scroll.saturating_sub(3),
-            _ => {}
-        }
-        return true;
-    }
     let all = rows(app, column);
     let top = app.gui.branch_tops.get(column).copied().unwrap_or(0);
     let area = app
@@ -398,19 +475,23 @@ pub fn mouse(app: &mut App, x: u16, y: u16, kind: MouseAt) -> bool {
     let at = cursor(app, column, all.len());
     let last = all.len().saturating_sub(1);
     app.gui.branch_column = column;
+    app.gui.pane_focus = false;
     match kind {
         MouseAt::Click => {
             if let Some(row) = all.get(index) {
                 set_cursor(app, column, index);
+                let x = usize::from(x.saturating_sub(area.x));
+                if column == LOCAL && on_dirty(row, x) {
+                    app.switch_repo_tab(RepoTab::Files);
+                    return true;
+                }
                 pick(app, &row.target.clone());
             }
         }
         MouseAt::RightClick => {
             if let Some(row) = all.get(index) {
                 set_cursor(app, column, index);
-                if let Some(menu) = menu_of(app, &row.target) {
-                    app.gui.mode = Mode::Menu(menu);
-                }
+                open_menu(app, &row.target.clone());
             }
         }
         MouseAt::Down => set_cursor(app, column, at.saturating_add(3).min(last)),
@@ -419,19 +500,39 @@ pub fn mouse(app: &mut App, x: u16, y: u16, kind: MouseAt) -> bool {
     true
 }
 
-/// Draw the three columns into `body`.
-pub fn draw(frame: &mut Frame, app: &mut App, body: Rect) {
+/// Draw the three columns into `body`, the right one split: the remote
+/// branches on its top third, the picked commit below them
+/// ([mgit-1094](https://github.com/paxel/multigit/issues/179)). With `live`
+/// what a click in the commit's pane does is recorded.
+pub fn draw(frame: &mut Frame, app: &mut App, body: Rect, live: bool) {
     let Some(view) = app.repo_view.clone() else {
         return;
     };
-    let areas = Layout::horizontal([
+    let [left, middle, right] = Layout::horizontal([
         Constraint::Percentage(25),
         Constraint::Percentage(40),
         Constraint::Percentage(35),
     ])
-    .split(body);
-    let focus = app.gui.branch_column.min(REMOTE);
-    let commit_shown = app.branch_commit_shown();
+    .areas(body);
+    let [remote_area, pane_area] =
+        Layout::vertical([Constraint::Ratio(1, 3), Constraint::Ratio(2, 3)]).areas(right);
+    // A parent gone to gets the middle column's cursor, and that column
+    // the keys ([mgit-1095](https://github.com/paxel/multigit/issues/180)).
+    let commits = rows(app, COMMITS);
+    let hashes: Vec<Option<&str>> = commits
+        .iter()
+        .map(|row| match &row.target {
+            Target::Commit(hash) => Some(hash.as_str()),
+            _ => None,
+        })
+        .collect();
+    if let Some(index) = revealed_at(app, &hashes) {
+        set_cursor(app, COMMITS, index);
+        app.gui.branch_column = COMMITS;
+        app.gui.pane_focus = false;
+    }
+    let pane_focus = app.gui.pane_focus;
+    let focus = (!pane_focus).then(|| app.gui.branch_column.min(REMOTE));
     let remote = view
         .branches
         .remote
@@ -446,14 +547,10 @@ pub fn draw(frame: &mut Frame, app: &mut App, body: Rect) {
     let headings = [
         " Local branches ".to_owned(),
         format!(" Commits of {pick_name} "),
-        if commit_shown {
-            format!(" \u{2190} {remote} (Esc) ")
-        } else {
-            format!(" {remote} \u{25be} (o) ")
-        },
+        format!(" {remote} \u{25be} (o) "),
     ];
-    for (column, area) in areas.iter().enumerate() {
-        let border = if column == focus {
+    for (column, area) in [left, middle, remote_area].into_iter().enumerate() {
+        let border = if Some(column) == focus {
             Style::new().fg(Color::Cyan)
         } else {
             dim()
@@ -467,59 +564,53 @@ pub fn draw(frame: &mut Frame, app: &mut App, body: Rect) {
             .borders(borders)
             .border_style(border)
             .title(Line::styled(heading.clone(), border));
-        let inner = block.inner(*area);
+        let inner = block.inner(area);
         if column == REMOTE {
             let width = u16::try_from(heading.chars().count()).unwrap_or(u16::MAX);
             app.gui.branch_heading = Rect::new(area.x, area.y, width.min(area.width), 1);
         }
-        if column == REMOTE && commit_shown {
-            let pane = super::repo::pane_rows(&view);
-            let room = usize::from(inner.height);
-            let scroll = app.gui.pane_scroll.min(pane.len().saturating_sub(room));
-            app.gui.pane_scroll = scroll;
-            let shown: Vec<Line> = pane
-                .into_iter()
-                .skip(scroll)
-                .take(room)
-                .map(|row| row.line)
-                .collect();
-            frame.render_widget(Paragraph::new(shown).block(block), *area);
-        } else {
-            let all = rows(app, column);
-            let at = cursor(app, column, all.len());
-            let height = usize::from(inner.height.max(1));
-            let top = at.saturating_sub(height.saturating_sub(1));
-            let picked = |target: &Target| match target {
-                Target::Local(name) => view.branches.pick == Some(BranchPick::Local(name.clone())),
-                Target::Remote(name) => {
-                    view.branches.pick == Some(BranchPick::Remote(name.clone()))
+        let all = rows(app, column);
+        let at = cursor(app, column, all.len());
+        let height = usize::from(inner.height.max(1));
+        let top = at.saturating_sub(height.saturating_sub(1));
+        let picked = |target: &Target| match target {
+            Target::Local(name) => view.branches.pick == Some(BranchPick::Local(name.clone())),
+            Target::Remote(name) => view.branches.pick == Some(BranchPick::Remote(name.clone())),
+            Target::Commit(hash) => view.selected == Some(DiffTarget::Commit(hash.clone())),
+            Target::Nothing => false,
+        };
+        let lines: Vec<Line> = all
+            .iter()
+            .enumerate()
+            .skip(top)
+            .take(height)
+            .map(|(i, row)| {
+                let mut line = row.line.clone();
+                if picked(&row.target) {
+                    line = line.patch_style(Style::new().add_modifier(Modifier::BOLD));
                 }
-                Target::Commit(hash) => view.selected == Some(DiffTarget::Commit(hash.clone())),
-                Target::Nothing => false,
-            };
-            let lines: Vec<Line> = all
-                .iter()
-                .enumerate()
-                .skip(top)
-                .take(height)
-                .map(|(i, row)| {
-                    let mut line = row.line.clone();
-                    if picked(&row.target) {
-                        line = line.patch_style(Style::new().add_modifier(Modifier::BOLD));
-                    }
-                    if i == at && column == focus {
-                        line = line.patch_style(Style::new().add_modifier(Modifier::REVERSED));
-                    }
-                    line
-                })
-                .collect();
-            frame.render_widget(Paragraph::new(lines).block(block), *area);
-            if let Some(place) = app.gui.branch_tops.get_mut(column) {
-                *place = top;
-            }
+                if i == at && Some(column) == focus {
+                    line = line.patch_style(Style::new().add_modifier(Modifier::REVERSED));
+                }
+                line
+            })
+            .collect();
+        frame.render_widget(Paragraph::new(lines).block(block), area);
+        if let Some(place) = app.gui.branch_tops.get_mut(column) {
+            *place = top;
         }
         if let Some(place) = app.gui.branch_areas.get_mut(column) {
             *place = inner;
         }
     }
+    let border = if pane_focus {
+        Style::new().fg(Color::Cyan)
+    } else {
+        dim()
+    };
+    let block = Block::new()
+        .borders(Borders::TOP)
+        .border_style(border)
+        .title(Line::styled(" Commit ", border));
+    draw_pane(frame, app, &view, pane_area, block, live);
 }

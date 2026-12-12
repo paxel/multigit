@@ -1,8 +1,9 @@
 //! Staging in the repository view: what is staged of each changed file,
 //! and the git commands that stage, unstage and discard files and folders.
 
-use crate::domain::details::{ChangeKind, FileChange};
-use std::collections::BTreeMap;
+use crate::domain::details::{ChangeKind, FileChange, LineKind, line_kind};
+use crate::domain::patch::{lines_patch, stage_patch};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The two status letters of a changed file, as `git status` has them:
 /// the index against the last commit, and the working tree against the
@@ -264,6 +265,147 @@ pub fn file_steps(
     steps
 }
 
+/// A section of the Files tab's right pane: what of the picked file is not
+/// staged, or what is ([mgit-1091](https://github.com/paxel/multigit/issues/176)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Section {
+    Unstaged,
+    Staged,
+}
+
+impl Section {
+    /// The heading over it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Unstaged => "Unstaged",
+            Self::Staged => "Staged",
+        }
+    }
+}
+
+/// Between the two sections of a picked file's diff, as it is read for the
+/// pane: no diff of text holds it, as git calls a file with a NUL byte
+/// binary.
+pub const SECTION_BREAK: char = '\0';
+
+/// The diffs of what is not staged and of what is, as one text.
+pub fn join_sections(unstaged: &str, staged: &str) -> String {
+    format!("{unstaged}{SECTION_BREAK}{staged}")
+}
+
+/// The diff of `section` in the text [`join_sections`] made; a text
+/// without the break is all unstaged.
+pub fn section_diff(diff: &str, section: Section) -> &str {
+    let (unstaged, staged) = diff.split_once(SECTION_BREAK).unwrap_or((diff, ""));
+    match section {
+        Section::Unstaged => unstaged,
+        Section::Staged => staged,
+    }
+}
+
+/// A row of the Files tab's right pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SectionLine<'a> {
+    pub section: Section,
+    /// The line's place in the section's diff; `None` on the heading.
+    pub at: Option<usize>,
+    pub kind: LineKind,
+    pub text: &'a str,
+}
+
+/// The rows of the Files tab's right pane: each section that has a change,
+/// "Unstaged" over "Staged", its heading and then git's diff line by line.
+/// An empty section is left out.
+pub fn section_lines(diff: &str) -> Vec<SectionLine<'_>> {
+    let mut rows = Vec::new();
+    for section in [Section::Unstaged, Section::Staged] {
+        let text = section_diff(diff, section);
+        if text.trim().is_empty() {
+            continue;
+        }
+        rows.push(SectionLine {
+            section,
+            at: None,
+            kind: LineKind::Header,
+            text: section.label(),
+        });
+        rows.extend(text.lines().enumerate().map(|(at, line)| SectionLine {
+            section,
+            at: Some(at),
+            kind: line_kind(line),
+            text: line,
+        }));
+    }
+    rows
+}
+
+/// What can be done to some lines of the picked file in the Files tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LinesAct {
+    /// Lines of the Unstaged section go into the index.
+    Stage,
+    /// Lines of the Staged section go out of the index; the working tree
+    /// keeps them.
+    Unstage,
+    /// Lines of the Unstaged section go out of the working tree.
+    Discard,
+}
+
+impl LinesAct {
+    /// Space in `section`: stage what is not staged, unstage what is.
+    pub fn toggle(section: Section) -> Self {
+        match section {
+            Section::Unstaged => Self::Stage,
+            Section::Staged => Self::Unstage,
+        }
+    }
+
+    /// The section whose lines it takes.
+    pub fn section(self) -> Section {
+        match self {
+            Self::Stage | Self::Discard => Section::Unstaged,
+            Self::Unstage => Section::Staged,
+        }
+    }
+
+    /// As a menu names it, for lines or for the `hunk`.
+    pub fn label(self, hunk: bool) -> &'static str {
+        match (self, hunk) {
+            (Self::Stage, false) => "Stage lines",
+            (Self::Stage, true) => "Stage hunk",
+            (Self::Unstage, false) => "Unstage lines",
+            (Self::Unstage, true) => "Unstage hunk",
+            (Self::Discard, false) => "Discard lines",
+            (Self::Discard, true) => "Discard hunk",
+        }
+    }
+
+    /// The patch of the `picked` lines of the section's `diff` of the file
+    /// at `path`, the way [`LinesAct::steps`] applies it.
+    pub fn patch(self, path: &str, diff: &str, picked: &BTreeSet<usize>) -> Option<String> {
+        match self {
+            Self::Stage => stage_patch(path, diff, picked),
+            Self::Unstage | Self::Discard => lines_patch(path, diff, picked),
+        }
+    }
+
+    /// The git command that applies the patch in `file`: onto the index to
+    /// stage, taken back from the index to unstage, taken back from the
+    /// working tree to discard. git checks the whole patch first, so one
+    /// that does not fit changes nothing.
+    pub fn steps(self, file: &str) -> Vec<Vec<String>> {
+        let mut args = vec!["apply", "--whitespace=nowarn"];
+        match self {
+            Self::Stage => args.push("--cached"),
+            Self::Unstage => args.extend(["--cached", "-R"]),
+            Self::Discard => args.push("-R"),
+        }
+        let mut args: Vec<String> = args.into_iter().map(str::to_owned).collect();
+        args.push(file.to_owned());
+        vec![args]
+    }
+}
+
 /// `git stash push` of the files at `paths`, untracked ones too, with
 /// `message`; an empty message leaves git's own.
 pub fn stash_push(paths: &[&str], message: &str) -> Vec<String> {
@@ -451,5 +593,61 @@ mod tests {
             ["stash", "pop", "stash@{1}"]
         );
         assert_eq!(StashAct::Drop.label(), "Drop");
+    }
+
+    #[test]
+    fn a_files_diff_has_two_sections_and_empty_ones_are_left_out() {
+        let both = join_sections("@@ -1 +1 @@\n-a\n+b\n", "@@ -1 +1 @@\n-x\n+a\n");
+        assert_eq!(
+            section_diff(&both, Section::Unstaged),
+            "@@ -1 +1 @@\n-a\n+b\n"
+        );
+        assert_eq!(
+            section_diff(&both, Section::Staged),
+            "@@ -1 +1 @@\n-x\n+a\n"
+        );
+        assert_eq!(section_diff("plain", Section::Unstaged), "plain");
+        assert_eq!(section_diff("plain", Section::Staged), "");
+        let rows: Vec<(Section, Option<usize>, &str)> = section_lines(&both)
+            .iter()
+            .map(|r| (r.section, r.at, r.text))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (Section::Unstaged, None, "Unstaged"),
+                (Section::Unstaged, Some(0), "@@ -1 +1 @@"),
+                (Section::Unstaged, Some(1), "-a"),
+                (Section::Unstaged, Some(2), "+b"),
+                (Section::Staged, None, "Staged"),
+                (Section::Staged, Some(0), "@@ -1 +1 @@"),
+                (Section::Staged, Some(1), "-x"),
+                (Section::Staged, Some(2), "+a"),
+            ]
+        );
+        let staged_only = join_sections("", "@@ -1 +1 @@\n-x\n+a\n");
+        let first = section_lines(&staged_only)[0];
+        assert_eq!((first.section, first.text), (Section::Staged, "Staged"));
+        assert!(section_lines(&join_sections("", "")).is_empty());
+    }
+
+    #[test]
+    fn lines_are_staged_unstaged_and_discarded_with_git_apply() {
+        let line = |act: LinesAct| act.steps("p.patch")[0].join(" ");
+        assert_eq!(
+            line(LinesAct::Stage),
+            "apply --whitespace=nowarn --cached p.patch"
+        );
+        assert_eq!(
+            line(LinesAct::Unstage),
+            "apply --whitespace=nowarn --cached -R p.patch"
+        );
+        assert_eq!(
+            line(LinesAct::Discard),
+            "apply --whitespace=nowarn -R p.patch"
+        );
+        assert_eq!(LinesAct::toggle(Section::Staged), LinesAct::Unstage);
+        assert_eq!(LinesAct::Discard.section(), Section::Unstaged);
+        assert_eq!(LinesAct::Unstage.label(true), "Unstage hunk");
     }
 }

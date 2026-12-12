@@ -1302,10 +1302,12 @@ fn double_click_opens_the_repository_view_and_leaves_the_mark() {
     );
     settle(&mut h, |a| a.repo_view.as_ref().unwrap().details.is_some());
     h.run();
-    // A clean repository opens on its history.
+    // A clean repository opens on its branches.
     use crate::domain::details::RepoTab;
     let tab = |h: &Harness<'static, App>| h.state().repo_view.as_ref().unwrap().tab;
-    assert_eq!(tab(&h), RepoTab::Commits);
+    assert_eq!(tab(&h), RepoTab::Branches);
+    h.state_mut().switch_repo_tab(RepoTab::Commits);
+    h.run();
     h.get_by_label("Pick a commit to see it.");
     assert!(h.query_by_label("Changed files (2)").is_none());
     // A row: initials, short hash, title; the age stands at the right.
@@ -1347,7 +1349,14 @@ fn double_click_opens_the_repository_view_and_leaves_the_mark() {
     assert!(copied(&h).is_empty());
     h.event(egui::Event::PointerGone);
     h.run();
-    // Its parent is one click away, and Back returns from it.
+    // Its parent is one click away, marked in the list, and Back returns
+    // from it.
+    if let Some(Ok(details)) = &mut h.state_mut().repo_view.as_mut().unwrap().details {
+        details.commits.extend(crate::domain::details::parse_log(
+            "bbbbcccc\tbbbbccc\tGrace Hopper\t1600000000\t2020-09-13 12:26\t\tBase\t\n",
+        ));
+    }
+    h.run();
     h.get_by_label("parent");
     h.get_by_label("bbbbcccc").click();
     h.run();
@@ -1358,6 +1367,11 @@ fn double_click_opens_the_repository_view_and_leaves_the_mark() {
         Some(crate::domain::details::DiffTarget::Commit(
             "bbbbcccc".into()
         ))
+    );
+    assert_eq!(tab(&h), RepoTab::Commits);
+    assert!(
+        h.state().repo_view.as_ref().unwrap().reveal.is_none(),
+        "the list took the mark"
     );
     h.get_by_label("committed by Grace Hopper <grace@example.org>");
     h.event(egui::Event::PointerGone);
@@ -1413,36 +1427,36 @@ fn double_click_opens_the_repository_view_and_leaves_the_mark() {
     h.get_by_label(" A new.rs");
     h.get_by_label(" D old.rs");
     h.get_by_label(" A notes.txt");
-    // A folder folds away what is in it, and unfolds again.
+    // A click on a folder's name does not fold it; a double click folds
+    // away what is in it, and unfolds again.
     h.get_by_label("ui/deep/").click();
     h.run();
+    h.get_by_label(" A new.rs");
+    double_click(&mut h, "ui/deep/");
     assert!(h.query_by_label(" A new.rs").is_none());
     h.get_by_label(" M main.rs");
-    h.get_by_label("src/").click();
-    h.run();
+    double_click(&mut h, "src/");
     assert!(h.query_by_label(" M main.rs").is_none());
     assert!(h.query_by_label("ui/deep/").is_none());
     h.get_by_label(" A notes.txt");
-    h.get_by_label("src/").click();
-    h.run();
-    h.get_by_label("ui/deep/").click();
-    h.run();
+    double_click(&mut h, "src/");
+    double_click(&mut h, "ui/deep/");
     let pick = |h: &mut Harness<'static, App>, label: &str| {
         h.get_by_label(label).click();
         h.run();
         settle(h, |a| a.repo_view.as_ref().unwrap().diff.is_some());
         h.run();
     };
-    // An added file shows its content, a deleted one what is gone, a
-    // modified one its diff.
+    // Every file shows git's diff, under the section it is in
+    // ([mgit-1091](https://github.com/paxel/multigit/issues/176)).
     pick(&mut h, " A new.rs");
     h.get_by_label("added");
     h.get_by_label("src/ui/deep/new.rs");
-    h.get_by_label("fresh line");
-    assert!(h.query_by_label("+fresh line").is_none());
+    h.get_by_label("Unstaged");
+    h.get_by_label("+fresh line");
     pick(&mut h, " D old.rs");
     h.get_by_label("deleted");
-    h.get_by_label("gone line");
+    h.get_by_label("-gone line");
     pick(&mut h, " M main.rs");
     h.get_by_label("modified");
     h.get_by_label("+++ b/src/main.rs");
@@ -1560,6 +1574,12 @@ fn right_click_on_text_of_the_repository_view_copies_the_marked_text_or_all_of_i
     send(&mut h, vec![pointer_button(to, Primary, false)]);
     assert!(text_is_marked(&h));
     assert!(h.state().gui.text_menu.is_none());
+    // The release copies what the drag marked, and `y` copies it again
+    // ([mgit-1097](https://github.com/paxel/multigit/issues/182)).
+    assert_eq!(copied(&h), vec!["Fix the thing".to_owned()]);
+    send(&mut h, vec![enter_or_esc(Key::Y)]);
+    assert_eq!(copied(&h), vec!["Fix the thing".to_owned()]);
+    assert!(text_is_marked(&h));
 
     // A right click on it opens the menu, and the text stays marked.
     let on_text = text.left_top() + egui::vec2(20.0, 6.0);
@@ -1617,6 +1637,10 @@ fn right_click_on_text_of_the_repository_view_copies_the_marked_text_or_all_of_i
     let row = h.get_by_label("AL aaaabbb Fix the thing").rect().center();
     filtered_click(&mut h, row, Primary);
     assert!(h.state().gui.text_menu.is_none());
+    // With nothing marked `y` copies the whole pane.
+    assert!(!text_is_marked(&h));
+    send(&mut h, vec![enter_or_esc(Key::Y)]);
+    assert_eq!(copied(&h), vec!["M src/main.rs\nA docs/new.md".to_owned()]);
     // The list on the left is no text to copy: no menu there.
     filtered_click(&mut h, row, Secondary);
     assert!(h.state().gui.text_menu.is_none());
@@ -1826,6 +1850,8 @@ fn the_commit_list_reads_its_next_page_when_its_end_comes_into_view() {
     };
     h.state_mut().open_repo_view(std::path::Path::new("/repo"));
     settle(&mut h, |a| a.repo_view.as_ref().unwrap().details.is_some());
+    h.state_mut()
+        .switch_repo_tab(crate::domain::details::RepoTab::Commits);
     h.run();
     assert_eq!(commits(&h), 100);
     assert!(h.state().repo_view.as_ref().unwrap().more_commits);
@@ -2510,9 +2536,41 @@ fn a_card_shows_its_pr_and_ci_chips_and_a_click_opens_the_page() {
     assert!(h.state().marked.is_empty(), "a chip click does not mark");
 }
 
+/// Two clicks on the widget named `label`, one frame apart: a double
+/// click. The harness has to step time on.
+fn double_click(h: &mut Harness<'static, App>, label: &str) {
+    // Clicks just before would make these a third and fourth.
+    for _ in 0..10 {
+        h.step();
+    }
+    let at = h.get_by_label(label).rect().center();
+    h.event(egui::Event::PointerMoved(at));
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+        }
+        h.step();
+    }
+    h.run();
+}
+
 fn view_open(h: &mut Harness<'static, App>) {
     h.state_mut().open_repo_view(std::path::Path::new("/repo"));
     settle(h, |a| a.repo_view.as_ref().unwrap().details.is_some());
+    h.run();
+}
+
+/// Open the view of a clean repository, which opens on Branches, and go
+/// to its Commits tab.
+fn commits_open(h: &mut Harness<'static, App>) {
+    view_open(h);
+    h.state_mut()
+        .switch_repo_tab(crate::domain::details::RepoTab::Commits);
     h.run();
 }
 
@@ -2566,7 +2624,7 @@ fn the_commit_dialog_commits_with_ctrl_enter_and_says_when_the_message_is_empty(
 #[test]
 fn the_newest_commit_is_amended_from_its_menu_and_a_pushed_one_warns() {
     let mut h = repo_view_app();
-    view_open(&mut h);
+    commits_open(&mut h);
     h.get_by_label("AL aaaabbb Fix the thing").click_secondary();
     h.run();
     h.get_by_label("Amend\u{2026}").click();
@@ -4413,6 +4471,27 @@ fn one_enter_answers_the_question_and_the_teach_box_waits_for_its_own() {
 }
 
 #[test]
+fn a_click_on_dirty_in_the_branches_tab_goes_to_the_files_tab() {
+    use crate::domain::details::RepoTab;
+    let mut h = repo_view_app();
+    let dirty = Counts {
+        modified: 1,
+        ..Counts::default()
+    };
+    h.state_mut().cards[0].probe = Some(Ok(snapshot(dirty, Upstream::None, &["main"])));
+    view_open(&mut h);
+    h.state_mut().switch_repo_tab(RepoTab::Branches);
+    h.run();
+    settle(&mut h, |a| {
+        matches!(a.repo_view.as_ref().unwrap().branches.log, Some(Ok(_)))
+    });
+    h.run();
+    h.get_by_label("(dirty)").click();
+    h.run();
+    assert_eq!(h.state().repo_view.as_ref().unwrap().tab, RepoTab::Files);
+}
+
+#[test]
 fn the_branches_tab_shows_local_branches_commits_and_remote_branches() {
     let mut h = repo_view_app();
     h.state_mut().open_repo_view(std::path::Path::new("/repo"));
@@ -4445,18 +4524,19 @@ fn the_branches_tab_shows_local_branches_commits_and_remote_branches() {
     });
     h.run();
     h.get_by_label("Commits of origin/done");
-    // A commit takes the right column's place; Esc brings it back.
+    // The right column is split: the remote branches over the picked
+    // commit, which says what to do while none is picked.
+    h.get_by_label("Pick a commit to see it.");
     h.get_by_label("tip of origin/done").click();
     h.run();
-    h.get_by_label("Back to origin");
-    assert!(h.query_by_label("\u{267b} done").is_none());
-    h.key_press(Key::Escape);
+    settle(&mut h, |a| a.repo_view.as_ref().unwrap().diff.is_some());
     h.run();
+    assert!(h.query_by_label("Pick a commit to see it.").is_none());
     h.get_by_label("\u{267b} done");
-    assert!(
-        h.state().repo_view.is_some(),
-        "Esc only took the commit away"
-    );
+    assert!(h.query_by_label("Back to origin").is_none());
+    let remote = h.get_by_label("Remote: origin").rect();
+    let pane = h.get_by_label("2 files changed").rect();
+    assert!(remote.bottom() < pane.top() && (remote.left() - pane.left()).abs() < 20.0);
 
     // A right click on a branch opens its menu.
     h.get_by_label("topic \u{2b07}2").click_secondary();
@@ -4471,9 +4551,70 @@ fn the_branches_tab_shows_local_branches_commits_and_remote_branches() {
 }
 
 #[test]
+fn a_commit_in_the_branches_tab_has_the_commit_menu_of_the_commits_tab() {
+    use crate::domain::details::{RepoTab, parse_log};
+    let mut h = repo_view_app();
+    h.state_mut().config.teach = false;
+    h.state_mut().cards[0].probe = Some(Ok(snapshot(Counts::default(), Upstream::None, &["main"])));
+    view_open(&mut h);
+    h.state_mut().switch_repo_tab(RepoTab::Branches);
+    h.run();
+    settle(&mut h, |a| {
+        matches!(a.repo_view.as_ref().unwrap().branches.log, Some(Ok(_)))
+    });
+    // The fake history of a branch is one commit named as the branch: the
+    // tip of main is the newest commit of the Commits tab too.
+    if let Some(Ok(details)) = &mut h.state_mut().repo_view.as_mut().unwrap().details {
+        details.commits = parse_log(
+            "main\tmain\tAda Lovelace\t1700000000\t2023-11-14 22:13\t\tTip\tbbbb\n\
+             bbbb\tbbbb\tAda Lovelace\t1600000000\t2020-09-13 12:26\t\tBase\t\n",
+        );
+    }
+    h.run();
+    h.get_by_label("tip of main").click_secondary();
+    h.run();
+    for entry in [
+        "Apply to repositories\u{2026}",
+        "Amend\u{2026}",
+        "Revert",
+        "Reword\u{2026}",
+        "Drop\u{2026}",
+        "Reset to here",
+        "Set tag\u{2026}",
+    ] {
+        h.get_by_label(entry);
+    }
+    h.get_by_label("Revert").click();
+    h.run();
+    settle(&mut h, |a| !a.log.is_empty());
+    assert_eq!(
+        h.state().log.last().map(|run| run.command.as_str()),
+        Some("revert --no-edit main")
+    );
+}
+
+#[test]
+fn a_parent_the_commit_list_does_not_hold_is_marked_in_the_graph() {
+    use crate::domain::details::{DiffTarget, RepoTab};
+    let mut h = repo_view_app();
+    commits_open(&mut h);
+    // aa03 is in the folded run of plain commits under the tip of main.
+    h.state_mut().go_to_parent("aa03");
+    h.run();
+    settle(&mut h, |a| a.repo_view.as_ref().unwrap().graph.is_some());
+    h.run();
+    let view = h.state().repo_view.as_ref().unwrap();
+    assert_eq!(view.tab, RepoTab::Graph);
+    assert_eq!(view.selected, Some(DiffTarget::Commit("aa03".into())));
+    assert!(view.graph_open.contains("aa02"), "its run is unfolded");
+    assert!(view.reveal.is_none(), "the graph took the mark");
+    h.get_by_label("Plain two");
+}
+
+#[test]
 fn a_commit_s_menu_sets_a_tag_lightweight_without_a_message() {
     let mut h = repo_view_app();
-    view_open(&mut h);
+    commits_open(&mut h);
     h.get_by_label("AL aaaabbb Fix the thing").click_secondary();
     h.run();
     h.get_by_label("Set tag\u{2026}").click();
@@ -4491,4 +4632,116 @@ fn a_commit_s_menu_sets_a_tag_lightweight_without_a_message() {
         h.state().log.last().map(|run| run.command.as_str()),
         Some("tag v1 aaaabbbb")
     );
+}
+
+#[test]
+fn a_drag_over_the_branches_commit_pane_copies_on_release() {
+    use egui::PointerButton::Primary;
+    let mut h = repo_view_app();
+    h.state_mut().open_repo_view(std::path::Path::new("/repo"));
+    settle(&mut h, |a| a.repo_view.as_ref().unwrap().details.is_some());
+    h.run();
+    h.get_by_label("Branches").click();
+    h.run();
+    settle(&mut h, |a| {
+        matches!(a.repo_view.as_ref().unwrap().branches.log, Some(Ok(_)))
+    });
+    h.run();
+    h.get_by_label("tip of main").click();
+    h.run();
+    settle(&mut h, |a| a.repo_view.as_ref().unwrap().diff.is_some());
+    h.event(egui::Event::PointerGone);
+    h.run();
+    let text = h
+        .get_by_label("Fix the thing\n\nBecause it was broken.")
+        .rect();
+    // As in Commits ([mgit-1096](https://github.com/paxel/multigit/issues/181)).
+    let from = text.left_top() + egui::vec2(0.5, 6.0);
+    let to = egui::pos2(text.right() - 1.0, from.y);
+    send(&mut h, vec![egui::Event::PointerMoved(from)]);
+    send(&mut h, vec![pointer_button(from, Primary, true)]);
+    send(&mut h, vec![egui::Event::PointerMoved(to)]);
+    send(&mut h, vec![pointer_button(to, Primary, false)]);
+    assert!(text_is_marked(&h));
+    assert_eq!(copied(&h), vec!["Fix the thing".to_owned()]);
+}
+
+#[test]
+fn lines_of_the_files_pane_are_picked_staged_and_offered_on_a_right_click() {
+    use crate::domain::details::{ChangeKind, DiffTarget, FileChange, RepoTab};
+    use crate::domain::staging::{Section, join_sections};
+    use egui::PointerButton::Secondary;
+    let mut h = repo_view_app();
+    h.state_mut().open_repo_view(std::path::Path::new("/repo"));
+    settle(&mut h, |a| a.repo_view.as_ref().unwrap().details.is_some());
+    h.state_mut().switch_repo_tab(RepoTab::Files);
+    let show = |h: &mut Harness<'static, App>| {
+        let view = h.state_mut().repo_view.as_mut().unwrap();
+        view.selected = Some(DiffTarget::File(FileChange {
+            path: "src/main.rs".into(),
+            kind: ChangeKind::Modified,
+        }));
+        view.diff = Some(Ok(join_sections(
+            "@@ -1 +1,3 @@\n one\n+two\n+three\n",
+            "@@ -1 +1,2 @@\n one\n+zero\n",
+        )));
+        h.run();
+    };
+    show(&mut h);
+    h.get_by_label("Unstaged");
+    h.get_by_label("Staged");
+    // A click picks a changed line, Shift+click the lines up to it.
+    h.get_by_label("+two").click();
+    h.run();
+    let picked = |h: &Harness<'static, App>| {
+        h.state()
+            .repo_view
+            .as_ref()
+            .unwrap()
+            .picked_lines
+            .clone()
+            .map(|p| (p.section, p.lines.into_iter().collect::<Vec<_>>()))
+    };
+    assert_eq!(picked(&h), Some((Some(Section::Unstaged), vec![2])));
+    // A right click past the text menu: the lines' menu.
+    let at = h.get_by_label("+three").rect().center();
+    filtered_click(&mut h, at, Secondary);
+    h.run();
+    assert!(h.state().gui.text_menu.is_none());
+    for label in [
+        "Stage lines",
+        "Stage hunk",
+        "Discard lines",
+        "Discard hunk",
+        "Copy lines",
+        "Edit",
+    ] {
+        h.get_by_label(label);
+    }
+    assert!(h.query_by_label("Unstage hunk").is_none());
+    // Discarding asks first.
+    h.get_by_label("Discard lines").click();
+    h.run();
+    let (heading, question) = h.state().confirm.clone().unwrap().ask.unwrap();
+    assert_eq!(heading, "Discard lines");
+    assert!(
+        question.contains("1 changed line of src/main.rs"),
+        "{question}"
+    );
+    assert_eq!(picked(&h), None);
+    // Under the question Space and `d` are not the pane's.
+    show(&mut h);
+    h.state_mut().pick_section_line(Section::Unstaged, 3, false);
+    h.run();
+    h.key_press(Key::Space);
+    h.run();
+    assert_eq!(picked(&h), Some((Some(Section::Unstaged), vec![3])));
+    assert_eq!(h.state().confirm.clone().unwrap().ask.unwrap().1, question);
+    h.state_mut().confirm = None;
+    // Without it Space stages the picked line.
+    h.run();
+    h.key_press(Key::Space);
+    h.run();
+    assert_eq!(picked(&h), None);
+    assert!(h.state().confirm.is_none());
 }

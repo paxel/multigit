@@ -4,7 +4,7 @@
 //! the remote branches of one remote on the right over the picked commit
 //! ([mgit-1094](https://github.com/paxel/multigit/issues/179)).
 
-use super::{Act, LANE, graph_lines, lane_color, row, tag_menu};
+use super::{Act, LANE, MenuCommit, commit_menu, graph_lines, lane_color, row};
 use crate::app::{BranchPick, NamePrompt, RepoView};
 use crate::domain::branches::{BranchAct, BranchEntry, BranchesData, Tint, sign};
 use crate::domain::details::DiffTarget;
@@ -212,10 +212,14 @@ fn dirty_link(ui: &mut Ui, act: &mut Option<Act>) {
 }
 
 /// The middle column: the commits of the picked branch with their lanes.
+/// A commit's menu is the commit menu of the Commits tab
+/// ([mgit-1093](https://github.com/paxel/multigit/issues/178)): the rewrites
+/// for a commit that tab lists, with `amendable` and `reset` as there.
 fn commit_list(
     ui: &mut Ui,
     view: &RepoView,
     data: &BranchesData,
+    (amendable, reset): (Option<&str>, bool),
     tag_remote: Option<&str>,
     act: &mut Option<Act>,
 ) {
@@ -289,7 +293,21 @@ fn commit_list(
                             .filter(|l| l.kind == LabelKind::Tag)
                             .map(|l| l.text.clone())
                             .collect();
-                        shown.context_menu(|ui| tag_menu(ui, hash, &tags, tag_remote, act));
+                        shown.context_menu(|ui| {
+                            let listed = match &view.details {
+                                Some(Ok(details)) => {
+                                    details.commits.iter().find(|c| &c.hash == hash)
+                                }
+                                _ => None,
+                            };
+                            let offer = MenuCommit {
+                                hash,
+                                tags: &tags,
+                                amend: amendable == Some(hash.as_str()),
+                                listed,
+                            };
+                            commit_menu(ui, view, &offer, reset, tag_remote, act);
+                        });
                     });
                 }
             });
@@ -419,8 +437,9 @@ impl App {
                 egui::CentralPanel::default().show(ui, |ui| super::diff_pane(ui, view, false, act));
             });
         let tag_remote = self.view_tag_remote();
+        let can = (self.amendable(), self.can_reset());
         egui::CentralPanel::default().show(ui, |ui| {
-            commit_list(ui, view, data, tag_remote.as_deref(), act)
+            commit_list(ui, view, data, can, tag_remote.as_deref(), act)
         });
     }
 

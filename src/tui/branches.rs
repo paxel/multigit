@@ -8,7 +8,7 @@
 use super::App;
 use super::actions::{Action, copy};
 use super::graph::{gutter, lane_color};
-use super::repo::{MouseAt, draw_pane, pane_wheel};
+use super::repo::{MouseAt, Pick, ViewRow, draw_pane, full_commit_menu, pane_wheel};
 use super::state::Mode;
 use super::widgets::{Item, Menu};
 use crate::app::BranchPick;
@@ -261,12 +261,49 @@ fn menu_of(app: &App, target: &Target) -> Option<Menu> {
             }
             Some(menu)
         }
-        Target::Commit(hash) => {
-            let short: String = hash.chars().take(10).collect();
-            let items = super::actions::tag_items(app, hash);
-            Some(Menu::new(format!("tags of {short}"), items))
-        }
+        // The full menu of a commit of the Commits tab
+        // ([mgit-1093](https://github.com/paxel/multigit/issues/178)).
+        Target::Commit(hash) => Some(full_commit_menu(app, &commit_view_row(hash), hash)),
         Target::Nothing => None,
+    }
+}
+
+/// Open the menu of a row. A commit is picked first, as a right click in
+/// the Commits tab does: what Copy and Go to parent offer is the picked
+/// commit's.
+fn open_menu(app: &mut App, target: &Target) {
+    if let Target::Commit(hash) = target {
+        let picked = app.repo_view.as_ref().and_then(|v| v.selected.as_ref())
+            == Some(&DiffTarget::Commit(hash.clone()));
+        if !picked {
+            pick(app, target);
+        }
+    }
+    if let Some(menu) = menu_of(app, target) {
+        app.gui.mode = Mode::Menu(menu);
+    }
+}
+
+/// A commit as a row of the view's lists, for what asks about one.
+fn commit_view_row(hash: &str) -> ViewRow {
+    ViewRow {
+        line: Line::default(),
+        pick: Pick::Select(DiffTarget::Commit(hash.to_owned())),
+    }
+}
+
+/// The commit under the middle column's cursor while that column has the
+/// keys: the one the keys of a commit act on, as on the row under the
+/// cursor in the Commits tab.
+pub fn commit_row(app: &App) -> Option<ViewRow> {
+    if app.gui.branch_column != COMMITS {
+        return None;
+    }
+    let all = rows(app, COMMITS);
+    let at = cursor(app, COMMITS, all.len());
+    match &all.get(at)?.target {
+        Target::Commit(hash) => Some(commit_view_row(hash)),
+        _ => None,
     }
 }
 
@@ -375,8 +412,8 @@ pub fn key(app: &mut App, key: KeyEvent) -> bool {
             }
         }
         KeyCode::Char('x') => {
-            if let Some(menu) = all.get(at).and_then(|row| menu_of(app, &row.target)) {
-                app.gui.mode = Mode::Menu(menu);
+            if let Some(row) = all.get(at) {
+                open_menu(app, &row.target.clone());
             }
         }
         KeyCode::Char('o') => app.gui.mode = Mode::Menu(remote_menu(app)),
@@ -446,9 +483,7 @@ pub fn mouse(app: &mut App, x: u16, y: u16, kind: MouseAt) -> bool {
         MouseAt::RightClick => {
             if let Some(row) = all.get(index) {
                 set_cursor(app, column, index);
-                if let Some(menu) = menu_of(app, &row.target) {
-                    app.gui.mode = Mode::Menu(menu);
-                }
+                open_menu(app, &row.target.clone());
             }
         }
         MouseAt::Down => set_cursor(app, column, at.saturating_add(3).min(last)),

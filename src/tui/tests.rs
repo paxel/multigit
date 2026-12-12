@@ -5476,14 +5476,14 @@ fn the_branches_tab_draws_three_columns_and_tab_moves_between_them() {
     assert_eq!(labels[0], "Fast-forward");
     assert!(labels.contains(&"Set tag\u{2026}".to_owned()));
     press(&mut app, KeyCode::Esc);
-    // A commit of the middle column has a menu of its tags.
+    // A commit of the middle column has the commit menu of Commits.
     press(&mut app, KeyCode::Tab);
     press(&mut app, KeyCode::Char('x'));
     let Mode::Menu(menu) = &app.gui.mode else {
         panic!("no menu is open");
     };
-    assert!(menu.title.starts_with("tags of "), "{}", menu.title);
-    assert_eq!(menu.shown()[0].label, "Set tag\u{2026}");
+    assert_eq!(menu.title, "main");
+    assert_eq!(menu.shown()[0].label, "Apply to repositories\u{2026}");
     press(&mut app, KeyCode::Esc);
     press(&mut app, KeyCode::BackTab);
     press(&mut app, KeyCode::Tab);
@@ -5576,6 +5576,118 @@ fn the_branches_tab_draws_three_columns_and_tab_moves_between_them() {
     assert!(app.repo_view.is_some());
     press(&mut app, KeyCode::Esc);
     assert!(app.repo_view.is_none());
+}
+
+#[test]
+fn a_commit_in_the_branches_tab_has_the_commit_menu_of_the_commits_tab() {
+    use super::state::Mode;
+    use crate::domain::details::parse_log;
+    let (mut app, backend) = repo_app();
+    *backend.branches.lock().unwrap() = Some(crate::app::tests::branches_data());
+    // The fake history of a branch is one commit named as the branch: the
+    // tip of main is the newest commit of the Commits tab too.
+    if let Some(details) = backend.details.lock().unwrap().as_mut() {
+        details.commits = parse_log(
+            "main\tmain\tAda Lovelace\t1700000000\t2023-11-14 22:13\t\tTip\tbbbb\n\
+             bbbb\tbbbb\tAda Lovelace\t1600000000\t2020-09-13 12:26\t\tBase\t\n",
+        );
+    }
+    let snap = snapshot(Counts::default(), Upstream::None, &["main"]);
+    *backend.snapshot.lock().unwrap() = Some(snap.clone());
+    app.cards[0].probe = Some(Ok(snap));
+    open_view(&mut app);
+    press(&mut app, KeyCode::Char('2'));
+    crate::app::tests::settle(&mut app, |app| {
+        app.repo_view
+            .as_ref()
+            .is_some_and(|v| matches!(v.branches.log, Some(Ok(_))))
+    });
+    screen(&mut app, 140, 30);
+    let labels = |app: &App| -> Vec<String> {
+        let Mode::Menu(menu) = &app.gui.mode else {
+            panic!("no menu is open");
+        };
+        menu.shown().iter().map(|i| i.label.clone()).collect()
+    };
+    // x on the commit picks it and opens the full menu, the same items as
+    // in Commits.
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('x'));
+    let offered = labels(&app);
+    for entry in [
+        "Apply to repositories\u{2026}",
+        "Copy\u{2026}",
+        "Go to parent\u{2026}",
+        "Amend\u{2026}",
+        "Revert",
+        "Reword\u{2026}",
+        "Drop\u{2026}",
+        "Reset to here\u{2026}",
+        "Tags\u{2026}",
+    ] {
+        assert!(
+            offered.contains(&entry.to_owned()),
+            "{entry} in {offered:?}"
+        );
+    }
+    assert_eq!(
+        app.repo_view.as_ref().unwrap().selected,
+        Some(crate::domain::details::DiffTarget::Commit("main".into()))
+    );
+    settle_diff(&mut app);
+    // The entries act on this commit.
+    pick(&mut app, "Copy\u{2026}");
+    let Mode::Menu(menu) = &app.gui.mode else {
+        panic!("no menu is open");
+    };
+    assert_eq!(menu.title, "copy");
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Char('x'));
+    pick(&mut app, "Reset to here\u{2026}");
+    let Mode::Menu(menu) = &app.gui.mode else {
+        panic!("no menu is open");
+    };
+    assert_eq!(menu.title, "reset to main");
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Char('x'));
+    pick(&mut app, "Tags\u{2026}");
+    let Mode::Menu(menu) = &app.gui.mode else {
+        panic!("no menu is open");
+    };
+    assert_eq!(menu.title, "tags of main");
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Char('x'));
+    pick(&mut app, "Revert");
+    settle_runs(&mut app, &backend, 1);
+    assert_eq!(
+        backend.runs.lock().unwrap()[0].1.join(" "),
+        "revert --no-edit main"
+    );
+    // A commit the Commits tab does not list has no rewrites: the tip of
+    // another branch.
+    let right = app.gui.branch_areas[2];
+    click(&mut app, right.x.saturating_add(2), right.y);
+    crate::app::tests::settle(&mut app, |app| {
+        app.repo_view.as_ref().is_some_and(|v| {
+            v.branches.log.as_ref().is_some_and(|l| {
+                l.as_ref()
+                    .is_ok_and(|l| l.first().is_some_and(|c| c.hash != "main"))
+            })
+        })
+    });
+    screen(&mut app, 140, 30);
+    let middle = app.gui.branch_areas[1];
+    right_click(&mut app, middle.x.saturating_add(2), middle.y);
+    assert_eq!(
+        labels(&app),
+        [
+            "Apply to repositories\u{2026}",
+            "Copy\u{2026}",
+            "Go to parent\u{2026}",
+            "Reset to here\u{2026}",
+            "Tags\u{2026}"
+        ]
+    );
 }
 
 #[test]

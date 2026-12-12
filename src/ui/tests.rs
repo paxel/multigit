@@ -4529,6 +4529,49 @@ fn the_branches_tab_shows_local_branches_commits_and_remote_branches() {
 }
 
 #[test]
+fn a_commit_in_the_branches_tab_has_the_commit_menu_of_the_commits_tab() {
+    use crate::domain::details::{RepoTab, parse_log};
+    let mut h = repo_view_app();
+    h.state_mut().config.teach = false;
+    h.state_mut().cards[0].probe = Some(Ok(snapshot(Counts::default(), Upstream::None, &["main"])));
+    view_open(&mut h);
+    h.state_mut().switch_repo_tab(RepoTab::Branches);
+    h.run();
+    settle(&mut h, |a| {
+        matches!(a.repo_view.as_ref().unwrap().branches.log, Some(Ok(_)))
+    });
+    // The fake history of a branch is one commit named as the branch: the
+    // tip of main is the newest commit of the Commits tab too.
+    if let Some(Ok(details)) = &mut h.state_mut().repo_view.as_mut().unwrap().details {
+        details.commits = parse_log(
+            "main\tmain\tAda Lovelace\t1700000000\t2023-11-14 22:13\t\tTip\tbbbb\n\
+             bbbb\tbbbb\tAda Lovelace\t1600000000\t2020-09-13 12:26\t\tBase\t\n",
+        );
+    }
+    h.run();
+    h.get_by_label("tip of main").click_secondary();
+    h.run();
+    for entry in [
+        "Apply to repositories\u{2026}",
+        "Amend\u{2026}",
+        "Revert",
+        "Reword\u{2026}",
+        "Drop\u{2026}",
+        "Reset to here",
+        "Set tag\u{2026}",
+    ] {
+        h.get_by_label(entry);
+    }
+    h.get_by_label("Revert").click();
+    h.run();
+    settle(&mut h, |a| !a.log.is_empty());
+    assert_eq!(
+        h.state().log.last().map(|run| run.command.as_str()),
+        Some("revert --no-edit main")
+    );
+}
+
+#[test]
 fn a_commit_s_menu_sets_a_tag_lightweight_without_a_message() {
     let mut h = repo_view_app();
     commits_open(&mut h);

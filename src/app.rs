@@ -457,6 +457,13 @@ impl RepoView {
     }
 }
 
+/// Whether the commit menu of the Commits tab is offered in `tab`: there,
+/// and on a commit of the Branches tab's middle column
+/// ([mgit-1093](https://github.com/paxel/multigit/issues/178)).
+fn commit_menu_tab(tab: RepoTab) -> bool {
+    matches!(tab, RepoTab::Commits | RepoTab::Branches)
+}
+
 /// What the settings window shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsPage {
@@ -2459,7 +2466,7 @@ impl<G: Default> App<G> {
     /// branch is checked out and no rebase or merge is in progress.
     pub fn amendable(&self) -> Option<&str> {
         let view = self.repo_view.as_ref()?;
-        if view.tab != RepoTab::Commits {
+        if !commit_menu_tab(view.tab) {
             return None;
         }
         let Some(Ok(details)) = &view.details else {
@@ -2833,7 +2840,7 @@ impl<G: Default> App<G> {
         let Some(Ok(details)) = &view.details else {
             return false;
         };
-        view.tab == RepoTab::Commits
+        commit_menu_tab(view.tab)
             && self.can_reset()
             && details.commits.iter().any(|c| c.hash == hash && !c.merge)
     }
@@ -2864,7 +2871,7 @@ impl<G: Default> App<G> {
             RewriteAct::AmendStaged => details.states.values().any(|s| s.staged()),
             RewriteAct::TakeOut => true,
         };
-        fits && view.tab == RepoTab::Commits
+        fits && commit_menu_tab(view.tab)
             && self.can_reset()
             && details.commits.iter().any(|c| c.hash == hash && !c.merge)
     }
@@ -3015,7 +3022,10 @@ impl<G: Default> App<G> {
     /// Commits tab: the branch can be rewritten and the commit is no merge
     /// ([mgit-1064](https://github.com/paxel/multigit/issues/147)).
     pub fn can_take_out(&self, hash: &str) -> bool {
-        self.can_rewrite_commit(RewriteAct::TakeOut, hash)
+        self.repo_view
+            .as_ref()
+            .is_some_and(|v| v.tab == RepoTab::Commits)
+            && self.can_rewrite_commit(RewriteAct::TakeOut, hash)
     }
 
     /// Whether `take_out` is all files of the picked commit `hash`, which
@@ -3344,7 +3354,7 @@ impl<G: Default> App<G> {
         let Some(Ok(details)) = &view.details else {
             return None;
         };
-        if view.tab != RepoTab::Commits || !self.can_reset() {
+        if !commit_menu_tab(view.tab) || !self.can_reset() {
             return None;
         }
         meld_parent(&details.commits, hash)
@@ -5566,7 +5576,8 @@ pub(crate) mod tests {
             a.repo_view.as_ref().unwrap().details.is_some()
         });
 
-        // Only the Commits tab has a commit to amend: the newest.
+        // Only the Commits and Branches tabs have a commit to amend: the
+        // newest.
         app.switch_repo_tab(RepoTab::Reflog);
         assert_eq!(app.amendable(), None);
         app.switch_repo_tab(RepoTab::Commits);
@@ -6048,7 +6059,7 @@ pub(crate) mod tests {
             a.repo_view.as_ref().unwrap().details.is_some()
         });
 
-        // Only in the Commits tab.
+        // Only in the Commits and Branches tabs.
         read_as(&mut app, on_main());
         app.switch_repo_tab(RepoTab::Reflog);
         assert!(!app.can_rewrite_commit(Reword, "aaaa1111"));
@@ -6260,7 +6271,7 @@ pub(crate) mod tests {
             a.repo_view.as_ref().unwrap().details.is_some()
         });
 
-        // Only in the Commits tab, and not in a rebase.
+        // Only in the Commits and Branches tabs, and not in a rebase.
         read_as(&mut app, on_main());
         app.switch_repo_tab(RepoTab::Reflog);
         assert!(!app.can_meld("aaaa1111"));
@@ -6478,7 +6489,7 @@ pub(crate) mod tests {
             a.repo_view.as_ref().unwrap().details.is_some()
         });
 
-        // Only in the Commits tab, and not in a rebase.
+        // Only in the Commits and Branches tabs, and not in a rebase.
         read_as(&mut app, on_main());
         app.switch_repo_tab(RepoTab::Reflog);
         assert!(!app.can_rewrite_commit(AmendStaged, "aaaa1111"));
@@ -6926,11 +6937,16 @@ pub(crate) mod tests {
             a.repo_view.as_ref().unwrap().details.is_some()
         });
 
-        // Only in the Commits tab, where a clean repository opens.
+        // Only in the Commits tab, and in Branches, where a clean
+        // repository opens, for a commit the Commits tab lists
+        // ([mgit-1093](https://github.com/paxel/multigit/issues/178)).
         read_as(&mut app, on_main());
         app.switch_repo_tab(RepoTab::Reflog);
         assert!(!app.can_revert("aaaa1111"));
         app.revert("aaaa1111");
+        app.switch_repo_tab(RepoTab::Branches);
+        assert!(app.can_revert("aaaa1111"));
+        assert!(!app.can_revert("12345678"));
         app.switch_repo_tab(RepoTab::Commits);
 
         // Not in a rebase, and not without a branch.

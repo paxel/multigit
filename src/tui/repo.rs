@@ -274,17 +274,20 @@ fn reset_commit(app: &App, row: &ViewRow) -> Option<String> {
         return None;
     };
     let tab = app.repo_view.as_ref()?.tab;
-    let listed = matches!(tab, RepoTab::Commits | RepoTab::Graph | RepoTab::Reflog);
+    let listed = matches!(
+        tab,
+        RepoTab::Commits | RepoTab::Graph | RepoTab::Reflog | RepoTab::Branches
+    );
     (listed && app.can_reset()).then(|| hash.clone())
 }
 
-/// The commit of a Commits or Graph row, which can be tagged.
+/// The commit of a Commits, Graph or Branches row, which can be tagged.
 fn tag_commit(app: &App, row: &ViewRow) -> Option<String> {
     let Pick::Select(DiffTarget::Commit(hash)) = &row.pick else {
         return None;
     };
     let tab = app.repo_view.as_ref()?.tab;
-    matches!(tab, RepoTab::Commits | RepoTab::Graph).then(|| hash.clone())
+    matches!(tab, RepoTab::Commits | RepoTab::Graph | RepoTab::Branches).then(|| hash.clone())
 }
 
 /// "Tags…" in the menu of a commit: what `T` does.
@@ -442,6 +445,25 @@ struct Offered {
     meld: bool,
     amend_staged: bool,
     reset: bool,
+}
+
+/// The menu of the commit of a Commits, Reflog or Branches row: what is
+/// offered for it, and its tag entries where it can be tagged.
+pub fn full_commit_menu(app: &App, row: &ViewRow, hash: &str) -> Menu {
+    let offered = Offered {
+        amend: amendable_row(app, row),
+        revert: revert_commit(app, row).is_some(),
+        reword: rewrite_commit(app, row, RewriteAct::Reword).is_some(),
+        drop: rewrite_commit(app, row, RewriteAct::Drop).is_some(),
+        meld: meld_commit(app, row).is_some(),
+        amend_staged: rewrite_commit(app, row, RewriteAct::AmendStaged).is_some(),
+        reset: reset_commit(app, row).is_some(),
+    };
+    let mut menu = commit_menu(hash, offered);
+    if tag_commit(app, row).is_some() {
+        menu.items.push(tags_item());
+    }
+    menu
 }
 
 /// The menu of a Commits or Reflog row: what `a`, `c` and `p` do there,
@@ -894,6 +916,15 @@ fn files_tab(app: &App) -> bool {
 fn list_key(app: &mut App, key: KeyEvent) {
     let all = rows(app);
     let at = cursor(app, all.len());
+    // The keys of a commit act on the row under the cursor; in Branches
+    // on the commit under the middle column's cursor while that column
+    // has the keys ([mgit-1093](https://github.com/paxel/multigit/issues/178)).
+    let row = if branches_tab(app) {
+        super::branches::commit_row(app)
+    } else {
+        all.get(at).cloned()
+    };
+    let row = row.as_ref();
     let last = all.len().saturating_sub(1);
     // The Branches tab has no list beside the pane: a page is the pane's.
     let page_of = if branches_tab(app) {
@@ -955,50 +986,47 @@ fn list_key(app: &mut App, key: KeyEvent) {
             }
         }
         KeyCode::Char('A') => {
-            if all.get(at).is_some_and(|row| amendable_row(app, row)) {
+            if row.is_some_and(|row| amendable_row(app, row)) {
                 app.gui.commit_cursor = usize::MAX;
                 app.start_amend();
             }
         }
         KeyCode::Char('R') => {
-            if let Some(hash) = all.get(at).and_then(|row| reset_commit(app, row)) {
+            if let Some(hash) = row.and_then(|row| reset_commit(app, row)) {
                 app.gui.mode = Mode::Menu(reset_menu(&hash));
             }
         }
         KeyCode::Char('T') => {
-            if let Some(hash) = all.get(at).and_then(|row| tag_commit(app, row)) {
+            if let Some(hash) = row.and_then(|row| tag_commit(app, row)) {
                 let short: String = hash.chars().take(10).collect();
                 let items = super::actions::tag_items(app, &hash);
                 app.gui.mode = Mode::Menu(Menu::new(format!("tags of {short}"), items));
             }
         }
         KeyCode::Char('V') => {
-            if let Some(hash) = all.get(at).and_then(|row| revert_commit(app, row)) {
+            if let Some(hash) = row.and_then(|row| revert_commit(app, row)) {
                 app.revert(&hash);
             }
         }
         KeyCode::Char('W') => {
-            let row = all.get(at);
             if let Some(hash) = row.and_then(|row| rewrite_commit(app, row, RewriteAct::Reword)) {
                 app.gui.commit_cursor = usize::MAX;
                 app.start_rewrite(RewriteAct::Reword, &hash);
             }
         }
         KeyCode::Char('D') => {
-            let row = all.get(at);
             if let Some(hash) = row.and_then(|row| rewrite_commit(app, row, RewriteAct::Drop)) {
                 app.start_rewrite(RewriteAct::Drop, &hash);
             }
         }
         KeyCode::Char('F') => {
-            if let Some(hash) = all.get(at).and_then(|row| meld_commit(app, row)) {
+            if let Some(hash) = row.and_then(|row| meld_commit(app, row)) {
                 // The commit box of "Both, edit…" starts at its end.
                 app.gui.commit_cursor = usize::MAX;
                 app.start_meld(&hash);
             }
         }
         KeyCode::Char('M') => {
-            let row = all.get(at);
             if let Some(hash) =
                 row.and_then(|row| rewrite_commit(app, row, RewriteAct::AmendStaged))
             {
@@ -1506,20 +1534,7 @@ pub fn mouse(app: &mut App, column: u16, row: u16, kind: MouseAt) {
                 if !picked {
                     pick(app, entry);
                 }
-                let offered = Offered {
-                    amend: amendable_row(app, entry),
-                    revert: revert_commit(app, entry).is_some(),
-                    reword: rewrite_commit(app, entry, RewriteAct::Reword).is_some(),
-                    drop: rewrite_commit(app, entry, RewriteAct::Drop).is_some(),
-                    meld: meld_commit(app, entry).is_some(),
-                    amend_staged: rewrite_commit(app, entry, RewriteAct::AmendStaged).is_some(),
-                    reset: reset_commit(app, entry).is_some(),
-                };
-                let mut menu = commit_menu(&hash, offered);
-                if tag_commit(app, entry).is_some() {
-                    menu.items.push(tags_item());
-                }
-                app.gui.mode = Mode::Menu(menu);
+                app.gui.mode = Mode::Menu(full_commit_menu(app, entry, &hash));
                 return;
             }
             if files_tab(app)

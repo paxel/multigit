@@ -175,7 +175,12 @@ view of that repository over the board. It has six tabs, and
     (when the checked-out branch tracks it), **Merge into current**,
     **Rebase current onto** it, **Set as upstream of current**, **Delete on
     the remote…** (`push <remote> --delete`, after asking) and **Copy
-    name**.
+    name**;
+  - a commit in the middle: the menu of a commit of the Commits tab
+    ([mgit-1093](https://github.com/paxel/multigit/issues/178)), the
+    rewrites (amend, revert, reword, drop, fixup, amend with staged) for a
+    commit of the checked-out branch's history that the Commits tab has
+    read.
 
   The entries that change the checked-out branch are offered while a
   branch is checked out and no operation is stopped; a rebase or merge
@@ -743,7 +748,11 @@ Graph `T` (or **Tags…** in its menu) lists its tag entries as in the
 window; **Set tag…** takes the name and then the message in one line
 (`v1.2.0 First release`, or the name alone for a lightweight tag) and,
 with a remote, asks whether the tag goes there too. In the Branches tab
-the tag entries are in the menus of the branches and the commits.
+the tag entries are in the menus of the branches, and a commit of the
+middle column has the menu of a commit of Commits, `x` opening it too
+([mgit-1093](https://github.com/paxel/multigit/issues/178)); the keys of
+those entries (`c`, `p`, `A`, `V`, `W`, `D`, `F`, `M`, `R`, `T`) act on the
+commit under the cursor while the middle column has the keys.
 The wheel scrolls the list or the right side, whichever lies under the
 pointer, and at the end of the Commits list the history reads on. A click in
 the list gives the keys back to it.

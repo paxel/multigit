@@ -764,13 +764,8 @@ fn now() -> i64 {
 const COMMIT_MENU_HINT: &str = "Right-click: reword, drop, amend, meld, reset, revert, tags";
 
 /// A row of the commit list: the author's initials in the author's color,
-/// the short hash and the title, and the age at the right edge. With
-/// `amend` its menu offers to amend it, with `reset` to reset the branch
-/// to it and, unless it is a merge, to revert, reword and drop it (the
-/// first commit of the repository is not dropped), to meld it into its
-/// parent (when that is listed and no merge) and, when something is
-/// staged, to amend it with that: all are offered while the branch can be
-/// rewritten.
+/// the short hash and the title, and the age at the right edge; its menu
+/// is the commit menu, with `amend` and `reset` as there.
 fn commit_row(
     ui: &mut Ui,
     view: &RepoView,
@@ -829,67 +824,100 @@ fn commit_row(
             }
             let target = DiffTarget::Commit(commit.hash.clone());
             let shown = row(ui, view, target, text, &hover, act);
-            shown.context_menu(|ui| {
-                apply_entry(ui, &commit.hash, act);
-                if amend {
-                    let entry = ui
-                        .button("Amend\u{2026}")
-                        .on_hover_text("Add what is staged to it, change its message, or both");
-                    if entry.clicked() {
-                        *act = Some(Act::Amend);
-                    }
-                }
-                if reset && !commit.merge {
-                    let entry = ui
-                        .button("Revert")
-                        .on_hover_text("A new commit that undoes this one");
-                    if entry.clicked() {
-                        *act = Some(Act::Revert(commit.hash.clone()));
-                    }
-                    let entry = ui
-                        .button("Reword\u{2026}")
-                        .on_hover_text("Change its message; the commits after it are rebased");
-                    if entry.clicked() {
-                        *act = Some(Act::Rewrite(RewriteAct::Reword, commit.hash.clone()));
-                    }
-                    if !commit.root {
-                        let entry = ui.button("Drop\u{2026}").on_hover_text(
-                            "Remove it from the branch; the commits after it are rebased",
-                        );
-                        if entry.clicked() {
-                            *act = Some(Act::Rewrite(RewriteAct::Drop, commit.hash.clone()));
-                        }
-                    }
-                    // Looked up here, where the menu is open, not for every row.
-                    let meld = matches!(&view.details, Some(Ok(details))
-                        if meld_parent(&details.commits, &commit.hash).is_some());
-                    if meld {
-                        let entry = ui.button("Fixup into parent\u{2026}").on_hover_text(
-                            "Put its changes into the commit below it, and choose the message",
-                        );
-                        if entry.clicked() {
-                            *act = Some(Act::Meld(commit.hash.clone()));
-                        }
-                    }
-                    let staged = matches!(&view.details, Some(Ok(details))
-                        if details.states.values().any(|s| s.staged()));
-                    if staged {
-                        let entry = ui.button("Amend with staged").on_hover_text(
-                            "Put what is staged into it; its message stays, \
-                             and the commits after it are rebased",
-                        );
-                        if entry.clicked() {
-                            *act = Some(Act::Rewrite(RewriteAct::AmendStaged, commit.hash.clone()));
-                        }
-                    }
-                }
-                if reset {
-                    reset_entries(ui, &commit.hash, act);
-                }
-                tag_menu(ui, &commit.hash, &commit.tags, tag_remote, act);
-            });
+            let offer = MenuCommit {
+                hash: &commit.hash,
+                tags: &commit.tags,
+                amend,
+                listed: Some(commit),
+            };
+            shown.context_menu(|ui| commit_menu(ui, view, &offer, reset, tag_remote, act));
         });
     });
+}
+
+/// A commit as its menu sees it: its hash and tags, whether it is the
+/// newest that can be amended, and its entry in the Commits tab's list,
+/// where the rewrites look it up.
+struct MenuCommit<'a> {
+    hash: &'a str,
+    tags: &'a [String],
+    amend: bool,
+    listed: Option<&'a LogEntry>,
+}
+
+/// The menu of a commit of the Commits tab, and of the Branches tab's
+/// middle column ([mgit-1093](https://github.com/paxel/multigit/issues/178)):
+/// with `amend` it offers to amend it, with `reset` to reset the branch to
+/// it and, when the Commits tab lists it and it is no merge, to revert,
+/// reword and drop it (the first commit of the repository is not
+/// dropped), to meld it into its parent (when that is listed and no
+/// merge) and, when something is staged, to amend it with that.
+fn commit_menu(
+    ui: &mut Ui,
+    view: &RepoView,
+    commit: &MenuCommit,
+    reset: bool,
+    tag_remote: Option<&str>,
+    act: &mut Option<Act>,
+) {
+    let hash = commit.hash;
+    apply_entry(ui, hash, act);
+    if commit.amend {
+        let entry = ui
+            .button("Amend\u{2026}")
+            .on_hover_text("Add what is staged to it, change its message, or both");
+        if entry.clicked() {
+            *act = Some(Act::Amend);
+        }
+    }
+    if reset && let Some(listed) = commit.listed.filter(|c| !c.merge) {
+        let entry = ui
+            .button("Revert")
+            .on_hover_text("A new commit that undoes this one");
+        if entry.clicked() {
+            *act = Some(Act::Revert(hash.to_owned()));
+        }
+        let entry = ui
+            .button("Reword\u{2026}")
+            .on_hover_text("Change its message; the commits after it are rebased");
+        if entry.clicked() {
+            *act = Some(Act::Rewrite(RewriteAct::Reword, hash.to_owned()));
+        }
+        if !listed.root {
+            let entry = ui
+                .button("Drop\u{2026}")
+                .on_hover_text("Remove it from the branch; the commits after it are rebased");
+            if entry.clicked() {
+                *act = Some(Act::Rewrite(RewriteAct::Drop, hash.to_owned()));
+            }
+        }
+        // Looked up here, where the menu is open, not for every row.
+        let meld = matches!(&view.details, Some(Ok(details))
+            if meld_parent(&details.commits, hash).is_some());
+        if meld {
+            let entry = ui
+                .button("Fixup into parent\u{2026}")
+                .on_hover_text("Put its changes into the commit below it, and choose the message");
+            if entry.clicked() {
+                *act = Some(Act::Meld(hash.to_owned()));
+            }
+        }
+        let staged = matches!(&view.details, Some(Ok(details))
+            if details.states.values().any(|s| s.staged()));
+        if staged {
+            let entry = ui.button("Amend with staged").on_hover_text(
+                "Put what is staged into it; its message stays, \
+                 and the commits after it are rebased",
+            );
+            if entry.clicked() {
+                *act = Some(Act::Rewrite(RewriteAct::AmendStaged, hash.to_owned()));
+            }
+        }
+    }
+    if reset {
+        reset_entries(ui, hash, act);
+    }
+    tag_menu(ui, hash, commit.tags, tag_remote, act);
 }
 
 /// The tag entries of a commit's menu: a new tag, and for each of its

@@ -1,7 +1,8 @@
 //! The Branches tab in the window
 //! ([mgit-1069](https://github.com/paxel/multigit/issues/153)): local
 //! branches on the left, the commits of the picked branch in the middle,
-//! the remote branches of one remote on the right, or the picked commit.
+//! the remote branches of one remote on the right over the picked commit
+//! ([mgit-1094](https://github.com/paxel/multigit/issues/179)).
 
 use super::{Act, LANE, graph_lines, lane_color, row, tag_menu};
 use crate::app::{BranchPick, NamePrompt, RepoView};
@@ -380,8 +381,8 @@ fn remote_list(
 }
 
 impl App {
-    /// The Branches tab: its three columns, or the picked commit in place
-    /// of the right one.
+    /// The Branches tab: its three columns, the right one split: the remote
+    /// branches on its top third, the picked commit below them.
     pub(super) fn branches_tab(&self, ui: &mut Ui, view: &RepoView, act: &mut Option<Act>) {
         let data = match &view.branches.data {
             None => {
@@ -402,31 +403,21 @@ impl App {
                 ui.take_available_width();
                 local_list(ui, self, view, data, act);
             });
-        egui::Panel::right(egui::Id::unique((
-            "branches-right",
-            self.branch_commit_shown(),
-        )))
-        .resizable(true)
-        .default_size((width * 0.35).max(240.0))
-        .show(ui, |ui| {
-            ui.take_available_width();
-            if self.branch_commit_shown() {
-                let back = format!(
-                    "Back to {}",
-                    view.branches.remote.as_deref().unwrap_or("remote branches")
-                );
-                if ui
-                    .link(back)
-                    .on_hover_text("Back to the remote branches (Esc)")
-                    .clicked()
-                {
-                    *act = Some(Act::CloseBranchCommit);
-                }
-                super::diff_pane(ui, view, false, act);
-            } else {
-                remote_list(ui, self, view, data, act);
-            }
-        });
+        egui::Panel::right(egui::Id::unique("branches-right"))
+            .resizable(true)
+            .default_size((width * 0.35).max(240.0))
+            .show(ui, |ui| {
+                ui.take_available_width();
+                let height = ui.available_height();
+                egui::Panel::top(egui::Id::unique("branches-remote"))
+                    .resizable(true)
+                    .default_size(height / 3.0)
+                    .show(ui, |ui| {
+                        ui.take_available_width();
+                        remote_list(ui, self, view, data, act);
+                    });
+                egui::CentralPanel::default().show(ui, |ui| super::diff_pane(ui, view, false, act));
+            });
         let tag_remote = self.view_tag_remote();
         egui::CentralPanel::default().show(ui, |ui| {
             commit_list(ui, view, data, tag_remote.as_deref(), act)

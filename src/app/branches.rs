@@ -11,7 +11,7 @@ use crate::domain::branches::{
 };
 use crate::domain::checkout::Checkout;
 use crate::domain::command::Job;
-use crate::domain::details::{DiffTarget, RepoTab};
+use crate::domain::details::RepoTab;
 use crate::domain::graph::GraphCommit;
 use crate::domain::rewrite::can_rewrite;
 use crate::domain::teach::Lesson;
@@ -178,8 +178,8 @@ impl<G: Default> App<G> {
         view.drop_what_is_gone();
     }
 
-    /// A click on a branch: its commits in the middle column, and the
-    /// remote branches back in the right one.
+    /// A click on a branch: its commits in the middle column; the commit
+    /// picked among the old ones goes.
     pub fn pick_branch(&mut self, pick: BranchPick) {
         let Some(view) = &mut self.repo_view else {
             return;
@@ -197,32 +197,13 @@ impl<G: Default> App<G> {
         self.engine.load_branch_log(view.repo.clone(), name);
     }
 
-    /// The remote whose branches the right column shows.
+    /// The remote whose branches the right column shows; the picked
+    /// commit stays shown under them
+    /// ([mgit-1094](https://github.com/paxel/multigit/issues/179)).
     pub fn pick_remote(&mut self, remote: &str) {
         if let Some(view) = &mut self.repo_view {
             view.branches.remote = Some(remote.to_owned());
-            view.selected = None;
-            view.diff = None;
         }
-    }
-
-    /// Esc, or a click on the remote's name, while a commit of the middle
-    /// column is shown: the remote branches come back.
-    pub fn close_branch_commit(&mut self) {
-        if let Some(view) = &mut self.repo_view
-            && view.tab == RepoTab::Branches
-        {
-            view.selected = None;
-            view.diff = None;
-        }
-    }
-
-    /// Whether a commit of the Branches tab is shown in place of the remote
-    /// branches.
-    pub fn branch_commit_shown(&self) -> bool {
-        self.repo_view.as_ref().is_some_and(|v| {
-            v.tab == RepoTab::Branches && matches!(v.selected, Some(DiffTarget::Commit(_)))
-        })
     }
 
     /// Run `steps` in the view's repository as the action `lesson`.

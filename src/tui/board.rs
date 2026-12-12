@@ -124,6 +124,7 @@ pub const FILES_HELP: HelpTable = &[
 /// The keys of the Branches tab.
 pub const BRANCHES_HELP: HelpTable = &[
     ("Tab / space / o", "next column / check out / the remotes"),
+    ("Tab after the remotes", "the commit's pane, under them"),
     ("x, right click", "the row's menu"),
     ("click on (dirty)", "the Files tab"),
 ];
@@ -191,12 +192,7 @@ pub fn help_lines(app: &App) -> Vec<(&'static str, &'static str)> {
         RepoTab::Stash => STASH_HELP,
         RepoTab::Reflog => REFLOG_HELP,
     };
-    // The Branches tab has no pane that takes the keys.
-    let pane: HelpTable = if view.tab == RepoTab::Branches {
-        &[]
-    } else {
-        PANE_HELP
-    };
+    let pane = PANE_HELP;
     let order = if app.gui.pane_focus {
         [pane, VIEW_HELP, tab]
     } else {

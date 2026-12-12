@@ -4502,18 +4502,19 @@ fn the_branches_tab_shows_local_branches_commits_and_remote_branches() {
     });
     h.run();
     h.get_by_label("Commits of origin/done");
-    // A commit takes the right column's place; Esc brings it back.
+    // The right column is split: the remote branches over the picked
+    // commit, which says what to do while none is picked.
+    h.get_by_label("Pick a commit to see it.");
     h.get_by_label("tip of origin/done").click();
     h.run();
-    h.get_by_label("Back to origin");
-    assert!(h.query_by_label("\u{267b} done").is_none());
-    h.key_press(Key::Escape);
+    settle(&mut h, |a| a.repo_view.as_ref().unwrap().diff.is_some());
     h.run();
+    assert!(h.query_by_label("Pick a commit to see it.").is_none());
     h.get_by_label("\u{267b} done");
-    assert!(
-        h.state().repo_view.is_some(),
-        "Esc only took the commit away"
-    );
+    assert!(h.query_by_label("Back to origin").is_none());
+    let remote = h.get_by_label("Remote: origin").rect();
+    let pane = h.get_by_label("2 files changed").rect();
+    assert!(remote.bottom() < pane.top() && (remote.left() - pane.left()).abs() < 20.0);
 
     // A right click on a branch opens its menu.
     h.get_by_label("topic \u{2b07}2").click_secondary();

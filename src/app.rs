@@ -7461,16 +7461,17 @@ refs/remotes/origin/done\td\t100\t\t\t\n";
             *backend.branch_logs.lock().unwrap(),
             ["main", "origin/done"]
         );
-        // A commit of the middle column takes the right column's place
-        // until Esc, and outlives a reload.
+        // A commit of the middle column outlives a reload and another
+        // remote picked over it.
+        let commit = Some(DiffTarget::Commit("origin/done".into()));
         app.select_in_repo_view(DiffTarget::Commit("origin/done".into()));
-        assert!(app.branch_commit_shown());
+        assert_eq!(view(&app).selected, commit);
         app.refresh_repo_view();
         settle(&mut app, |_| backend.branch_logs.lock().unwrap().len() == 3);
         app.handle_events();
-        assert!(app.branch_commit_shown());
-        app.close_branch_commit();
-        assert!(!app.branch_commit_shown());
+        assert_eq!(view(&app).selected, commit);
+        app.pick_remote("origin");
+        assert_eq!(view(&app).selected, commit);
 
         // The menus' entries run their git commands in the repository.
         app.branch_act(BranchAct::FastForward("topic".into()));

@@ -149,8 +149,10 @@ view of that repository over the board. It has six tabs, and
   than one remote, and red without upstream. `⚠` marks the main branch (the
   default branch of the remote, what `origin/HEAD` names) and `♻` a branch
   merged into it. In the middle the commits of the picked branch, each a
-  row with the graph's lanes in front; a click on one shows it in place of
-  the right column, and **Back to origin** or Esc brings that back. On the
+  row with the graph's lanes in front; a click on one shows it on the
+  bottom two thirds of the right column
+  ([mgit-1094](https://github.com/paxel/multigit/issues/179)), which says
+  "Pick a commit to see it." while none is picked. On the top third of the
   right the remote branches of one remote, newest first, green when a
   local branch tracks them and red when none does, with the same signs. Its
   heading **Remote: origin** picks another remote, adds one (a name and a
@@ -654,16 +656,18 @@ back to the board. Esc first cancels what is open on top of the view (a
 menu, a dialog, a text entry, picking the commit to amend into, lines
 picked in the right side) and else goes back to the board, from the right
 side and with a shown commit in Branches too
-([mgit-1090](https://github.com/paxel/multigit/issues/175)). The Branches tab has its three columns side by side: Tab and Shift+Tab
-go from one to the next, `j`/`k` move in the one that has the keys, Enter
+([mgit-1090](https://github.com/paxel/multigit/issues/175)). The Branches tab has its three columns side by side, the right one
+split: the remote branches on its top third, the picked commit's pane
+below them ([mgit-1094](https://github.com/paxel/multigit/issues/179)).
+Tab and Shift+Tab go from one column to the next and, after the remote
+branches, to the commit's pane, where the keys and the wheel work as in the
+right side of the other tabs; `j`/`k` move in the one that has the keys, Enter
 shows the branch's commits or the commit, Space checks out the branch
 under the cursor (a remote branch as its menu's **Checkout** does; nothing
 on the checked-out branch or a commit,
 [mgit-1088](https://github.com/paxel/multigit/issues/173)), `x` (or a right
 click) opens the row's menu as in the window, `o` (or a click on the remote's name)
-lists the remotes to pick, add (`name URL` in one line) or remove, and a
-click on `← back to origin` over a shown commit brings the remote's
-branches back. The arrows there are
+lists the remotes to pick, add (`name URL` in one line) or remove. The arrows there are
 `↑` and `↓`. `f` fetches, `u` pulls and `U` pushes, as **Fetch**, **Pull** and
 **Push** do in the window: the questions are menus, and `U push` reads
 `U force push` on a branch that has parted from its upstream. `m` (or a

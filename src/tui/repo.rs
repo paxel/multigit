@@ -18,7 +18,7 @@ use crate::domain::stopped::{Side, StopAct, stop_acts, stopped_text};
 use crate::domain::sync::Push;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton};
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
@@ -826,8 +826,23 @@ pub fn key(app: &mut App, key: KeyEvent) {
             _ => {}
         }
     }
+    // The Branches tab's commit pane is the fourth stop of Tab and
+    // Shift+Tab after its three columns
+    // ([mgit-1094](https://github.com/paxel/multigit/issues/179)).
     if branches_tab(app) {
-        if !super::branches::key(app, key) {
+        if app.gui.pane_focus {
+            match key.code {
+                KeyCode::Tab => {
+                    app.gui.pane_focus = false;
+                    app.gui.branch_column = super::branches::LOCAL;
+                }
+                KeyCode::BackTab => {
+                    app.gui.pane_focus = false;
+                    app.gui.branch_column = super::branches::REMOTE;
+                }
+                _ => pane_key(app, key),
+            }
+        } else if !super::branches::key(app, key) {
             list_key(app, key);
         }
         return;
@@ -880,7 +895,13 @@ fn list_key(app: &mut App, key: KeyEvent) {
     let all = rows(app);
     let at = cursor(app, all.len());
     let last = all.len().saturating_sub(1);
-    let page = usize::from(app.gui.list_area.height.max(1));
+    // The Branches tab has no list beside the pane: a page is the pane's.
+    let page_of = if branches_tab(app) {
+        app.gui.pane_area
+    } else {
+        app.gui.list_area
+    };
+    let page = usize::from(page_of.height.max(1));
     match key.code {
         KeyCode::Esc => esc(app),
         KeyCode::Char('q') => leave(app),
@@ -1231,7 +1252,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         record(&mut app.gui, tabs, tab_parts);
     }
     if view.tab == RepoTab::Branches {
-        super::branches::draw(frame, app, body);
+        super::branches::draw(frame, app, body, live);
         draw_toast(frame, app, status);
         return;
     }
@@ -1294,8 +1315,31 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     frame.render_widget(Paragraph::new(lines).block(block), list_area);
     app.gui.list_area = inner;
     app.gui.list_top = top;
-    let pane = pane_rows(&view);
-    let room = usize::from(pane_area.height.saturating_sub(1));
+    let border = if focused {
+        Style::new().fg(Color::Cyan)
+    } else {
+        dim()
+    };
+    let block = Block::new().borders(Borders::TOP).border_style(border);
+    draw_pane(frame, app, &view, pane_area, block, live);
+    draw_toast(frame, app, status);
+}
+
+/// Draw the right pane of the picked file or commit into `area` under
+/// `block`: with the keys it follows its cursor; with `live` what a click
+/// in it does is recorded.
+pub fn draw_pane(
+    frame: &mut Frame,
+    app: &mut App,
+    view: &RepoView,
+    area: Rect,
+    block: Block,
+    live: bool,
+) {
+    let focused = app.gui.pane_focus;
+    let pane = pane_rows(view);
+    let inner = block.inner(area);
+    let room = usize::from(inner.height);
     let cursor_at = app.gui.pane_cursor.min(pane.len().saturating_sub(1));
     // With the keys the pane follows its cursor.
     if focused {
@@ -1315,7 +1359,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             pane_parts.push(Part::act(
                 line,
                 0,
-                usize::from(pane_area.width),
+                usize::from(inner.width),
                 MouseButton::Left,
                 Action::PaneRow(i),
             ));
@@ -1344,19 +1388,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             }
         })
         .collect();
-    let border = if focused {
-        Style::new().fg(Color::Cyan)
-    } else {
-        dim()
-    };
-    let block = Block::new().borders(Borders::TOP).border_style(border);
-    let inner = block.inner(pane_area);
-    frame.render_widget(Paragraph::new(shown).block(block), pane_area);
+    frame.render_widget(Paragraph::new(shown).block(block), area);
     app.gui.pane_area = inner;
     if live {
         record(&mut app.gui, inner, pane_parts);
     }
-    draw_toast(frame, app, status);
 }
 
 /// The newest toast on the last line.
@@ -1500,23 +1536,25 @@ pub fn mouse(app: &mut App, column: u16, row: u16, kind: MouseAt) {
             read_on(app, last);
         }
         MouseAt::Up if in_list => set_cursor(app, at.saturating_sub(3)),
-        MouseAt::Down | MouseAt::Up if in_pane => {
-            let down = kind == MouseAt::Down;
-            // With the keys the pane follows its cursor, so that moves.
-            let (place, end) = if app.gui.pane_focus {
-                let rows = app.repo_view.as_ref().map_or(0, |v| pane_rows(v).len());
-                (&mut app.gui.pane_cursor, rows.saturating_sub(1))
-            } else {
-                (&mut app.gui.pane_scroll, usize::MAX)
-            };
-            *place = if down {
-                place.saturating_add(3).min(end)
-            } else {
-                place.saturating_sub(3)
-            };
-        }
+        MouseAt::Down | MouseAt::Up if in_pane => pane_wheel(app, kind == MouseAt::Down),
         _ => {}
     }
+}
+
+/// The wheel over the right pane: with the keys the pane follows its
+/// cursor, so that moves; else the pane scrolls.
+pub fn pane_wheel(app: &mut App, down: bool) {
+    let (place, end) = if app.gui.pane_focus {
+        let rows = app.repo_view.as_ref().map_or(0, |v| pane_rows(v).len());
+        (&mut app.gui.pane_cursor, rows.saturating_sub(1))
+    } else {
+        (&mut app.gui.pane_scroll, usize::MAX)
+    };
+    *place = if down {
+        place.saturating_add(3).min(end)
+    } else {
+        place.saturating_sub(3)
+    };
 }
 
 /// What the mouse did in the view.

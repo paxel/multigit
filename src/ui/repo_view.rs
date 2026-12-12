@@ -110,8 +110,6 @@ enum Act {
     AddRemote,
     /// Remove this remote, after asking.
     RemoveRemote(String),
-    /// The remote branches again in place of the picked commit.
-    CloseBranchCommit,
     /// What a tag entry says.
     Tag(TagAct),
 }
@@ -287,8 +285,6 @@ impl App {
             if !over && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 act = Some(if view.amend_picking {
                     Act::CancelPick
-                } else if self.branch_commit_shown() {
-                    Act::CloseBranchCommit
                 } else {
                     Act::Close
                 });
@@ -339,7 +335,6 @@ impl App {
             Some(Act::PickRemote(remote)) => self.pick_remote(&remote),
             Some(Act::AddRemote) => self.start_add_remote(),
             Some(Act::RemoveRemote(remote)) => self.remove_remote(&remote),
-            Some(Act::CloseBranchCommit) => self.close_branch_commit(),
             Some(Act::Tag(tag_act)) => self.tag_act(tag_act),
             None => {}
         }

@@ -5501,20 +5501,64 @@ fn the_branches_tab_draws_three_columns_and_tab_moves_between_them() {
     });
     let lines = screen(&mut app, 140, 30);
     assert!(shown(&lines, " Commits of origin/topic "));
-    // A commit takes the right column's place until a click on its
-    // heading.
+    // The right column is split: the remote branches over the commit's
+    // pane, which says what to do while no commit is picked.
+    assert!(shown(&lines, " Commit "));
+    assert!(shown(&lines, "Pick a commit to see it."));
     press(&mut app, KeyCode::Tab);
     press(&mut app, KeyCode::Tab);
     press(&mut app, KeyCode::Enter);
-    assert!(app.branch_commit_shown());
+    crate::app::tests::settle(&mut app, |app| {
+        app.repo_view.as_ref().is_some_and(|v| v.diff.is_some())
+    });
     let lines = screen(&mut app, 140, 30);
-    assert!(shown(&lines, "\u{2190} back to origin"));
+    assert!(shown(&lines, "2 files changed"));
+    assert!(shown(&lines, " origin \u{25be} (o) "));
+    assert!(shown(&lines, "\u{267b} done"));
+    assert!(!shown(&lines, "back to origin"));
+    // The pane is the fourth stop of Tab: j moves its cursor, Enter
+    // unfolds a file; Tab goes on to the left column, Shift+Tab back.
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+    assert!(app.gui.pane_focus);
+    let pane = app.gui.pane_area;
+    let files = (0..10).find(|_| {
+        press(&mut app, KeyCode::Char('j'));
+        let row = app.gui.pane_cursor;
+        app.repo_view.as_ref().is_some_and(|v| {
+            super::repo::pane_rows(v)
+                .get(row)
+                .is_some_and(|r| r.file.is_some())
+        })
+    });
+    assert!(files.is_some(), "a file row of the commit");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.repo_view.as_ref().unwrap().unfolded.len(), 1);
+    press(&mut app, KeyCode::BackTab);
+    assert!(!app.gui.pane_focus);
+    assert_eq!(app.gui.branch_column, 2);
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+    assert!(!app.gui.pane_focus);
+    assert_eq!(app.gui.branch_column, 0);
+    press(&mut app, KeyCode::BackTab);
+    assert!(app.gui.pane_focus);
+    // The wheel over the pane moves its cursor while it has the keys.
+    let at = app.gui.pane_cursor;
+    wheel(
+        &mut app,
+        true,
+        pane.x.saturating_add(2),
+        pane.y.saturating_add(2),
+    );
+    assert!(app.gui.pane_cursor > at);
+    // A click in a column takes the keys back from the pane.
+    let local = app.gui.branch_areas[0];
+    click(&mut app, local.x.saturating_add(2), local.y);
+    assert!(!app.gui.pane_focus);
+    // The remote's name lists the remotes to pick, add and remove.
     let heading = app.gui.branch_heading;
     click(&mut app, heading.x.saturating_add(2), heading.y);
-    assert!(!app.branch_commit_shown());
-    assert!(app.repo_view.is_some());
-    // o lists the remotes to pick, add and remove.
-    press(&mut app, KeyCode::Char('o'));
     let Mode::Menu(menu) = &app.gui.mode else {
         panic!("no menu is open");
     };
@@ -5527,12 +5571,9 @@ fn the_branches_tab_draws_three_columns_and_tab_moves_between_them() {
             "Remove origin\u{2026}"
         ]
     );
-    // Esc closes the menu first; with a commit shown it goes back to the
-    // board.
+    // Esc closes the menu first, then goes back to the board.
     press(&mut app, KeyCode::Esc);
     assert!(app.repo_view.is_some());
-    press(&mut app, KeyCode::Enter);
-    assert!(app.branch_commit_shown());
     press(&mut app, KeyCode::Esc);
     assert!(app.repo_view.is_none());
 }

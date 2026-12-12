@@ -375,6 +375,11 @@ pub fn on_mouse(app: &mut App, mouse: MouseEvent) {
         return;
     }
     if app.repo_view.is_some() {
+        // A press in the right pane clicks on its release, unless it was a
+        // drag that selects ([mgit-1097](https://github.com/paxel/multigit/issues/182)).
+        let Some(mouse) = super::selection::mouse(app, mouse) else {
+            return;
+        };
         if let MouseEventKind::Down(button) = mouse.kind {
             // Only the view's top takes keys by a click. With the keys in
             // the pane such a click takes them back first, as Tab does, and

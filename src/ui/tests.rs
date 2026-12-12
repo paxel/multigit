@@ -1574,6 +1574,12 @@ fn right_click_on_text_of_the_repository_view_copies_the_marked_text_or_all_of_i
     send(&mut h, vec![pointer_button(to, Primary, false)]);
     assert!(text_is_marked(&h));
     assert!(h.state().gui.text_menu.is_none());
+    // The release copies what the drag marked, and `y` copies it again
+    // ([mgit-1097](https://github.com/paxel/multigit/issues/182)).
+    assert_eq!(copied(&h), vec!["Fix the thing".to_owned()]);
+    send(&mut h, vec![enter_or_esc(Key::Y)]);
+    assert_eq!(copied(&h), vec!["Fix the thing".to_owned()]);
+    assert!(text_is_marked(&h));
 
     // A right click on it opens the menu, and the text stays marked.
     let on_text = text.left_top() + egui::vec2(20.0, 6.0);
@@ -1631,6 +1637,10 @@ fn right_click_on_text_of_the_repository_view_copies_the_marked_text_or_all_of_i
     let row = h.get_by_label("AL aaaabbb Fix the thing").rect().center();
     filtered_click(&mut h, row, Primary);
     assert!(h.state().gui.text_menu.is_none());
+    // With nothing marked `y` copies the whole pane.
+    assert!(!text_is_marked(&h));
+    send(&mut h, vec![enter_or_esc(Key::Y)]);
+    assert_eq!(copied(&h), vec!["M src/main.rs\nA docs/new.md".to_owned()]);
     // The list on the left is no text to copy: no menu there.
     filtered_click(&mut h, row, Secondary);
     assert!(h.state().gui.text_menu.is_none());

@@ -18,6 +18,7 @@ pub mod kawaii;
 pub mod keys;
 pub mod output;
 pub mod repo;
+pub mod selection;
 pub mod settings;
 pub mod state;
 pub mod widgets;

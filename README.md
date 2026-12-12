@@ -387,7 +387,11 @@ commit) copies and does not open.
 A right click on text in the right pane (a commit message, a diff, the
 content of a file) and on the output of a command in the output panel opens a
 menu: **Copy** copies the marked text and leaves it marked, **Copy all**
-copies the whole text, the lines that are not on screen included.
+copies the whole text, the lines that are not on screen included. In the
+right pane of the Commits tab text marked with a drag is copied when the
+button is let go, and `y` copies the marked text, or all of the pane while
+nothing is marked
+([mgit-1097](https://github.com/paxel/multigit/issues/182)).
 
 ## Favorites
 
@@ -660,10 +664,11 @@ picked in it on the right. `1` to `6` pick the tabs Files, Branches,
 Commits, Graph, Stash and Reflog, `<` and `>` step back and forward
 through what was looked at, `j`/`k` and Enter (or a click) move
 and pick, `J`/`K` and PgDn/PgUp scroll the right side, `r` reads the
-repository again, `y` copies all of the right side, and Esc or `q` goes
+repository again, `y` copies what is selected in the right side, or all
+of it, and Esc or `q` goes
 back to the board. Esc first cancels what is open on top of the view (a
 menu, a dialog, a text entry, picking the commit to amend into, lines
-picked in the right side) and else goes back to the board, from the right
+selected or picked in the right side) and else goes back to the board, from the right
 side and with a shown commit in Branches too
 ([mgit-1090](https://github.com/paxel/multigit/issues/175)). The Branches tab has its three columns side by side, the right one
 split: the remote branches on its top third, the picked commit's pane
@@ -727,8 +732,16 @@ and a right click opens the same menu as in the window; `c` opens the
 commit box, where Ctrl+S (or Enter three times at the end) commits. In the
 Stash tab Space applies the picked stash, `P` pops it and `d` drops it.
 `e` edits the picked file in the terminal: in the editor of the Settings,
-else `$VISUAL` or `$EDITOR`, else `vi`; multigit comes back when it ends. To copy a part, mark it with the terminal's own selection (Shift and drag
-where the terminal leaves the mouse to multigit).
+else `$VISUAL` or `$EDITOR`, else `vi`; multigit comes back when it ends.
+In the right pane of the Commits tab a mouse drag selects characters from
+where it starts to where it ends, across lines as in an editor, shows them
+reversed and copies them when the button is let go; a click without a drag
+does what it always did. Shift+Up and Shift+Down select whole lines, `y`
+copies the selection (else the whole pane), a right click offers **Copy**,
+which does the same, and Esc lets the selection go
+([mgit-1097](https://github.com/paxel/multigit/issues/182)). Elsewhere, mark
+a part with the terminal's own selection (Shift and drag where the terminal
+leaves the mouse to multigit).
 
 The view takes the mouse like the board: whatever names a key takes a click
 that does what the key does. The tab line starts with `[back(esc)]`, which

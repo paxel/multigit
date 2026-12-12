@@ -78,6 +78,11 @@ pub struct Tui {
     pub pane_focus: bool,
     /// The right pane's cursor row while it has the keys.
     pub pane_cursor: usize,
+    /// What is selected in the right pane to copy.
+    pub pane_selection: Option<super::selection::Selection>,
+    /// Where the left button went down in the right pane and is still
+    /// down: its release copies a drag or clicks there.
+    pub pane_press: Option<(u16, u16)>,
     /// The column of the Branches tab that has the keys.
     pub branch_column: usize,
     /// The cursor row of each column of the Branches tab.
@@ -153,6 +158,8 @@ impl Default for Tui {
             last_folder_click: None,
             pane_focus: false,
             pane_cursor: 0,
+            pane_selection: None,
+            pane_press: None,
             branch_column: 0,
             branch_cursor: [0; 3],
             branch_areas: [Rect::default(); 3],

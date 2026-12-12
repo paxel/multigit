@@ -90,8 +90,8 @@ pub const VIEW_HELP: HelpTable = &[
     ("j / k, Enter", "move / pick or fold (a click too)"),
     ("J / K, PgDn / PgUp", "scroll the right pane"),
     ("< / >", "back / forward through what was looked at"),
-    ("Esc, q", "back to the board (Esc: picked lines first)"),
-    ("r / y", "refresh / copy the pane"),
+    ("Esc, q", "back to the board (Esc: a selection first)"),
+    ("r / y", "refresh / copy the pane's selection or all"),
     ("f / u / U", "fetch / pull / push (or force push)"),
     ("m", "the card buttons; a digit there runs one"),
     ("Tab", "keys to the right pane and back"),
@@ -144,6 +144,8 @@ pub const COMMITS_HELP: HelpTable = &[
     ("M", "amend the commit with what is staged"),
     ("R", "reset the branch to the commit"),
     ("T", "set, push and delete the commit's tags"),
+    ("drag in the pane", "select text; the release copies it"),
+    ("right click in the pane", "Copy"),
 ];
 
 /// The keys of the Graph tab.
@@ -173,6 +175,7 @@ pub const PANE_HELP: HelpTable = &[
     ("Tab", "pane: keys back to the list"),
     ("j / k, Enter", "pane: move / unfold the file (a click too)"),
     ("e", "pane: edit the file in $EDITOR"),
+    ("Shift+arrows", "Commits pane: select lines (y copies)"),
     (
         "x, Shift+arrows",
         "Commits pane: remove the file, folder or lines from the commit",

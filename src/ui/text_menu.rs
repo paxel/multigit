@@ -136,6 +136,94 @@ pub fn filter(
     picked
 }
 
+/// A left press on a text that copies on release, and whether the
+/// pointer has moved since.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Drag {
+    pub from: Pos2,
+    pub moved: bool,
+}
+
+/// How far the pointer goes before a press is a drag, in points.
+const DRAG: f32 = 2.0;
+
+/// A drag that starts on a text where `copies` says so and marks it copies
+/// what is marked when the button is let go
+/// ([mgit-1097](https://github.com/paxel/multigit/issues/182)): the
+/// release gets the copy event egui knows. `marked` says whether egui
+/// has a marked text. Returns the copy, with where it was let go.
+pub fn copy_on_release(
+    drag: &mut Option<Drag>,
+    input: &mut RawInput,
+    marked: bool,
+    copies: impl Fn(Pos2) -> bool,
+) -> Option<Picked> {
+    let mut picked = None;
+    for event in &input.events {
+        match event {
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                ..
+            } => {
+                if *pressed {
+                    *drag = copies(*pos).then_some(Drag {
+                        from: *pos,
+                        moved: false,
+                    });
+                } else if drag.take().is_some_and(|d| d.moved) && marked {
+                    picked = Some(Picked::Copy(*pos));
+                }
+            }
+            Event::PointerMoved(pos) => {
+                if let Some(d) = drag.as_mut()
+                    && d.from.distance(*pos) > DRAG
+                {
+                    d.moved = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    if picked.is_some() {
+        input.events.push(Event::Copy);
+    }
+    picked
+}
+
+/// `y` without a modifier, where `copies` is true: the marked text, as
+/// the copy event egui knows, or else this whole `text`; `at` is where
+/// the copy is shown.
+pub fn copy_key(
+    input: &mut RawInput,
+    marked: bool,
+    copies: bool,
+    text: TextOf,
+    at: Pos2,
+) -> Option<Picked> {
+    let pressed = input.events.iter().any(|event| {
+        matches!(
+            event,
+            Event::Key {
+                key: Key::Y,
+                pressed: true,
+                modifiers,
+                ..
+            } if modifiers.is_none()
+        )
+    });
+    if !(pressed && copies) {
+        return None;
+    }
+    if marked {
+        input.events.push(Event::Copy);
+        Some(Picked::Copy(at))
+    } else {
+        Some(Picked::CopyAll(text, at))
+    }
+}
+
 /// Draw the open menu and remember where its entries are.
 pub fn show(ctx: &egui::Context, menu: &mut TextMenu) {
     let marked = ctx
@@ -321,5 +409,57 @@ mod tests {
             text_at,
         );
         assert_eq!(menu.unwrap().at, other);
+    }
+
+    #[test]
+    fn a_drag_on_text_that_copies_copies_on_release_and_a_click_does_not() {
+        let at = Pos2::new(50.0, 50.0);
+        let to = Pos2::new(90.0, 50.0);
+        let drag = |from: Pos2, marked: bool| {
+            let mut state = None;
+            let mut raw = input(vec![
+                button(from, PointerButton::Primary, true),
+                Event::PointerMoved(to),
+                button(to, PointerButton::Primary, false),
+            ]);
+            let picked = copy_on_release(&mut state, &mut raw, marked, |p| p.x < 100.0);
+            (picked, raw.events.last() == Some(&Event::Copy), state)
+        };
+        assert_eq!(drag(at, true), (Some(Picked::Copy(to)), true, None));
+        // Nothing marked, or not started on such a text: nothing copied.
+        assert_eq!(drag(at, false), (None, false, None));
+        assert_eq!(drag(Pos2::new(150.0, 50.0), true), (None, false, None));
+        // A click is no drag.
+        let mut state = None;
+        let mut raw = input(click(at, PointerButton::Primary));
+        assert_eq!(copy_on_release(&mut state, &mut raw, true, |_| true), None);
+        assert_eq!(raw.events, click(at, PointerButton::Primary));
+    }
+
+    #[test]
+    fn y_copies_the_marked_text_or_else_all() {
+        let at = Pos2::new(1.0, 2.0);
+        let y = Event::Key {
+            key: Key::Y,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut raw = input(vec![y.clone()]);
+        assert_eq!(
+            copy_key(&mut raw, true, true, TextOf::Pane, at),
+            Some(Picked::Copy(at))
+        );
+        assert_eq!(raw.events, [y.clone(), Event::Copy]);
+        let mut raw = input(vec![y.clone()]);
+        assert_eq!(
+            copy_key(&mut raw, false, true, TextOf::Pane, at),
+            Some(Picked::CopyAll(TextOf::Pane, at))
+        );
+        // Where it is not offered, `y` is a plain key.
+        let mut raw = input(vec![y.clone()]);
+        assert_eq!(copy_key(&mut raw, true, false, TextOf::Pane, at), None);
+        assert_eq!(raw.events, [y]);
     }
 }

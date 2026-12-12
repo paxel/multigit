@@ -2386,11 +2386,15 @@ fn the_output_panel_dims_everything_else_while_it_has_the_keys() {
     assert!(line_is_dim(&buffer, 38), "the command line");
 }
 
-/// Click the left button on this cell.
+/// Click the left button on this cell: press and release.
 fn click(app: &mut App, column: u16, row: u16) {
     keys::on_mouse(
         app,
         mouse_event(MouseEventKind::Down(MouseButton::Left), column, row),
+    );
+    keys::on_mouse(
+        app,
+        mouse_event(MouseEventKind::Up(MouseButton::Left), column, row),
     );
 }
 
@@ -5892,4 +5896,118 @@ fn t_sets_pushes_and_deletes_the_tags_of_a_commit() {
     let list = app.gui.list_area;
     right_click(&mut app, list.x + 1, list.y);
     assert!(labels(&app).contains(&"Tags\u{2026}".to_owned()));
+}
+
+/// Whether the cell at `x`, `y` is drawn reversed.
+fn reversed_at(app: &mut App, width: u16, height: u16, x: u16, y: u16) -> bool {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal.draw(|frame| board::draw(frame, app)).unwrap();
+    terminal.backend().buffer()[(x, y)]
+        .modifier
+        .contains(ratatui::style::Modifier::REVERSED)
+}
+
+#[test]
+fn a_drag_in_the_commit_pane_selects_characters_and_copies_them_on_release() {
+    use super::actions::Action;
+    use super::state::Mode;
+    let (mut app, _) = repo_app();
+    app.config.file_tree = false;
+    open_commits(&mut app);
+    press(&mut app, KeyCode::Enter);
+    settle_diff(&mut app);
+    screen(&mut app, 120, 34);
+    let pane = app.gui.pane_area;
+    let rows = super::repo::pane_rows(app.repo_view.as_ref().unwrap());
+    let text = |at: usize| rows[at].line.to_string();
+    let mouse = |app: &mut App, kind: MouseEventKind, x: u16, y: u16| {
+        keys::on_mouse(app, mouse_event(kind, x, y));
+    };
+    // From the third cell of the first row (on the hash, which copies on
+    // a click) to the fourth cell of the second row.
+    mouse(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Left),
+        pane.x + 2,
+        pane.y,
+    );
+    mouse(
+        &mut app,
+        MouseEventKind::Drag(MouseButton::Left),
+        pane.x + 3,
+        pane.y + 1,
+    );
+    assert!(app.gui.copies.is_empty(), "nothing before the release");
+    assert!(reversed_at(&mut app, 120, 34, pane.x + 2, pane.y));
+    assert!(reversed_at(&mut app, 120, 34, pane.x + 3, pane.y + 1));
+    assert!(!reversed_at(&mut app, 120, 34, pane.x + 1, pane.y));
+    assert!(!reversed_at(&mut app, 120, 34, pane.x + 4, pane.y + 1));
+    mouse(
+        &mut app,
+        MouseEventKind::Up(MouseButton::Left),
+        pane.x + 3,
+        pane.y + 1,
+    );
+    let first: String = text(0).chars().skip(2).collect();
+    let second: String = text(1).chars().take(4).collect();
+    let selected = format!("{first}\n{second}");
+    assert_eq!(
+        app.gui.copies,
+        std::slice::from_ref(&selected),
+        "not the hash"
+    );
+    // `y` copies the selection, and so does Copy of the right click.
+    press(&mut app, KeyCode::Char('y'));
+    assert_eq!(app.gui.copies.last(), Some(&selected));
+    screen(&mut app, 120, 34);
+    right_click(&mut app, pane.x + 5, pane.y + 3);
+    let Mode::Menu(menu) = &app.gui.mode else {
+        panic!("no menu");
+    };
+    assert_eq!(menu.items.len(), 1);
+    assert_eq!(menu.items[0].label, "Copy");
+    assert_eq!(menu.items[0].action, Action::Copy(selected.clone()));
+    press(&mut app, KeyCode::Esc);
+    // Esc lets the selection go first, then leaves the view.
+    press(&mut app, KeyCode::Esc);
+    assert!(app.repo_view.is_some());
+    assert!(app.gui.pane_selection.is_none());
+    assert!(!reversed_at(&mut app, 120, 34, pane.x + 2, pane.y));
+    // Without a selection `y` and Copy copy the whole pane.
+    let all = app.text_of(&crate::app::TextOf::Pane).unwrap();
+    press(&mut app, KeyCode::Char('y'));
+    assert_eq!(app.gui.copies.last(), Some(&all));
+    press(&mut app, KeyCode::Esc);
+    assert!(app.repo_view.is_none());
+}
+
+#[test]
+fn shift_and_the_arrows_select_whole_lines_of_the_commit_pane() {
+    let (mut app, _) = repo_app();
+    app.config.file_tree = false;
+    open_commits(&mut app);
+    press(&mut app, KeyCode::Enter);
+    settle_diff(&mut app);
+    screen(&mut app, 120, 34);
+    let rows = super::repo::pane_rows(app.repo_view.as_ref().unwrap());
+    let shift = |app: &mut App, code: KeyCode| {
+        on_event(app, Event::Key(KeyEvent::new(code, KeyModifiers::SHIFT)));
+    };
+    press(&mut app, KeyCode::Tab);
+    shift(&mut app, KeyCode::Down);
+    shift(&mut app, KeyCode::Down);
+    shift(&mut app, KeyCode::Down);
+    shift(&mut app, KeyCode::Up);
+    assert_eq!(app.gui.pane_cursor, 2);
+    let pane = app.gui.pane_area;
+    // Whole lines, over the pane's width.
+    let right = pane.x + pane.width - 1;
+    assert!(reversed_at(&mut app, 120, 34, right, pane.y + 1));
+    assert!(!reversed_at(&mut app, 120, 34, right, pane.y + 3));
+    press(&mut app, KeyCode::Char('y'));
+    let lines: Vec<String> = rows[..3].iter().map(|r| r.line.to_string()).collect();
+    assert_eq!(app.gui.copies.last(), Some(&lines.join("\n")));
+    // A plain arrow lets them go.
+    press(&mut app, KeyCode::Down);
+    assert!(app.gui.pane_selection.is_none());
 }

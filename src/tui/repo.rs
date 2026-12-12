@@ -8,7 +8,7 @@ use super::board::{Part, cols, record, width_of};
 use super::commits::PaneRow;
 use super::state::Mode;
 use super::widgets::{Item, Menu, plain};
-use crate::app::{MeldAsk, RepoView, RunAsk, TextOf};
+use crate::app::{MeldAsk, RepoView, RunAsk};
 use crate::domain::details::{ChangeKind, DiffTarget, LineKind, RepoTab, file_lines, file_rows};
 use crate::domain::naming::title;
 use crate::domain::rewrite::{MeldKeep, ResetMode, RewriteAct};
@@ -747,13 +747,22 @@ fn pane_key(app: &mut App, key: KeyEvent) {
                 take_out_row(app, hash, rows.get(at));
             }
         }
-        // Shift and an arrow pick the lines the cursor goes over.
-        KeyCode::Down | KeyCode::Up if shift && take_out.is_some() => {
+        // Shift and an arrow select the lines the cursor goes over
+        // ([mgit-1097](https://github.com/paxel/multigit/issues/182)) and,
+        // where they can be taken out of the commit, pick them for that.
+        KeyCode::Down | KeyCode::Up
+            if shift && (take_out.is_some() || super::selection::offered(app)) =>
+        {
             let next = if key.code == KeyCode::Down {
                 at.saturating_add(1).min(last)
             } else {
                 at.saturating_sub(1)
             };
+            super::selection::extend_lines(app, at, next);
+            app.gui.pane_cursor = next;
+            if take_out.is_none() {
+                return;
+            }
             if let Some((path, line)) = rows.get(at).and_then(|row| row.line_at.clone()) {
                 let started = view
                     .picked_lines
@@ -763,28 +772,36 @@ fn pane_key(app: &mut App, key: KeyEvent) {
                     app.pick_line(&path, line, false);
                 }
             }
-            app.gui.pane_cursor = next;
             if let Some((path, line)) = rows.get(next).and_then(|row| row.line_at.clone()) {
                 app.pick_line(&path, line, true);
             }
         }
         KeyCode::Char('j') | KeyCode::Down => {
             app.clear_picked_lines();
+            super::selection::clear(app);
             app.gui.pane_cursor = at.saturating_add(1).min(last);
         }
         KeyCode::Char('k') | KeyCode::Up => {
             app.clear_picked_lines();
+            super::selection::clear(app);
             app.gui.pane_cursor = at.saturating_sub(1);
         }
         KeyCode::Char('g') | KeyCode::Home => app.gui.pane_cursor = 0,
         KeyCode::Char('G') | KeyCode::End => app.gui.pane_cursor = last,
+        // Folding changes the rows the selection was made on.
         KeyCode::Enter | KeyCode::Char(' ') => match rows.get(at) {
             Some(PaneRow {
                 folder: Some(path), ..
-            }) => app.toggle_commit_folder(&path.clone()),
+            }) => {
+                super::selection::clear(app);
+                app.toggle_commit_folder(&path.clone());
+            }
             Some(PaneRow {
                 file: Some(path), ..
-            }) => app.toggle_commit_file(&path.clone()),
+            }) => {
+                super::selection::clear(app);
+                app.toggle_commit_file(&path.clone());
+            }
             _ => {}
         },
         _ => list_key(app, key),
@@ -877,17 +894,21 @@ pub fn key(app: &mut App, key: KeyEvent) {
 }
 
 /// Esc in the view ([mgit-1090](https://github.com/paxel/multigit/issues/175)):
-/// lines picked in the pane go first, else the view is left for the board.
-/// What is open above the view (a menu, a dialog, a text entry, picking the
-/// commit to amend into) has taken Esc before.
+/// what is selected or picked in the pane goes first
+/// ([mgit-1097](https://github.com/paxel/multigit/issues/182)), else the
+/// view is left for the board. What is open above the view (a menu, a
+/// dialog, a text entry, picking the commit to amend into) has taken Esc
+/// before.
 fn esc(app: &mut App) {
-    if app
+    let selected = super::selection::current(app).is_some();
+    super::selection::clear(app);
+    let picked = app
         .repo_view
         .as_ref()
-        .is_some_and(|v| v.picked_lines.is_some())
-    {
+        .is_some_and(|v| v.picked_lines.is_some());
+    if picked {
         app.clear_picked_lines();
-    } else {
+    } else if !selected {
         leave(app);
     }
 }
@@ -1100,8 +1121,10 @@ fn list_key(app: &mut App, key: KeyEvent) {
             app.gui.pane_scroll = app.gui.pane_scroll.saturating_add(page);
         }
         KeyCode::PageUp => app.gui.pane_scroll = app.gui.pane_scroll.saturating_sub(page),
+        // The selection, else the whole pane
+        // ([mgit-1097](https://github.com/paxel/multigit/issues/182)).
         KeyCode::Char('y') => {
-            if let Some(text) = app.text_of(&TextOf::Pane) {
+            if let Some(text) = super::selection::copy_text(app) {
                 copy(app, text);
             }
         }
@@ -1430,20 +1453,22 @@ pub fn draw_pane(
         }
     }
     let shown: Vec<Line> = pane
-        .into_iter()
+        .iter()
         .enumerate()
         .skip(scroll)
         .take(room)
         .map(|(i, row)| {
             if focused && i == cursor_at {
                 row.line
+                    .clone()
                     .patch_style(Style::new().add_modifier(Modifier::REVERSED))
             } else {
-                row.line
+                row.line.clone()
             }
         })
         .collect();
     frame.render_widget(Paragraph::new(shown).block(block), area);
+    super::selection::draw(app, frame.buffer_mut(), inner, scroll, &pane);
     app.gui.pane_area = inner;
     if live {
         record(&mut app.gui, inner, pane_parts);
@@ -1579,6 +1604,10 @@ pub fn mouse(app: &mut App, column: u16, row: u16, kind: MouseAt) {
         }
         MouseAt::Up if in_list => set_cursor(app, at.saturating_sub(3)),
         MouseAt::Down | MouseAt::Up if in_pane => pane_wheel(app, kind == MouseAt::Down),
+        // Copy ([mgit-1097](https://github.com/paxel/multigit/issues/182)).
+        MouseAt::RightClick if in_pane && super::selection::offered(app) => {
+            app.gui.mode = Mode::Menu(super::selection::menu(app));
+        }
         _ => {}
     }
 }

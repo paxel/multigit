@@ -6,7 +6,7 @@ mod config_watch;
 mod parents;
 mod tags;
 
-pub use branches::{BranchPick, BranchesView, NamePrompt};
+pub use branches::{BranchColumn, BranchPick, BranchesView, NamePrompt};
 pub use tags::TagPrompt;
 
 use crate::application::desktop::Desktop;
@@ -1247,6 +1247,7 @@ impl<G: Default> App<G> {
     /// card.
     pub fn refresh_repo_view_and_chips(&mut self) {
         self.refresh_repo_view();
+        self.load_remote_tags();
         if let Some(repo) = self.repo_view.as_ref().map(|v| v.repo.clone()) {
             self.read_chips(&[repo]);
         }
@@ -1647,9 +1648,11 @@ impl<G: Default> App<G> {
                 Some(error) => dialog.error = Some(error),
             }
         }
-        // What was done in the view shows in its lists.
+        // What was done in the view shows in its lists, a remote's tags
+        // too.
         if self.repo_view.as_ref().is_some_and(|v| v.repo == repo) {
             self.refresh_repo_view();
+            self.load_remote_tags();
         }
     }
 
@@ -4053,6 +4056,11 @@ impl<G: Default> App<G> {
             } => self.commits_loaded(&repo, skip, result, more),
             Event::Graph { repo, result } => self.graph_loaded(&repo, result),
             Event::Branches { repo, result } => self.branches_loaded(&repo, result),
+            Event::RemoteTags {
+                repo,
+                remote,
+                result,
+            } => self.remote_tags_loaded(&repo, &remote, result),
             Event::BranchLog { repo, name, result } => {
                 self.branch_log_loaded(&repo, &name, result);
             }
@@ -4353,6 +4361,8 @@ pub(crate) mod tests {
         /// The branches whose history was read, in order. Each history is
         /// one commit, whose hash is the branch's name.
         pub branch_logs: Mutex<Vec<String>>,
+        /// The tags every remote has; an error while `None`.
+        pub remote_tags: Mutex<Option<Vec<crate::domain::tags::RemoteTag>>>,
     }
 
     pub fn snapshot(counts: Counts, upstream: Upstream, branches: &[&str]) -> Snapshot {
@@ -4528,6 +4538,17 @@ pub(crate) mod tests {
                 .unwrap()
                 .clone()
                 .ok_or_else(|| "no branches".to_owned())
+        }
+        fn remote_tags(
+            &self,
+            _dir: &Path,
+            _remote: &str,
+        ) -> Result<Vec<crate::domain::tags::RemoteTag>, String> {
+            self.remote_tags
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or_else(|| "no remote".to_owned())
         }
         fn branch_log(
             &self,
@@ -7788,23 +7809,110 @@ pub(crate) mod tests {
     }
 
     /// The Branches tab's data of a clone on `main` with a `topic` branch
-    /// that tracks `origin/topic`, and `origin/done` that nobody tracks.
+    /// that tracks `origin/topic`, and `origin/done` that nobody tracks;
+    /// the tag `v1` is on `main`.
     pub fn branches_data() -> crate::domain::branches::BranchesData {
         use crate::domain::branches::{Read, parse_branch_refs};
+        use crate::domain::graph::{GraphRef, RefKind};
         let refs = "refs/heads/main\tm\t300\torigin/main\t\t\n\
 refs/heads/topic\tt\t200\torigin/topic\tbehind 2\t\n\
 refs/remotes/origin/HEAD\tm\t300\t\t\trefs/remotes/origin/main\n\
 refs/remotes/origin/main\tm\t300\t\t\t\n\
 refs/remotes/origin/topic\tt2\t250\t\t\t\n\
 refs/remotes/origin/done\td\t100\t\t\t\n";
-        parse_branch_refs(&Read {
+        let mut data = parse_branch_refs(&Read {
             refs,
             remotes: "origin\n",
             merged: &["refs/remotes/origin/done".to_owned()]
                 .into_iter()
                 .collect(),
             current: Some("main"),
-        })
+        });
+        data.refs = vec![GraphRef {
+            name: "v1".into(),
+            kind: RefKind::Tag,
+            hash: "m".into(),
+            time: 300,
+        }];
+        data
+    }
+
+    /// The tags the remotes of [`branches_data`] have: `v2`, on a commit
+    /// that is here.
+    pub fn remote_tags() -> Vec<crate::domain::tags::RemoteTag> {
+        vec![crate::domain::tags::RemoteTag {
+            name: "v2".into(),
+            hash: "c0ffee".into(),
+        }]
+    }
+
+    #[test]
+    fn the_branches_tab_shows_tags_here_and_asks_the_remote_for_its_own() {
+        use crate::domain::tags::TagAct;
+        let backend = Arc::new(FakeBackend::default());
+        *backend.details.lock().unwrap() = Some(Details::default());
+        *backend.branches.lock().unwrap() = Some(branches_data());
+        let mut app = app_with(backend.clone(), None);
+        let view = |app: &App| app.repo_view.clone().unwrap();
+        app.open_repo_view(Path::new("/x/a"));
+        settle(&mut app, |a| matches!(view(a).branches.log, Some(Ok(_))));
+        assert_eq!(app.local_tags(), ["v1"]);
+        app.show_tags(BranchColumn::Local, true);
+        assert!(app.shows_tags(BranchColumn::Local));
+        // A tag's commits are read by its full name.
+        app.pick_branch(BranchPick::Tag("v1".into()));
+        settle(&mut app, |a| matches!(view(a).branches.log, Some(Ok(_))));
+        assert_eq!(
+            backend
+                .branch_logs
+                .lock()
+                .unwrap()
+                .last()
+                .map(String::as_str),
+            Some("refs/tags/v1")
+        );
+        // The remote cannot be asked: its column says why.
+        app.show_tags(BranchColumn::Remote, true);
+        settle(&mut app, |a| view(a).branches.remote_tag_list.is_some());
+        assert!(matches!(view(&app).branches.remote_tag_list, Some(Err(_))));
+        *backend.remote_tags.lock().unwrap() = Some(remote_tags());
+        app.pick_remote("origin");
+        settle(
+            &mut app,
+            |a| matches!(&view(a).branches.remote_tag_list, Some(Ok(tags)) if tags.len() == 1),
+        );
+        // A remote's tag: its commits by its commit, its menu deletes it
+        // on that remote.
+        let tag = remote_tags().remove(0);
+        app.pick_branch(BranchPick::RemoteTag {
+            name: tag.name.clone(),
+            hash: tag.hash.clone(),
+        });
+        settle(&mut app, |a| matches!(view(a).branches.log, Some(Ok(_))));
+        assert_eq!(
+            backend
+                .branch_logs
+                .lock()
+                .unwrap()
+                .last()
+                .map(String::as_str),
+            Some("c0ffee")
+        );
+        let menu = app.remote_tag_menu(&tag);
+        app.tag_act(menu[0].act.clone());
+        let (_, question) = app.confirm.clone().unwrap().ask.unwrap();
+        assert!(question.contains("v2 on origin"), "{question}");
+        assert_eq!(
+            app.confirm.clone().unwrap().command,
+            "push origin --delete refs/tags/v2"
+        );
+        app.cancel_run();
+        app.tag_act(TagAct::Checkout("refs/tags/v1".into()));
+        settle(&mut app, |_| !backend.runs.lock().unwrap().is_empty());
+        assert_eq!(
+            backend.runs.lock().unwrap()[0].1,
+            ["switch", "--detach", "refs/tags/v1"]
+        );
     }
 
     #[test]

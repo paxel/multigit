@@ -151,6 +151,14 @@ impl Backend for GitBackend {
         details::branch_log(&self.runner, dir, name)
     }
 
+    fn remote_tags(
+        &self,
+        dir: &Path,
+        remote: &str,
+    ) -> Result<Vec<crate::domain::tags::RemoteTag>, String> {
+        details::remote_tags(&self.runner, dir, remote)
+    }
+
     fn diff(&self, dir: &Path, target: &DiffTarget) -> Result<String, String> {
         details::diff(&self.runner, dir, target)
     }

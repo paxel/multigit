@@ -1269,6 +1269,7 @@ fn repo_view_app() -> Harness<'static, App> {
     });
     // Frames close enough together for two clicks to be a double click.
     *backend.branches.lock().unwrap() = Some(crate::app::tests::branches_data());
+    *backend.remote_tags.lock().unwrap() = Some(crate::app::tests::remote_tags());
     let mut h = harness_stepping(marked_app(backend, &[]), 0.05);
     h.run();
     h
@@ -4497,7 +4498,8 @@ fn the_branches_tab_shows_local_branches_commits_and_remote_branches() {
     h.state_mut().open_repo_view(std::path::Path::new("/repo"));
     settle(&mut h, |a| a.repo_view.as_ref().unwrap().details.is_some());
     h.run();
-    h.get_by_label("Branches").click();
+    h.state_mut()
+        .switch_repo_tab(crate::domain::details::RepoTab::Branches);
     h.run();
     settle(&mut h, |a| {
         matches!(a.repo_view.as_ref().unwrap().branches.log, Some(Ok(_)))
@@ -4557,7 +4559,8 @@ fn branches_tab() -> Harness<'static, App> {
     h.state_mut().open_repo_view(std::path::Path::new("/repo"));
     settle(&mut h, |a| a.repo_view.as_ref().unwrap().details.is_some());
     h.run();
-    h.get_by_label("Branches").click();
+    h.state_mut()
+        .switch_repo_tab(crate::domain::details::RepoTab::Branches);
     h.run();
     settle(&mut h, |a| {
         matches!(a.repo_view.as_ref().unwrap().branches.log, Some(Ok(_)))
@@ -4607,6 +4610,36 @@ fn d_deletes_the_picked_branch_in_the_window() {
     key(&mut h, Key::D);
     let (_, question) = h.state().confirm.clone().unwrap().ask.unwrap();
     assert!(question.contains("done on origin"), "{question}");
+}
+
+#[test]
+fn the_branches_tab_switches_its_columns_to_tags_in_the_window() {
+    let mut h = branches_tab();
+    // The left column's switch.
+    h.get_all_by_label("Tags").next().unwrap().click();
+    h.run();
+    h.get_by_label("Local tags");
+    h.get_by_label("v1").click_secondary();
+    h.run();
+    h.get_by_label("Checkout (detached)");
+    h.get_by_label("Copy name");
+    // `t` flips the column of the picked tag back.
+    h.get_all_by_label("v1").next().unwrap().click();
+    h.run();
+    key(&mut h, Key::T);
+    h.get_by_label("Local branches");
+    // The right column asks its remote.
+    h.get_all_by_label("Tags").nth(1).unwrap().click();
+    h.run();
+    settle(&mut h, |a| {
+        a.repo_view
+            .as_ref()
+            .is_some_and(|v| v.branches.remote_tag_list.is_some())
+    });
+    h.run();
+    h.get_by_label("v2").click_secondary();
+    h.run();
+    h.get_by_label("Delete on origin\u{2026}");
 }
 
 #[test]
@@ -4700,7 +4733,8 @@ fn a_drag_over_the_branches_commit_pane_copies_on_release() {
     h.state_mut().open_repo_view(std::path::Path::new("/repo"));
     settle(&mut h, |a| a.repo_view.as_ref().unwrap().details.is_some());
     h.run();
-    h.get_by_label("Branches").click();
+    h.state_mut()
+        .switch_repo_tab(crate::domain::details::RepoTab::Branches);
     h.run();
     settle(&mut h, |a| {
         matches!(a.repo_view.as_ref().unwrap().branches.log, Some(Ok(_)))

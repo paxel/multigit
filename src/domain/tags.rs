@@ -18,6 +18,100 @@ pub enum TagAct {
     DeleteRemote(String),
     /// Delete this tag here and on the remote, after asking.
     DeleteBoth(String),
+    /// Delete the tag `tag` on the remote `remote`, after asking.
+    DeleteOn { remote: String, tag: String },
+    /// Check out what `rev` names (a tag or a commit) without a branch.
+    Checkout(String),
+    /// Copy the tag's name.
+    CopyName(String),
+}
+
+/// A tag as a remote has it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteTag {
+    pub name: String,
+    /// The commit it is on: an annotated tag's commit, not the tag object.
+    pub hash: String,
+}
+
+/// The tags of `git ls-remote --tags`: `<hash>\trefs/tags/<name>`, and for
+/// an annotated tag a second line with `^{}` and its commit. Sorted by
+/// name, the highest first.
+pub fn parse_remote_tags(out: &str) -> Vec<RemoteTag> {
+    let mut tags: Vec<RemoteTag> = Vec::new();
+    for line in out.lines() {
+        let Some((hash, full)) = line.split_once('\t') else {
+            continue;
+        };
+        let Some(name) = full.trim().strip_prefix("refs/tags/") else {
+            continue;
+        };
+        let (name, peeled) = match name.strip_suffix("^{}") {
+            Some(name) => (name, true),
+            None => (name, false),
+        };
+        match tags.iter_mut().find(|t| t.name == name) {
+            Some(tag) if peeled => tag.hash = hash.to_owned(),
+            Some(_) => {}
+            None => tags.push(RemoteTag {
+                name: name.to_owned(),
+                hash: hash.to_owned(),
+            }),
+        }
+    }
+    tags.sort_by(|a, b| b.name.cmp(&a.name));
+    tags
+}
+
+/// The menu of the local tag `tag`; with a `remote` the entries that reach
+/// it too.
+pub fn local_tag_entries(tag: &str, remote: Option<&str>) -> Vec<TagEntry> {
+    let entry = |label: String, act: TagAct| TagEntry { label, act };
+    let mut out = Vec::new();
+    if let Some(remote) = remote {
+        out.push(entry(
+            format!("Push to {remote}"),
+            TagAct::Push(tag.to_owned()),
+        ));
+    }
+    out.push(entry(
+        "Delete\u{2026}".to_owned(),
+        TagAct::Delete(tag.to_owned()),
+    ));
+    if let Some(remote) = remote {
+        out.push(entry(
+            format!("Delete here and on {remote}\u{2026}"),
+            TagAct::DeleteBoth(tag.to_owned()),
+        ));
+    }
+    out.push(entry(
+        "Checkout (detached)".to_owned(),
+        TagAct::Checkout(format!("refs/tags/{tag}")),
+    ));
+    out.push(entry(
+        "Copy name".to_owned(),
+        TagAct::CopyName(tag.to_owned()),
+    ));
+    out
+}
+
+/// The menu of the tag `tag` of `remote`.
+pub fn remote_tag_entries(remote: &str, tag: &RemoteTag) -> Vec<TagEntry> {
+    let entry = |label: String, act: TagAct| TagEntry { label, act };
+    vec![
+        entry(
+            format!("Delete on {remote}\u{2026}"),
+            TagAct::DeleteOn {
+                remote: remote.to_owned(),
+                tag: tag.name.clone(),
+            },
+        ),
+        entry(
+            "Checkout (detached)".to_owned(),
+            TagAct::Checkout(tag.hash.clone()),
+        ),
+        entry("Copy name".to_owned(), TagAct::CopyName(tag.name.clone())),
+    ]
 }
 
 /// A tag entry of a menu.
@@ -129,6 +223,57 @@ pub fn bad_tag(name: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn remote_tags_take_the_commit_of_an_annotated_tag() {
+        let out = "aaa\trefs/tags/v1.0\n\
+bbb\trefs/tags/v1.1\n\
+ccc\trefs/tags/v1.1^{}\n";
+        let tags = parse_remote_tags(out);
+        assert_eq!(
+            tags,
+            [
+                RemoteTag {
+                    name: "v1.1".into(),
+                    hash: "ccc".into()
+                },
+                RemoteTag {
+                    name: "v1.0".into(),
+                    hash: "aaa".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn tag_lists_have_menus_like_the_branches() {
+        let labels = |entries: Vec<TagEntry>| -> Vec<String> {
+            entries.into_iter().map(|e| e.label).collect()
+        };
+        assert_eq!(
+            labels(local_tag_entries("v1", Some("origin"))),
+            [
+                "Push to origin",
+                "Delete\u{2026}",
+                "Delete here and on origin\u{2026}",
+                "Checkout (detached)",
+                "Copy name"
+            ]
+        );
+        assert_eq!(
+            labels(local_tag_entries("v1", None)),
+            ["Delete\u{2026}", "Checkout (detached)", "Copy name"]
+        );
+        let tag = RemoteTag {
+            name: "v1".into(),
+            hash: "abc".into(),
+        };
+        let remote = remote_tag_entries("up", &tag);
+        assert_eq!(
+            labels(remote.clone()),
+            ["Delete on up\u{2026}", "Checkout (detached)", "Copy name"]
+        );
+        assert_eq!(remote[1].act, TagAct::Checkout("abc".into()));
+    }
 
     #[test]
     fn a_commit_offers_a_new_tag_and_its_tags_here_and_on_the_remote() {

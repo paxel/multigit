@@ -5876,6 +5876,44 @@ fn d_deletes_the_branch_under_the_cursor_here_or_on_the_remote() {
 }
 
 #[test]
+fn t_switches_a_branches_column_to_tags_and_back() {
+    use super::state::Mode;
+    let (mut app, backend) = repo_app();
+    *backend.branches.lock().unwrap() = Some(crate::app::tests::branches_data());
+    *backend.remote_tags.lock().unwrap() = Some(crate::app::tests::remote_tags());
+    open_view(&mut app);
+    crate::app::tests::settle(&mut app, |app| {
+        app.repo_view
+            .as_ref()
+            .is_some_and(|v| matches!(v.branches.log, Some(Ok(_))))
+    });
+    press(&mut app, KeyCode::Char('t'));
+    let lines = screen(&mut app, 140, 30);
+    assert!(shown(&lines, " Local tags (t) "));
+    assert!(shown(&lines, "v1"));
+    press(&mut app, KeyCode::Char('x'));
+    match &app.gui.mode {
+        Mode::Menu(menu) => assert!(menu.items.iter().any(|i| i.label == "Checkout (detached)")),
+        other => panic!("{other:?}"),
+    }
+    press(&mut app, KeyCode::Esc);
+    // The right column asks the remote.
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('t'));
+    crate::app::tests::settle(&mut app, |app| {
+        app.repo_view
+            .as_ref()
+            .is_some_and(|v| v.branches.remote_tag_list.is_some())
+    });
+    let lines = screen(&mut app, 140, 30);
+    assert!(shown(&lines, "v2"));
+    press(&mut app, KeyCode::Char('t'));
+    let lines = screen(&mut app, 140, 30);
+    assert!(shown(&lines, "branches (t)"));
+}
+
+#[test]
 fn a_click_on_dirty_in_the_branches_tab_goes_to_the_files_tab() {
     use crate::domain::details::RepoTab;
     let (mut app, backend) = dirty_view();

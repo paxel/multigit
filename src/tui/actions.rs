@@ -306,6 +306,7 @@ pub fn perform(app: &mut App, action: Action) {
                 purpose: PromptFor::SetTag(hash),
             });
         }
+        Action::Tag(crate::domain::tags::TagAct::CopyName(name)) => copy(app, name),
         Action::Tag(tag_act) => app.tag_act(tag_act),
         Action::SetTag(hash, name, message, push) => app.set_tag(&hash, &name, &message, push),
     }

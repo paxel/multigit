@@ -5,10 +5,11 @@
 //! ([mgit-1094](https://github.com/paxel/multigit/issues/179)).
 
 use super::{Act, LANE, MenuCommit, commit_menu, graph_lines, lane_color, reveal_offset, row};
-use crate::app::{BranchPick, NamePrompt, RepoView};
+use crate::app::{BranchColumn, BranchPick, NamePrompt, RepoView};
 use crate::domain::branches::{BranchAct, BranchEntry, BranchKey, BranchesData, Tint, sign};
 use crate::domain::details::DiffTarget;
 use crate::domain::graph::{GraphRow, LabelKind, RowKind, labels, unfolded_rows};
+use crate::domain::tags::{TagAct, TagEntry};
 use crate::ui::app::App;
 use crate::ui::view::ok_color;
 use egui::{Color32, RichText, Ui};
@@ -119,6 +120,101 @@ fn branch_row(
     response
 }
 
+/// The switch of a column between its branches and its tags.
+fn tags_switch(ui: &mut Ui, column: BranchColumn, tags: bool, act: &mut Option<Act>) {
+    if ui
+        .add(egui::Button::selectable(!tags, "Branches"))
+        .clicked()
+        && tags
+    {
+        *act = Some(Act::ShowTags(column, false));
+    }
+    if ui.add(egui::Button::selectable(tags, "Tags")).clicked() && !tags {
+        *act = Some(Act::ShowTags(column, true));
+    }
+}
+
+/// The entries of a tag's menu; "Copy name" copies.
+fn tag_menu(ui: &mut Ui, entries: Vec<TagEntry>, act: &mut Option<Act>) {
+    for entry in entries {
+        if !ui.button(&entry.label).clicked() {
+            continue;
+        }
+        *act = Some(match entry.act {
+            TagAct::CopyName(name) => {
+                let at = ui.ctx().pointer_latest_pos().unwrap_or_default();
+                Act::Copy(name, at)
+            }
+            other => Act::Tag(other),
+        });
+    }
+}
+
+/// A tag's row: its name in the tags' color; a click picks it for the
+/// middle column.
+fn tag_row(
+    ui: &mut Ui,
+    view: &RepoView,
+    pick: BranchPick,
+    entries: Vec<TagEntry>,
+    act: &mut Option<Act>,
+) {
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    let mut text = egui::text::LayoutJob::default();
+    text.append(
+        pick.name(),
+        0.0,
+        egui::TextFormat::simple(body, ui.visuals().warn_fg_color),
+    );
+    let hover = format!("Tag {}", pick.name());
+    let shown = branch_row(ui, view, pick, text, &hover, act);
+    shown.context_menu(|ui| tag_menu(ui, entries, act));
+}
+
+/// The left column as tags.
+fn local_tag_list(ui: &mut Ui, app: &App, view: &RepoView, act: &mut Option<Act>) {
+    let tags = app.local_tags();
+    egui::ScrollArea::vertical()
+        .id_salt("tags-local")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            if tags.is_empty() {
+                ui.weak("no tags");
+            }
+            for tag in tags {
+                let entries = app.local_tag_menu(&tag);
+                tag_row(ui, view, BranchPick::Tag(tag), entries, act);
+            }
+        });
+}
+
+/// The right column as the tags of its remote.
+fn remote_tag_list(ui: &mut Ui, app: &App, view: &RepoView, act: &mut Option<Act>) {
+    egui::ScrollArea::vertical()
+        .id_salt("tags-remote")
+        .auto_shrink([false, false])
+        .show(ui, |ui| match &view.branches.remote_tag_list {
+            None => {
+                ui.weak("asking the remote");
+            }
+            Some(Err(error)) => {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+            }
+            Some(Ok(tags)) if tags.is_empty() => {
+                ui.weak("no tags");
+            }
+            Some(Ok(tags)) => {
+                for tag in tags {
+                    let pick = BranchPick::RemoteTag {
+                        name: tag.name.clone(),
+                        hash: tag.hash.clone(),
+                    };
+                    tag_row(ui, view, pick, app.remote_tag_menu(tag), act);
+                }
+            }
+        });
+}
+
 /// The tag entries of a branch's tip commit.
 fn tip_tags(ui: &mut Ui, app: &App, hash: &str, act: &mut Option<Act>) {
     ui.separator();
@@ -133,7 +229,15 @@ const SIGN_HOVER: &str = "\u{26a0} the main branch, \u{267b} merged into it";
 
 /// The left column: the local branches.
 fn local_list(ui: &mut Ui, app: &App, view: &RepoView, data: &BranchesData, act: &mut Option<Act>) {
-    ui.strong("Local branches");
+    let tags = view.branches.local_tags;
+    ui.horizontal(|ui| {
+        ui.strong(if tags { "Local tags" } else { "Local branches" });
+        tags_switch(ui, BranchColumn::Local, tags, act);
+    });
+    if tags {
+        local_tag_list(ui, app, view, act);
+        return;
+    }
     let upstreams = app.upstream_choices();
     let detached = app.view_detached();
     egui::ScrollArea::vertical()
@@ -357,7 +461,15 @@ fn remote_list(
     act: &mut Option<Act>,
 ) {
     let remote = view.branches.remote.as_deref();
-    remote_heading(ui, data, remote, act);
+    let tags = view.branches.remote_tags;
+    ui.horizontal(|ui| {
+        remote_heading(ui, data, remote, act);
+        tags_switch(ui, BranchColumn::Remote, tags, act);
+    });
+    if tags {
+        remote_tag_list(ui, app, view, act);
+        return;
+    }
     let upstreams = app.upstream_choices();
     egui::ScrollArea::vertical()
         .id_salt(("branches-remote", remote.unwrap_or_default().to_owned()))
@@ -470,6 +582,15 @@ impl App {
                 None
             }
         });
+        // `t` flips the column of the picked row between branches and tags.
+        if ui.input(|i| i.modifiers.is_none() && i.key_pressed(egui::Key::T)) {
+            let column = match pick {
+                BranchPick::Local(_) | BranchPick::Tag(_) => BranchColumn::Local,
+                BranchPick::Remote(_) | BranchPick::RemoteTag { .. } => BranchColumn::Remote,
+            };
+            *act = Some(Act::ShowTags(column, !self.shows_tags(column)));
+            return;
+        }
         if let Some(entry) = key.and_then(|key| self.branch_key(pick, key)) {
             *act = Some(Act::Branch(entry));
         }

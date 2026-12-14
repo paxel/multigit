@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - In the Branches tab the checked-out branch can be fast-forwarded from its menu too, and `f` fast-forwards the local branch under the cursor, in the window and the terminal ([mgit-1100](https://github.com/paxel/multigit/issues/186)).
 - In the Branches tab `R` renames the local branch under the cursor, in the window and the terminal ([mgit-1102](https://github.com/paxel/multigit/issues/188)).
 - In the Branches tab `d` deletes the branch under the cursor: a local one here, a remote one on its remote after asking, in the window and the terminal ([mgit-1101](https://github.com/paxel/multigit/issues/187)).
+- The Branches tab's Local and Remote columns switch to tags with a "Branches | Tags" toggle or `t`: the tags here, and the tags the remote has as it answers `git ls-remote`, each with a menu to push, delete, check out detached and copy, and picked like a branch to show their commits ([mgit-1099](https://github.com/paxel/multigit/issues/185)).
 
 ### Fixed
 

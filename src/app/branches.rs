@@ -13,7 +13,9 @@ use crate::domain::checkout::Checkout;
 use crate::domain::command::Job;
 use crate::domain::details::RepoTab;
 use crate::domain::graph::GraphCommit;
+use crate::domain::graph::RefKind;
 use crate::domain::rewrite::can_rewrite;
+use crate::domain::tags::{RemoteTag, TagEntry, local_tag_entries, remote_tag_entries};
 use crate::domain::teach::Lesson;
 use std::path::Path;
 
@@ -24,15 +26,40 @@ pub enum BranchPick {
     Local(String),
     /// A remote branch, as git names it (`origin/x`).
     Remote(String),
+    /// A tag here.
+    Tag(String),
+    /// A tag of the remote the right column shows, and its commit.
+    RemoteTag {
+        name: String,
+        hash: String,
+    },
 }
 
 impl BranchPick {
-    /// The name git knows it by.
+    /// The name it is shown by.
     pub fn name(&self) -> &str {
         match self {
-            Self::Local(name) | Self::Remote(name) => name,
+            Self::Local(name) | Self::Remote(name) | Self::Tag(name) => name,
+            Self::RemoteTag { name, .. } => name,
         }
     }
+
+    /// What git reads its history from: a branch by its name, a tag by
+    /// its full one, a remote's tag by its commit.
+    pub fn rev(&self) -> String {
+        match self {
+            Self::Local(name) | Self::Remote(name) => name.clone(),
+            Self::Tag(name) => format!("refs/tags/{name}"),
+            Self::RemoteTag { hash, .. } => hash.clone(),
+        }
+    }
+}
+
+/// A column of the Branches tab that shows branches or tags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchColumn {
+    Local,
+    Remote,
 }
 
 /// What the Branches tab of the open view holds.
@@ -46,6 +73,13 @@ pub struct BranchesView {
     pub log: Option<Result<Vec<GraphCommit>, String>>,
     /// The remote whose branches the right column shows.
     pub remote: Option<String>,
+    /// The left column shows the tags instead of the local branches.
+    pub local_tags: bool,
+    /// The right column shows the remote's tags instead of its branches.
+    pub remote_tags: bool,
+    /// The tags of the remote the right column shows: `None` while they
+    /// are asked for.
+    pub remote_tag_list: Option<Result<Vec<RemoteTag>, String>>,
 }
 
 impl BranchesView {
@@ -107,8 +141,97 @@ impl<G: Default> App<G> {
         let entries = match pick {
             BranchPick::Local(name) => self.local_branch_entries(name),
             BranchPick::Remote(name) => self.remote_branch_entries(name),
+            BranchPick::Tag(_) | BranchPick::RemoteTag { .. } => return None,
         };
         key_act(entries, key)
+    }
+
+    /// The tags here, the newest first.
+    pub fn local_tags(&self) -> Vec<String> {
+        let Some(data) = self.branches_data() else {
+            return Vec::new();
+        };
+        let mut tags: Vec<_> = data
+            .refs
+            .iter()
+            .filter(|r| r.kind == RefKind::Tag)
+            .collect();
+        tags.sort_by(|a, b| b.time.cmp(&a.time).then(b.name.cmp(&a.name)));
+        tags.into_iter().map(|r| r.name.clone()).collect()
+    }
+
+    /// The menu of the local tag `tag`.
+    pub fn local_tag_menu(&self, tag: &str) -> Vec<TagEntry> {
+        local_tag_entries(tag, self.view_tag_remote().as_deref())
+    }
+
+    /// The menu of the tag `tag` of the remote the right column shows.
+    pub fn remote_tag_menu(&self, tag: &RemoteTag) -> Vec<TagEntry> {
+        let remote = self
+            .repo_view
+            .as_ref()
+            .and_then(|v| v.branches.remote.clone());
+        remote
+            .map(|remote| remote_tag_entries(&remote, tag))
+            .unwrap_or_default()
+    }
+
+    /// Whether `column` shows tags.
+    pub fn shows_tags(&self, column: BranchColumn) -> bool {
+        self.repo_view.as_ref().is_some_and(|v| match column {
+            BranchColumn::Local => v.branches.local_tags,
+            BranchColumn::Remote => v.branches.remote_tags,
+        })
+    }
+
+    /// Show tags or branches in `column`; the remote's tags are asked of
+    /// it each time they are shown.
+    pub fn show_tags(&mut self, column: BranchColumn, tags: bool) {
+        let Some(view) = &mut self.repo_view else {
+            return;
+        };
+        match column {
+            BranchColumn::Local => view.branches.local_tags = tags,
+            BranchColumn::Remote => {
+                view.branches.remote_tags = tags;
+                if tags {
+                    self.load_remote_tags();
+                }
+            }
+        }
+    }
+
+    /// Ask the remote the right column shows for its tags, while that
+    /// column shows them.
+    pub(super) fn load_remote_tags(&mut self) {
+        let Some(view) = &mut self.repo_view else {
+            return;
+        };
+        if !view.branches.remote_tags {
+            return;
+        }
+        let Some(remote) = view.branches.remote.clone() else {
+            view.branches.remote_tag_list = Some(Ok(Vec::new()));
+            return;
+        };
+        view.branches.remote_tag_list = None;
+        self.engine.load_remote_tags(view.repo.clone(), remote);
+    }
+
+    /// The tags of `remote` were read; dropped when another remote is
+    /// shown meanwhile.
+    pub(super) fn remote_tags_loaded(
+        &mut self,
+        repo: &Path,
+        remote: &str,
+        result: Result<Vec<RemoteTag>, String>,
+    ) {
+        let Some(view) = self.repo_view.as_mut().filter(|v| v.repo == repo) else {
+            return;
+        };
+        if view.branches.remote.as_deref() == Some(remote) {
+            view.branches.remote_tag_list = Some(result);
+        }
     }
 
     /// The remote branches a local branch can track.
@@ -137,6 +260,11 @@ impl<G: Default> App<G> {
             let kept = tab.pick.as_ref().is_some_and(|pick| match pick {
                 BranchPick::Local(name) => data.local(name).is_some(),
                 BranchPick::Remote(name) => data.remote_branch(name).is_some(),
+                BranchPick::Tag(name) => data
+                    .refs
+                    .iter()
+                    .any(|r| r.kind == RefKind::Tag && r.name == *name),
+                BranchPick::RemoteTag { .. } => true,
             });
             if !kept {
                 tab.pick = data
@@ -162,7 +290,7 @@ impl<G: Default> App<G> {
         let pick = tab.pick.clone();
         let repo = repo.to_path_buf();
         match pick {
-            Some(pick) => self.engine.load_branch_log(repo, pick.name().to_owned()),
+            Some(pick) => self.engine.load_branch_log(repo, pick.rev()),
             None => {
                 if let Some(view) = &mut self.repo_view {
                     view.branches.log = Some(Ok(Vec::new()));
@@ -181,9 +309,17 @@ impl<G: Default> App<G> {
         let Some(view) = self.repo_view.as_mut().filter(|v| v.repo == repo) else {
             return;
         };
-        if view.branches.pick.as_ref().map(BranchPick::name) != Some(name) {
+        let Some(pick) = &view.branches.pick else {
+            return;
+        };
+        if pick.rev() != name {
             return;
         }
+        // A remote's tag whose commit was never fetched has no history here.
+        let result = match pick {
+            BranchPick::RemoteTag { .. } => result.map_err(|_| "not fetched".to_owned()),
+            _ => result,
+        };
         view.branches.log = Some(result);
         view.drop_what_is_gone();
     }
@@ -202,9 +338,9 @@ impl<G: Default> App<G> {
             return;
         }
         view.branches.log = None;
-        let name = pick.name().to_owned();
+        let rev = pick.rev();
         view.branches.pick = Some(pick);
-        self.engine.load_branch_log(view.repo.clone(), name);
+        self.engine.load_branch_log(view.repo.clone(), rev);
     }
 
     /// The remote whose branches the right column shows; the picked
@@ -214,6 +350,7 @@ impl<G: Default> App<G> {
         if let Some(view) = &mut self.repo_view {
             view.branches.remote = Some(remote.to_owned());
         }
+        self.load_remote_tags();
     }
 
     /// Run `steps` in the view's repository as the action `lesson`.

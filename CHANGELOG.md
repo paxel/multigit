@@ -15,6 +15,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Settings take a regular expression and a template for new commit messages: the commit box starts with the template, `{id}` replaced by what the expression finds in the branch name, and empty when it finds nothing; without them the box starts as before ([mgit-1103](https://github.com/paxel/multigit/issues/189)).
 - In the commit box Shift+Up and Shift+Down step through the messages of the last 100 commits of the checked-out branch; past the newest, the typed text comes back, in the window and the terminal ([mgit-1104](https://github.com/paxel/multigit/issues/190)).
 
+### Changed
+
+- In the terminal's Branches tab `f` fast-forwards the local branch under the cursor instead of fetching, and the head line says `f fast-forward` there ([mgit-1100](https://github.com/paxel/multigit/issues/186)).
+
 ### Fixed
 
 - In the Branches tab a local branch whose remote branch was deleted turns red, like one without upstream, instead of staying green ([mgit-1098](https://github.com/paxel/multigit/issues/184)).

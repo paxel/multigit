@@ -6,7 +6,7 @@
 
 use super::{Act, LANE, MenuCommit, commit_menu, graph_lines, lane_color, reveal_offset, row};
 use crate::app::{BranchPick, NamePrompt, RepoView};
-use crate::domain::branches::{BranchAct, BranchEntry, BranchesData, Tint, sign};
+use crate::domain::branches::{BranchAct, BranchEntry, BranchKey, BranchesData, Tint, sign};
 use crate::domain::details::DiffTarget;
 use crate::domain::graph::{GraphRow, LabelKind, RowKind, labels, unfolded_rows};
 use crate::ui::app::App;
@@ -445,6 +445,25 @@ impl App {
         egui::CentralPanel::default().show(ui, |ui| {
             commit_list(ui, view, data, can, tag_remote.as_deref(), act)
         });
+        self.branch_keys(ui, view, act);
+    }
+
+    /// The keys of the picked branch, as in the terminal, while no text
+    /// field, question or dialog has the keys.
+    fn branch_keys(&self, ui: &Ui, view: &RepoView, act: &mut Option<Act>) {
+        if act.is_some() || self.over_view() || ui.ctx().text_edit_focused() {
+            return;
+        }
+        let Some(pick) = &view.branches.pick else {
+            return;
+        };
+        let key = ui.input(|i| {
+            let plain = i.modifiers.is_none();
+            (plain && i.key_pressed(egui::Key::F)).then_some(BranchKey::FastForward)
+        });
+        if let Some(entry) = key.and_then(|key| self.branch_key(pick, key)) {
+            *act = Some(Act::Branch(entry));
+        }
     }
 
     /// The question for a new tag, when it is open.

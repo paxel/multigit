@@ -4550,6 +4550,41 @@ fn the_branches_tab_shows_local_branches_commits_and_remote_branches() {
     h.get_by_label("The remote branch origin/topic keeps its old name.");
 }
 
+/// The repository view on its Branches tab, its lists read.
+fn branches_tab() -> Harness<'static, App> {
+    let mut h = repo_view_app();
+    h.state_mut().config.teach = false;
+    h.state_mut().open_repo_view(std::path::Path::new("/repo"));
+    settle(&mut h, |a| a.repo_view.as_ref().unwrap().details.is_some());
+    h.run();
+    h.get_by_label("Branches").click();
+    h.run();
+    settle(&mut h, |a| {
+        matches!(a.repo_view.as_ref().unwrap().branches.log, Some(Ok(_)))
+    });
+    h.run();
+    h
+}
+
+fn last_command(h: &Harness<'static, App>) -> Option<String> {
+    h.state().log.last().map(|run| run.command.clone())
+}
+
+#[test]
+fn f_fast_forwards_the_picked_local_branch_in_the_window() {
+    let mut h = branches_tab();
+    // The checked-out branch pulls.
+    key(&mut h, Key::F);
+    assert_eq!(last_command(&h).as_deref(), Some("pull --ff-only"));
+    h.get_by_label("topic \u{2b07}2").click();
+    h.run();
+    key(&mut h, Key::F);
+    assert_eq!(
+        last_command(&h).as_deref(),
+        Some("fetch origin topic:topic")
+    );
+}
+
 #[test]
 fn a_commit_in_the_branches_tab_has_the_commit_menu_of_the_commits_tab() {
     use crate::domain::details::{RepoTab, parse_log};

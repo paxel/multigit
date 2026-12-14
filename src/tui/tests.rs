@@ -5797,6 +5797,36 @@ fn space_checks_out_the_branch_under_the_cursor_in_the_branches_tab() {
 }
 
 #[test]
+fn f_fast_forwards_the_local_branch_under_the_cursor() {
+    let (mut app, backend) = repo_app();
+    *backend.branches.lock().unwrap() = Some(crate::app::tests::branches_data());
+    open_view(&mut app);
+    crate::app::tests::settle(&mut app, |app| {
+        app.repo_view
+            .as_ref()
+            .is_some_and(|v| matches!(v.branches.log, Some(Ok(_))))
+    });
+    screen(&mut app, 140, 30);
+    // The checked-out branch pulls; another one is fetched into.
+    press(&mut app, KeyCode::Char('f'));
+    settle_runs(&mut app, &backend, 1);
+    assert_eq!(backend.runs.lock().unwrap()[0].1, ["pull", "--ff-only"]);
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char('f'));
+    settle_runs(&mut app, &backend, 2);
+    assert_eq!(
+        backend.runs.lock().unwrap()[1].1,
+        ["fetch", "origin", "topic:topic"]
+    );
+    // A remote branch has nothing to fast-forward, and `f` fetches nothing.
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('f'));
+    crate::app::tests::settle(&mut app, |_| true);
+    assert_eq!(backend.runs.lock().unwrap().len(), 2);
+}
+
+#[test]
 fn a_click_on_dirty_in_the_branches_tab_goes_to_the_files_tab() {
     use crate::domain::details::RepoTab;
     let (mut app, backend) = dirty_view();

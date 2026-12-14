@@ -411,6 +411,12 @@ pub fn local_entries(data: &BranchesData, name: &str, normal: bool) -> Vec<Branc
         return Vec::new();
     };
     let mut out = Vec::new();
+    if branch.upstream.is_some() && !branch.gone {
+        out.push(entry(
+            "Fast-forward",
+            BranchAct::FastForward(name.to_owned()),
+        ));
+    }
     if branch.current {
         if normal && data.main.is_some() && !branch.main {
             out.push(entry("Rebase onto main", BranchAct::RebaseOntoMain));
@@ -419,12 +425,6 @@ pub fn local_entries(data: &BranchesData, name: &str, normal: bool) -> Vec<Branc
             out.push(entry("Push", BranchAct::Push));
         }
     } else {
-        if branch.upstream.is_some() && !branch.gone {
-            out.push(entry(
-                "Fast-forward",
-                BranchAct::FastForward(name.to_owned()),
-            ));
-        }
         if normal {
             out.push(entry(
                 format!("Rebase current onto {name}"),
@@ -492,6 +492,20 @@ pub fn remote_entries(data: &BranchesData, name: &str, normal: bool) -> Vec<Bran
     ));
     out.push(entry("Copy name", BranchAct::CopyName(name.to_owned())));
     out
+}
+
+/// What a key of the Branches tab does to the branch it is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchKey {
+    FastForward,
+}
+
+/// The entry of a branch's menu that `key` stands for; `None` when the
+/// menu has none, as the key then does nothing.
+pub fn key_act(entries: Vec<BranchEntry>, key: BranchKey) -> Option<BranchAct> {
+    entries.into_iter().map(|e| e.act).find(|act| match key {
+        BranchKey::FastForward => matches!(act, BranchAct::FastForward(_)),
+    })
 }
 
 fn words(args: &[&str]) -> Vec<String> {
@@ -711,6 +725,7 @@ refs/remotes/up/stream/topic\tggg\t400\t\t\t\n";
         assert_eq!(
             labels(local_entries(&d, "main", true)),
             [
+                "Fast-forward",
                 "Push",
                 "Set upstream\u{2026}",
                 "Rename\u{2026}",
@@ -727,8 +742,25 @@ refs/remotes/up/stream/topic\tggg\t400\t\t\t\n";
         assert!(!stopped.iter().any(|l| l.starts_with("Rebase")));
         let on_topic = data(Some("topic"));
         assert_eq!(
-            local_entries(&on_topic, "topic", true)[0].act,
+            local_entries(&on_topic, "topic", true)[1].act,
             BranchAct::RebaseOntoMain
+        );
+        // Every branch whose upstream is there fast-forwards, the
+        // checked-out one too; one whose upstream is gone does not.
+        assert_eq!(
+            key_act(
+                local_entries(&on_topic, "topic", true),
+                BranchKey::FastForward
+            ),
+            Some(BranchAct::FastForward("topic".into()))
+        );
+        assert_eq!(
+            key_act(local_entries(&d, "old", true), BranchKey::FastForward),
+            None
+        );
+        assert_eq!(
+            key_act(local_entries(&d, "lone", true), BranchKey::FastForward),
+            None
         );
         let main_remote = labels(remote_entries(&d, "origin/main", true));
         assert!(main_remote.contains(&"Pull --rebase".to_owned()));

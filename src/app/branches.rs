@@ -4,10 +4,10 @@
 
 use super::{AfterRun, App, PendingRun, steps_line};
 use crate::domain::branches::{
-    BranchAct, BranchEntry, BranchesData, add_remote_args, bad_name, delete_args,
-    delete_remote_args, fast_forward_args, local_entries, merge_args, not_merged, pull_rebase_args,
-    rebase_args, rebase_onto_main_steps, remote_entries, remove_remote_args, rename_steps,
-    switch_args, track_args, upstream_args,
+    BranchAct, BranchEntry, BranchKey, BranchesData, add_remote_args, bad_name, delete_args,
+    delete_remote_args, fast_forward_args, key_act, local_entries, merge_args, not_merged,
+    pull_rebase_args, rebase_args, rebase_onto_main_steps, remote_entries, remove_remote_args,
+    rename_steps, switch_args, track_args, upstream_args,
 };
 use crate::domain::checkout::Checkout;
 use crate::domain::command::Job;
@@ -99,6 +99,16 @@ impl<G: Default> App<G> {
         self.branches_data()
             .map(|d| remote_entries(d, name, self.branch_normal()))
             .unwrap_or_default()
+    }
+
+    /// What `key` does to the branch `pick`: the entry of its menu the key
+    /// stands for.
+    pub fn branch_key(&self, pick: &BranchPick, key: BranchKey) -> Option<BranchAct> {
+        let entries = match pick {
+            BranchPick::Local(name) => self.local_branch_entries(name),
+            BranchPick::Remote(name) => self.remote_branch_entries(name),
+        };
+        key_act(entries, key)
     }
 
     /// The remote branches a local branch can track.
@@ -248,6 +258,11 @@ impl<G: Default> App<G> {
             }
             BranchAct::Push => self.push_in_view(),
             BranchAct::FastForward(local) => {
+                // git fetches into no checked-out branch: that one pulls.
+                if data.local(&local).is_some_and(|b| b.current) {
+                    self.branch_run(vec![crate::domain::sync::pull_args()], Lesson::Pull);
+                    return;
+                }
                 let upstream = data.local(&local).and_then(|b| b.upstream.clone());
                 if let Some(args) =
                     upstream.and_then(|u| fast_forward_args(&data.remotes, &local, &u))

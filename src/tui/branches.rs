@@ -12,7 +12,7 @@ use super::repo::{MouseAt, Pick, ViewRow, draw_pane, full_commit_menu, pane_whee
 use super::state::Mode;
 use super::widgets::{Item, Menu};
 use crate::app::BranchPick;
-use crate::domain::branches::{BranchAct, BranchEntry, Tint, sign};
+use crate::domain::branches::{BranchAct, BranchEntry, BranchKey, Tint, sign};
 use crate::domain::details::{DiffTarget, RepoTab};
 use crate::domain::graph::{GraphRow, LabelKind, RowKind, labels, unfolded_rows};
 use ratatui::Frame;
@@ -382,6 +382,25 @@ fn check_out(app: &mut App, target: &Target) {
     }
 }
 
+/// The branch a row stands for.
+fn branch_of(target: &Target) -> Option<BranchPick> {
+    match target {
+        Target::Local(name) => Some(BranchPick::Local(name.clone())),
+        Target::Remote(name) => Some(BranchPick::Remote(name.clone())),
+        Target::Commit(_) | Target::Nothing => None,
+    }
+}
+
+/// A key that does a menu entry to the branch of the row: nothing when its
+/// menu lacks the entry.
+fn key_on(app: &mut App, row: Option<&Row>, key: BranchKey) {
+    if let Some(pick) = row.and_then(|row| branch_of(&row.target))
+        && let Some(entry) = app.branch_key(&pick, key)
+    {
+        act(app, entry);
+    }
+}
+
 /// Give the commit's pane the keys, its cursor on its first row.
 fn to_pane(app: &mut App) {
     app.gui.pane_focus = true;
@@ -423,6 +442,8 @@ pub fn key(app: &mut App, key: KeyEvent) -> bool {
             }
         }
         KeyCode::Char('o') => app.gui.mode = Mode::Menu(remote_menu(app)),
+        // In this tab `f` fast-forwards instead of fetching.
+        KeyCode::Char('f') => key_on(app, all.get(at), BranchKey::FastForward),
         _ => return false,
     }
     true

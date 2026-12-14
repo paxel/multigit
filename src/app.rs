@@ -7912,6 +7912,53 @@ refs/remotes/origin/done\td\t100\t\t\t\n";
         assert_eq!(app.confirm.clone().unwrap().command, "remote remove up");
     }
 
+    #[test]
+    fn deleting_a_branch_here_or_on_the_remote_reloads_the_branches() {
+        use crate::domain::branches::{BranchAct, Read, Tint, parse_branch_refs};
+        let backend = Arc::new(FakeBackend::default());
+        *backend.details.lock().unwrap() = Some(Details::default());
+        *backend.branches.lock().unwrap() = Some(branches_data());
+        let mut app = app_with(backend.clone(), None);
+        let data = |app: &App| {
+            app.repo_view
+                .as_ref()
+                .and_then(|v| v.branches.data.clone())
+                .and_then(Result::ok)
+                .unwrap()
+        };
+        app.open_repo_view(Path::new("/x/a"));
+        settle(&mut app, |a| a.branches_data().is_some());
+        let tracked = |d: &crate::domain::branches::BranchesData| {
+            d.remote_branch("origin/topic").unwrap().tint()
+        };
+        assert_eq!(tracked(&data(&app)), Tint::Green);
+        // git dropped `topic` and with it what it tracked.
+        let without_topic = "refs/heads/main\tm\t300\torigin/main\t\t\n\
+refs/remotes/origin/main\tm\t300\t\t\t\n\
+refs/remotes/origin/topic\tt2\t250\t\t\t\n";
+        *backend.branches.lock().unwrap() = Some(parse_branch_refs(&Read {
+            refs: without_topic,
+            remotes: "origin\n",
+            merged: &Default::default(),
+            current: Some("main"),
+        }));
+        app.branch_act(BranchAct::Delete("topic".into()));
+        settle(&mut app, |a| tracked(&data(a)) == Tint::Red);
+        // The remote branch `main` tracks is deleted: `main` turns red.
+        let main_gone = "refs/heads/main\tm\t300\torigin/main\tgone\t\n";
+        *backend.branches.lock().unwrap() = Some(parse_branch_refs(&Read {
+            refs: main_gone,
+            remotes: "origin\n",
+            merged: &Default::default(),
+            current: Some("main"),
+        }));
+        app.branch_act(BranchAct::DeleteRemote("origin/main".into()));
+        app.confirm_run();
+        settle(&mut app, |a| {
+            data(a).local("main").is_some_and(|b| b.tint() == Tint::Red)
+        });
+    }
+
     /// An app with sounds on, one card, and what its fake player was given.
     fn sound_app(fail: bool) -> (App, Arc<FakeDesktop>) {
         let desktop = Arc::new(FakeDesktop {

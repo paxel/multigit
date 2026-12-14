@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [1.2.0]
 
+### Fixed
+
+- In the Branches tab a local branch whose remote branch was deleted turns red, like one without upstream, instead of staying green ([mgit-1098](https://github.com/paxel/multigit/issues/184)).
+
 ---
 
 Historical changes have been moved to [OLDER_CHANGES.md](OLDER_CHANGES.md).

@@ -130,14 +130,14 @@ fn branch_part<'a>(name: &'a str, remote: &str) -> &'a str {
 /// The color of a branch's name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tint {
-    /// A local branch with an upstream, or a remote branch a local one
-    /// tracks.
+    /// A local branch with an upstream that is there, or a remote branch
+    /// a local one tracks.
     Green,
     /// A local branch with an upstream whose name more than one remote
     /// has.
     Blue,
-    /// A local branch without upstream, or a remote branch no local one
-    /// tracks.
+    /// A local branch without upstream or whose upstream is gone, or a
+    /// remote branch no local one tracks.
     Red,
 }
 
@@ -145,6 +145,8 @@ impl LocalBranch {
     pub fn tint(&self) -> Tint {
         match (&self.upstream, self.on_remotes > 1) {
             (None, _) => Tint::Red,
+            // Nothing to sync with, as without upstream.
+            (Some(_), _) if self.gone => Tint::Red,
             (Some(_), true) => Tint::Blue,
             (Some(_), false) => Tint::Green,
         }
@@ -678,6 +680,7 @@ refs/remotes/up/stream/topic\tggg\t400\t\t\t\n";
         assert_eq!(d.local("main").unwrap().tint(), Tint::Green);
         assert_eq!(d.local("lone").unwrap().tint(), Tint::Red);
         assert_eq!(d.local("old").unwrap().arrows(), "gone");
+        assert_eq!(d.local("old").unwrap().tint(), Tint::Red);
         assert_eq!(d.main.as_deref(), Some("origin/main"));
         let main = d.local("main").unwrap();
         assert!(main.main && !main.merged);

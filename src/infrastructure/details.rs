@@ -583,6 +583,47 @@ mod tests {
     }
 
     #[test]
+    fn after_a_delete_git_says_gone_here_and_untracked_on_the_remote() {
+        use crate::domain::branches::{Tint, delete_args, delete_remote_args};
+        let remote = TestRepo::bare();
+        let pusher = TestRepo::clone_of(&remote);
+        pusher.commit("a.txt", "one\n");
+        for branch in ["main", "a", "b"] {
+            pusher.git(&["push", "-q", "origin", &format!("HEAD:{branch}")]);
+        }
+        let repo = TestRepo::clone_of(&remote);
+        repo.git(&["branch", "-q", "--track", "a", "origin/a"]);
+        repo.git(&["branch", "-q", "--track", "b", "origin/b"]);
+        let runner = isolated_runner();
+        let before = branches(&runner, repo.path()).unwrap();
+        assert_eq!(before.local("a").unwrap().tint(), Tint::Green);
+        assert_eq!(
+            before.remote_branch("origin/b").unwrap().tint(),
+            Tint::Green
+        );
+        // The menus' commands: `a` on the remote, `b` here.
+        assert!(
+            runner
+                .run(repo.path(), &delete_remote_args("origin", "a"))
+                .unwrap()
+                .success()
+        );
+        assert!(
+            runner
+                .run(repo.path(), &delete_args("b", false))
+                .unwrap()
+                .success()
+        );
+        let after = branches(&runner, repo.path()).unwrap();
+        let a = after.local("a").unwrap();
+        assert!(a.gone);
+        assert_eq!(a.tint(), Tint::Red);
+        let b = after.remote_branch("origin/b").unwrap();
+        assert_eq!(b.tracked_by, None);
+        assert_eq!(b.tint(), Tint::Red);
+    }
+
+    #[test]
     fn the_tags_of_a_remote_are_asked_of_it() {
         let remote = TestRepo::bare();
         let pusher = TestRepo::clone_of(&remote);

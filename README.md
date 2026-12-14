@@ -157,7 +157,8 @@ view of that repository over the board. It has six tabs, and
   and the others newest first. Each
   shows lazygit's arrows for unpushed and unpulled commits (`⬆2⬇1`, or
   `gone`) and is green with an upstream, blue when the same name is on more
-  than one remote, and red without upstream. `⚠` marks the main branch (the
+  than one remote, and red without upstream or when its upstream is gone
+  ([mgit-1098](https://github.com/paxel/multigit/issues/184)). `⚠` marks the main branch (the
   default branch of the remote, what `origin/HEAD` names) and `♻` a branch
   merged into it. In the middle the commits of the picked branch, each a
   row with the graph's lanes in front; a click on one shows it on the
@@ -168,11 +169,25 @@ view of that repository over the board. It has six tabs, and
   local branch tracks them and red when none does, with the same signs. Its
   heading **Remote: origin** picks another remote, adds one (a name and a
   URL) or removes one, after asking. A click on a branch on either side
-  shows its commits in the middle. Right-click menus:
+  shows its commits in the middle. A **Branches | Tags** switch on top of
+  the left and the right column, or `t` on the picked row, shows tags there
+  instead ([mgit-1099](https://github.com/paxel/multigit/issues/185)): on
+  the left the tags here, newest first; on the right the tags the remote
+  has, asked of it with `git ls-remote --tags` each time they are shown.
+  A tag is picked like a branch; a remote's tag whose commit was never
+  fetched says "not fetched". On the picked row `f` fast-forwards a local
+  branch ([mgit-1100](https://github.com/paxel/multigit/issues/186)), `d`
+  deletes a branch or tag as its menu does
+  ([mgit-1101](https://github.com/paxel/multigit/issues/187)) and Shift+R
+  renames a local branch
+  ([mgit-1102](https://github.com/paxel/multigit/issues/188)). Right-click
+  menus:
+  - every local branch whose upstream is there: **Fast-forward** to it,
+    the checked-out one with `pull --ff-only`, another one without
+    switching to it (`fetch <remote> <branch>:<branch>`);
   - the checked-out branch: **Rebase onto main** (fetches that remote, then
     `rebase --rebase-merges --autostash <remote>/main`) and **Push**;
-  - another local branch: **Fast-forward** to its upstream without
-    switching to it (`fetch <remote> <branch>:<branch>`), **Rebase current
+  - another local branch: **Rebase current
     onto** it, **Merge** it **into current** (`merge --no-edit`),
     **Checkout**, **Delete** (`branch -d`; a branch git does not see as
     merged is offered `branch -D` after asking);
@@ -191,7 +206,11 @@ view of that repository over the board. It has six tabs, and
     ([mgit-1093](https://github.com/paxel/multigit/issues/178)), the
     rewrites (amend, revert, reword, drop, fixup, amend with staged) for a
     commit of the checked-out branch's history that the Commits tab has
-    read.
+    read;
+  - a tag here: **Push to** the remote, **Delete…**, **Delete here and on**
+    the remote**…**, **Checkout (detached)** and **Copy name**;
+  - a tag of the remote: **Delete on** the remote**…**, **Checkout
+    (detached)** and **Copy name**.
 
   The entries that change the checked-out branch are offered while a
   branch is checked out and no operation is stopped; a rebase or merge
@@ -232,7 +251,15 @@ at the end of the text commits, Esc cancels. The box starts with the
 ticket key of the branch, or of the last commit when the branch has none
 (letters and digits, a dash and a number, like `ABC-12`), written the way
 the last commit wrote its key: `[ABC-9] Fix` gives `[ABC-12] `, `ABC-9: Fix`
-gives `ABC-12: `.
+gives `ABC-12: `. With **Commit ID in the branch** (a regular expression)
+and **Commit message template** set in Settings, it starts with the template
+instead, `{id}` replaced by what the expression finds in the branch name (its
+first group, else the whole match), and empty when it finds nothing
+([mgit-1103](https://github.com/paxel/multigit/issues/189)): `[A-Z]+-\d+`
+and `[{id}] ` give `[PROJ-123] ` on `feature/PROJ-123-login`. Shift+Up and
+Shift+Down step through the messages of the last 100 commits of the
+checked-out branch; past the newest, what was typed comes back
+([mgit-1104](https://github.com/paxel/multigit/issues/190)).
 
 **Amend…** in the right-click menu of the newest commit in the Commits tab
 opens the commit box, headed **Amend the last commit**, with that commit's
@@ -694,8 +721,15 @@ under the cursor (a remote branch as its menu's **Checkout** does; nothing
 on the checked-out branch or a commit,
 [mgit-1088](https://github.com/paxel/multigit/issues/173)), `x` (or a right
 click) opens the row's menu as in the window, `o` (or a click on the remote's name)
-lists the remotes to pick, add (`name URL` in one line) or remove. The arrows there are
-`↑` and `↓`. `f` fetches, `u` pulls and `U` pushes, as **Fetch**, **Pull** and
+lists the remotes to pick, add (`name URL` in one line) or remove, `t` shows
+the tags in the column under the cursor instead of its branches and back,
+`f` fast-forwards the local branch under the cursor, `d` deletes the branch
+or tag under it as its menu does and `R` renames the local branch under it
+([mgit-1099](https://github.com/paxel/multigit/issues/185),
+[mgit-1100](https://github.com/paxel/multigit/issues/186),
+[mgit-1101](https://github.com/paxel/multigit/issues/187),
+[mgit-1102](https://github.com/paxel/multigit/issues/188)). The arrows there are
+`↑` and `↓`. `f` fetches (except in the Branches tab), `u` pulls and `U` pushes, as **Fetch**, **Pull** and
 **Push** do in the window: the questions are menus, and `U push` reads
 `U force push` on a branch that has parted from its upstream. `m` (or a
 click on `m buttons` in the line on top) lists the card
@@ -880,7 +914,8 @@ In the terminal multigit writes no menu entry and no icon. With `RUST_LOG` set, 
 **Settings** in the toolbar changes the fetch interval, the fetch cap per
 hour and the pause when it is reached, the number of parallel
 git processes, the folder scan depth, the terminal command, the editor
-command, how often the PR and CI chips are read and for which services,
+command, the commit message template and the expression that finds its ID,
+how often the PR and CI chips are read and for which services,
 the theme (System,
 Light, Dark or Kawaii), Tab's
 single-match behaviour, and the card buttons (add, remove, reorder, or pick a

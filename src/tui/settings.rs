@@ -36,6 +36,8 @@ pub enum Row {
     /// "Show all again": every teach box comes once more.
     TeachAgain,
     Editor,
+    CommitIdPattern,
+    CommitTemplate,
     ChipsInterval,
     ChipsGitHub,
     ChipsGitLab,
@@ -77,6 +79,8 @@ pub fn rows(app: &App) -> Vec<Row> {
                 Row::Teach,
                 Row::TeachAgain,
                 Row::Editor,
+                Row::CommitIdPattern,
+                Row::CommitTemplate,
                 Row::ChipsInterval,
                 Row::ChipsGitHub,
                 Row::ChipsGitLab,
@@ -212,6 +216,21 @@ pub fn line(app: &App, row: &Row) -> Line<'static> {
                 Style::new().fg(Color::Cyan),
             ),
         ]),
+        Row::CommitIdPattern | Row::CommitTemplate => {
+            let (name, value) = if *row == Row::CommitIdPattern {
+                ("Commit ID in the branch", &config.commit_id_pattern)
+            } else {
+                ("Commit message template", &config.commit_template)
+            };
+            Line::from(vec![
+                Span::raw(format!("{name:<NAME_WIDTH$}")),
+                if value.is_empty() {
+                    Span::styled("none", dim())
+                } else {
+                    Span::styled(format!("{value:?}"), Style::new().fg(Color::Cyan))
+                },
+            ])
+        }
         Row::Button(i) => match config.buttons.get(*i) {
             Some(b) => Line::from(vec![
                 Span::raw(format!("  {:<16}", b.label)),
@@ -425,6 +444,20 @@ fn enter(app: &mut App, row: &Row) {
                 title: "editor command ({file} stands for the file; empty: $EDITOR)".to_owned(),
                 input: Input::new(app.config.editor.clone()),
                 purpose: PromptFor::Editor,
+            });
+        }
+        Row::CommitIdPattern => {
+            app.gui.mode = Mode::Prompt(Prompt {
+                title: "regular expression that finds the commit ID in the branch name".to_owned(),
+                input: Input::new(app.config.commit_id_pattern.clone()),
+                purpose: PromptFor::CommitIdPattern,
+            });
+        }
+        Row::CommitTemplate => {
+            app.gui.mode = Mode::Prompt(Prompt {
+                title: "commit message template ({id} stands for the ID)".to_owned(),
+                input: Input::new(app.config.commit_template.clone()),
+                purpose: PromptFor::CommitTemplate,
             });
         }
         Row::Button(i) => {

@@ -2488,8 +2488,14 @@ impl<G: Default> App<G> {
         let last = details
             .and_then(|d| d.commits.first())
             .map(|c| c.subject.as_str());
+        let text = crate::domain::commit_message::from_template(
+            &self.config.commit_id_pattern,
+            &self.config.commit_template,
+            branch,
+        )
+        .unwrap_or_else(|| prefill(branch, last));
         self.commit_dialog = Some(CommitDialog {
-            text: prefill(branch, last),
+            text,
             ..CommitDialog::default()
         });
     }
@@ -7308,6 +7314,17 @@ pub(crate) mod tests {
         });
         app.start_commit();
         assert_eq!(app.commit_dialog.as_ref().unwrap().text, "[ABC-12] ");
+        // The user's template comes first, and finds what it is told to.
+        app.commit_dialog = None;
+        app.config.commit_id_pattern = r"(\d+)-login".into();
+        app.config.commit_template = "#{id} ".into();
+        app.start_commit();
+        assert_eq!(app.commit_dialog.as_ref().unwrap().text, "#12 ");
+        // A branch the expression finds nothing in starts empty.
+        app.commit_dialog = None;
+        app.config.commit_id_pattern = "nothing".into();
+        app.start_commit();
+        assert_eq!(app.commit_dialog.as_ref().unwrap().text, "");
     }
 
     #[test]

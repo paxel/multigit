@@ -8,6 +8,7 @@ accesskit_unix 0.24.1	MIT OR Apache-2.0
 accesskit_winit 0.34.2	Apache-2.0
 adler2 2.0.1	0BSD OR MIT OR Apache-2.0
 ahash 0.8.15	MIT OR Apache-2.0
+aho-corasick 1.1.5	Unlicense OR MIT
 allocator-api2 0.2.22	MIT OR Apache-2.0
 arboard 3.7.0	MIT OR Apache-2.0
 arrayref 0.3.9	BSD-2-Clause
@@ -221,6 +222,7 @@ ratatui-widgets 0.3.2	MIT
 raw-window-handle 0.6.2	MIT OR Apache-2.0 OR Zlib
 raw-window-metal 1.1.0	MIT OR Apache-2.0
 read-fonts 0.41.0	MIT OR Apache-2.0
+regex 1.13.2	MIT OR Apache-2.0
 regex-automata 0.4.19	MIT OR Apache-2.0
 regex-lite 0.1.9	MIT OR Apache-2.0
 regex-syntax 0.8.12	MIT OR Apache-2.0

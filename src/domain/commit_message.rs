@@ -85,9 +85,52 @@ pub fn prefill(branch: Option<&str>, previous: Option<&str>) -> String {
     format!("{prefix}{key}{suffix}")
 }
 
+/// What the commit dialog starts with by the user's template: the ID the
+/// expression `pattern` finds in the branch name (its first group, else
+/// the whole match) put where the template says `{id}`. Empty when the
+/// branch name has none or the expression is not one. `None` while the
+/// expression or the template is empty: then [`prefill`] fills in.
+pub fn from_template(pattern: &str, template: &str, branch: Option<&str>) -> Option<String> {
+    if pattern.trim().is_empty() || template.is_empty() {
+        return None;
+    }
+    let Ok(expression) = regex::Regex::new(pattern) else {
+        return Some(String::new());
+    };
+    let id = branch
+        .and_then(|b| expression.captures(b))
+        .and_then(|c| c.get(1).or_else(|| c.get(0)))
+        .map(|m| m.as_str());
+    Some(id.map_or_else(String::new, |id| template.replace("{id}", id)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_template_takes_the_id_the_expression_finds_in_the_branch() {
+        let jira = r"[A-Z][A-Z0-9]+-\d+";
+        assert_eq!(
+            from_template(jira, "{id} ", Some("feature/PROJ-123-login")),
+            Some("PROJ-123 ".to_owned())
+        );
+        // A group picks a part of the match.
+        assert_eq!(
+            from_template(r"issue-(\d+)", "#{id}: ", Some("issue-42-fix")),
+            Some("#42: ".to_owned())
+        );
+        // No ID, no branch, or no expression: an empty box.
+        assert_eq!(
+            from_template(jira, "{id} ", Some("main")),
+            Some(String::new())
+        );
+        assert_eq!(from_template(jira, "{id} ", None), Some(String::new()));
+        assert_eq!(from_template("(", "{id} ", Some("x")), Some(String::new()));
+        // Not set up: the built-in prefill fills in.
+        assert_eq!(from_template("", "{id} ", Some("PROJ-1")), None);
+        assert_eq!(from_template(jira, "", Some("PROJ-1")), None);
+    }
 
     #[test]
     fn the_message_gets_its_empty_line_once_and_loses_the_ones_at_its_end() {

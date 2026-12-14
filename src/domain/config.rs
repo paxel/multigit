@@ -138,6 +138,14 @@ pub struct Config {
     /// terminal `$VISUAL` or `$EDITOR`.
     #[serde(default)]
     pub editor: String,
+    /// The regular expression that finds the ID in the branch name for
+    /// the commit message's template. Empty: no template.
+    #[serde(default)]
+    pub commit_id_pattern: String,
+    /// What a new commit message starts with; `{id}` stands for the ID
+    /// found in the branch name. Empty: no template.
+    #[serde(default)]
+    pub commit_template: String,
     /// Lofi music in the Kawaii theme.
     #[serde(default)]
     pub music: bool,
@@ -215,6 +223,8 @@ impl Default for Config {
             theme: Theme::default(),
             terminal: String::new(),
             editor: String::new(),
+            commit_id_pattern: String::new(),
+            commit_template: String::new(),
             music: false,
             music_volume: default_music_volume(),
             music_off: Vec::new(),

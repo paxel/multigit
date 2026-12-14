@@ -129,6 +129,10 @@ pub enum PromptFor {
     Stash(String),
     /// The editor command.
     Editor,
+    /// The expression that finds the commit ID in the branch name.
+    CommitIdPattern,
+    /// The commit message template.
+    CommitTemplate,
     /// The new name of this local branch.
     RenameBranch(String),
     /// A new remote: its name and URL, a space between.
@@ -175,6 +179,9 @@ pub fn answer(app: &mut App, purpose: PromptFor, text: &str) {
             app.add_remote(name, url);
         }
         PromptFor::Editor => app.config.editor = text.trim().to_owned(),
+        PromptFor::CommitIdPattern => app.config.commit_id_pattern = text.trim().to_owned(),
+        // The template keeps its blanks: `[{id}] ` ends in one.
+        PromptFor::CommitTemplate => app.config.commit_template = text.to_owned(),
         PromptFor::AddFolder => {
             if text.trim().is_empty() {
                 return;

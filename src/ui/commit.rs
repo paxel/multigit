@@ -56,6 +56,26 @@ impl App {
             if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter)) {
                 send = true;
             }
+            // Shift+Up and Shift+Down step through the earlier messages,
+            // taken before the box selects lines with them.
+            let step = ui.input_mut(|i| {
+                if i.consume_key(Modifiers::SHIFT, Key::ArrowUp) {
+                    Some(true)
+                } else if i.consume_key(Modifiers::SHIFT, Key::ArrowDown) {
+                    Some(false)
+                } else {
+                    None
+                }
+            });
+            let stepped = dialog.running.is_none()
+                && step.is_some_and(|back| {
+                    let next = if back {
+                        dialog.history.back(&dialog.text)
+                    } else {
+                        dialog.history.forward()
+                    };
+                    next.map(|text| dialog.text = text).is_some()
+                });
             let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, wrap: f32| {
                 let job = message_job(ui, text.as_str(), wrap);
                 ui.fonts_mut(|f| f.layout_job(job))
@@ -66,7 +86,9 @@ impl App {
                 .desired_width(f32::INFINITY)
                 .layouter(&mut layouter)
                 .show(ui);
-            if dialog.running.is_none() && !teaching && !output.response.has_focus() && !send {
+            if stepped
+                || (dialog.running.is_none() && !teaching && !output.response.has_focus() && !send)
+            {
                 output.response.request_focus();
                 // The cursor after what was written in, the ticket key.
                 let id = egui::Id::unique("commit-text");

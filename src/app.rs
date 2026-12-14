@@ -238,6 +238,8 @@ pub struct CommitDialog {
     pub error: Option<String>,
     /// The commit runs as this run of the output panel.
     pub running: Option<u64>,
+    /// The earlier messages Shift+Up and Shift+Down step through.
+    pub history: crate::domain::commit_message::MessageHistory,
 }
 
 impl CommitDialog {
@@ -2498,6 +2500,33 @@ impl<G: Default> App<G> {
             text,
             ..CommitDialog::default()
         });
+        if let Some(view) = &self.repo_view {
+            self.engine.load_commit_messages(view.repo.clone());
+        }
+    }
+
+    /// Shift+Up (`back`) or Shift+Down in the commit box: the box gets an
+    /// earlier message, or what was typed back. `false` when nothing
+    /// changed.
+    pub fn commit_history(&mut self, back: bool) -> bool {
+        let Some(dialog) = &mut self.commit_dialog else {
+            return false;
+        };
+        if dialog.running.is_some() {
+            return false;
+        }
+        let next = if back {
+            dialog.history.back(&dialog.text)
+        } else {
+            dialog.history.forward()
+        };
+        match next {
+            Some(text) => {
+                dialog.text = text;
+                true
+            }
+            None => false,
+        }
     }
 
     /// The newest commit of the Commits tab, when it can be amended: a
@@ -4067,6 +4096,13 @@ impl<G: Default> App<G> {
                 remote,
                 result,
             } => self.remote_tags_loaded(&repo, &remote, result),
+            Event::CommitMessages { repo, result } => {
+                let here = self.repo_view.as_ref().is_some_and(|v| v.repo == repo);
+                if let (true, Some(dialog), Ok(messages)) = (here, &mut self.commit_dialog, result)
+                {
+                    dialog.history.messages = messages;
+                }
+            }
             Event::BranchLog { repo, name, result } => {
                 self.branch_log_loaded(&repo, &name, result);
             }
@@ -4544,6 +4580,9 @@ pub(crate) mod tests {
                 .unwrap()
                 .clone()
                 .ok_or_else(|| "no branches".to_owned())
+        }
+        fn commit_messages(&self, _dir: &Path) -> Result<Vec<String>, String> {
+            Ok(vec!["Earlier\n\nWith a body.".into(), "First".into()])
         }
         fn remote_tags(
             &self,
@@ -7313,6 +7352,22 @@ pub(crate) mod tests {
             a.repo_view.as_ref().unwrap().details.is_some()
         });
         app.start_commit();
+        assert_eq!(app.commit_dialog.as_ref().unwrap().text, "[ABC-12] ");
+        // The earlier messages are read for Shift+Up.
+        settle(&mut app, |a| {
+            !a.commit_dialog
+                .as_ref()
+                .unwrap()
+                .history
+                .messages
+                .is_empty()
+        });
+        assert!(app.commit_history(true));
+        assert_eq!(
+            app.commit_dialog.as_ref().unwrap().text,
+            "Earlier\n\nWith a body."
+        );
+        assert!(app.commit_history(false));
         assert_eq!(app.commit_dialog.as_ref().unwrap().text, "[ABC-12] ");
         // The user's template comes first, and finds what it is told to.
         app.commit_dialog = None;

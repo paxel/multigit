@@ -2580,6 +2580,27 @@ fn button<'a>(h: &'a Harness<'static, App>, label: &'a str) -> egui_kittest::Nod
 }
 
 #[test]
+fn shift_up_and_down_step_through_earlier_commit_messages_in_the_window() {
+    let mut h = repo_view_app();
+    view_open(&mut h);
+    let mut history = crate::domain::commit_message::MessageHistory::default();
+    history.messages = vec!["Earlier".into(), "First".into()];
+    h.state_mut().commit_dialog = Some(crate::app::CommitDialog {
+        text: "typed".into(),
+        history,
+        ..Default::default()
+    });
+    h.run();
+    let text = |h: &Harness<'static, App>| h.state().commit_dialog.as_ref().unwrap().text.clone();
+    h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowUp);
+    h.run();
+    assert_eq!(text(&h), "Earlier");
+    h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowDown);
+    h.run();
+    assert_eq!(text(&h), "typed");
+}
+
+#[test]
 fn the_commit_dialog_commits_with_ctrl_enter_and_says_when_the_message_is_empty() {
     let mut h = repo_view_app();
     view_open(&mut h);

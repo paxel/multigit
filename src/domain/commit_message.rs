@@ -104,9 +104,77 @@ pub fn from_template(pattern: &str, template: &str, branch: Option<&str>) -> Opt
     Some(id.map_or_else(String::new, |id| template.replace("{id}", id)))
 }
 
+/// How many earlier messages Shift+Up reaches.
+pub const HISTORY_LIMIT: usize = 100;
+
+/// The messages of `git log --format=%B%x00`: one a commit, newest first,
+/// without the empty lines at their ends.
+pub fn parse_messages(out: &str) -> Vec<String> {
+    out.split('\0')
+        .map(|m| m.trim_matches('\n').to_owned())
+        .filter(|m| !m.trim().is_empty())
+        .collect()
+}
+
+/// The earlier commit messages the commit box steps through, and what was
+/// typed before the first step.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MessageHistory {
+    /// Newest first.
+    pub messages: Vec<String>,
+    /// The message shown; `None` while the typed text is.
+    at: Option<usize>,
+    draft: String,
+}
+
+impl MessageHistory {
+    /// One message further back, in place of `text`; `None` at the oldest.
+    pub fn back(&mut self, text: &str) -> Option<String> {
+        let next = self.at.map_or(0, |at| at.saturating_add(1));
+        let message = self.messages.get(next)?.clone();
+        if self.at.is_none() {
+            self.draft = text.to_owned();
+        }
+        self.at = Some(next);
+        Some(message)
+    }
+
+    /// One message forward; past the newest the typed text comes back.
+    /// `None` while the typed text is shown.
+    pub fn forward(&mut self) -> Option<String> {
+        match self.at? {
+            0 => {
+                self.at = None;
+                Some(std::mem::take(&mut self.draft))
+            }
+            at => {
+                let back = at.saturating_sub(1);
+                self.at = Some(back);
+                self.messages.get(back).cloned()
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shift_up_and_down_step_through_the_messages_and_back_to_the_draft() {
+        let mut history = MessageHistory {
+            messages: parse_messages("Second\n\nWith a body.\n\0First\n\0"),
+            ..MessageHistory::default()
+        };
+        assert_eq!(history.messages, ["Second\n\nWith a body.", "First"]);
+        assert_eq!(history.forward(), None);
+        assert_eq!(history.back("typed"), Some("Second\n\nWith a body.".into()));
+        assert_eq!(history.back("ignored"), Some("First".into()));
+        assert_eq!(history.back("ignored"), None, "the oldest stays");
+        assert_eq!(history.forward(), Some("Second\n\nWith a body.".into()));
+        assert_eq!(history.forward(), Some("typed".into()));
+        assert_eq!(history.forward(), None);
+    }
 
     #[test]
     fn the_template_takes_the_id_the_expression_finds_in_the_branch() {

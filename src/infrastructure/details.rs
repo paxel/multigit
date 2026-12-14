@@ -178,6 +178,21 @@ pub fn branches(runner: &GitRunner, dir: &Path) -> Result<BranchesData, String> 
     Ok(data)
 }
 
+/// The messages of the newest commits of the checked-out branch, newest
+/// first.
+pub fn commit_messages(runner: &GitRunner, dir: &Path) -> Result<Vec<String>, String> {
+    let limit = format!("-{}", crate::domain::commit_message::HISTORY_LIMIT);
+    let args = [
+        "log",
+        &limit,
+        "--no-show-signature",
+        "--format=%B%x00",
+        "HEAD",
+        "--",
+    ];
+    stdout(runner, dir, &args).map(|out| crate::domain::commit_message::parse_messages(&out))
+}
+
 /// The tags `remote` has, asked of it with `ls-remote`: a user command,
 /// with SSH in batch mode, that may take the network.
 pub fn remote_tags(

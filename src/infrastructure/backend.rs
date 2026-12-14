@@ -151,6 +151,10 @@ impl Backend for GitBackend {
         details::branch_log(&self.runner, dir, name)
     }
 
+    fn commit_messages(&self, dir: &Path) -> Result<Vec<String>, String> {
+        details::commit_messages(&self.runner, dir)
+    }
+
     fn remote_tags(
         &self,
         dir: &Path,

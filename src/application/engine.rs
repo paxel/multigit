@@ -62,6 +62,12 @@ pub trait Backend: Send + Sync + 'static {
         let _ = dir;
         Err("branches are not read here".to_owned())
     }
+    /// The messages of the newest commits of the checked-out branch, for
+    /// the commit box's history. Read-only, same rule as `details`.
+    fn commit_messages(&self, dir: &Path) -> Result<Vec<String>, String> {
+        let _ = dir;
+        Err("messages are not read here".to_owned())
+    }
     /// The tags of `remote`, asked of the remote itself: the user asked
     /// for them, so it may take the network.
     fn remote_tags(&self, dir: &Path, remote: &str) -> Result<Vec<RemoteTag>, String> {
@@ -177,6 +183,11 @@ pub enum Event {
     Branches {
         repo: PathBuf,
         result: Result<BranchesData, String>,
+    },
+    /// The earlier commit messages of the repository were read.
+    CommitMessages {
+        repo: PathBuf,
+        result: Result<Vec<String>, String>,
     },
     /// The tags of `remote` were read.
     RemoteTags {
@@ -482,6 +493,15 @@ impl Engine {
         thread::spawn(move || {
             let result = shared.backend.branches(&repo);
             shared.send(Event::Branches { repo, result });
+        });
+    }
+
+    /// Read the earlier commit messages (sends [`Event::CommitMessages`]).
+    pub fn load_commit_messages(&self, repo: PathBuf) {
+        let shared = self.shared.clone();
+        thread::spawn(move || {
+            let result = shared.backend.commit_messages(&repo);
+            shared.send(Event::CommitMessages { repo, result });
         });
     }
 

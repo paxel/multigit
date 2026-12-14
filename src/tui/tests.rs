@@ -1973,6 +1973,33 @@ fn backtick_flips_the_file_list_between_tree_and_flat() {
 }
 
 #[test]
+fn shift_up_and_down_step_through_earlier_commit_messages() {
+    let (mut app, _backend) = repo_app();
+    open_view(&mut app);
+    let mut history = crate::domain::commit_message::MessageHistory::default();
+    history.messages = vec!["Earlier\n\nWith a body.".into(), "First".into()];
+    app.commit_dialog = Some(crate::app::CommitDialog {
+        text: "typed".into(),
+        history,
+        ..Default::default()
+    });
+    let shift = |app: &mut App, code: KeyCode| {
+        on_event(app, Event::Key(KeyEvent::new(code, KeyModifiers::SHIFT)));
+    };
+    let text = |app: &App| app.commit_dialog.as_ref().unwrap().text.clone();
+    shift(&mut app, KeyCode::Up);
+    assert_eq!(text(&app), "Earlier\n\nWith a body.");
+    shift(&mut app, KeyCode::Up);
+    assert_eq!(text(&app), "First");
+    shift(&mut app, KeyCode::Down);
+    shift(&mut app, KeyCode::Down);
+    assert_eq!(text(&app), "typed");
+    // The cursor is at the end: typing goes on there.
+    type_line(&mut app, "!");
+    assert_eq!(text(&app), "typed!");
+}
+
+#[test]
 fn c_opens_the_commit_box_where_ctrl_s_or_three_enters_send() {
     use crate::domain::staging::FileState;
     let (mut app, backend) = repo_app();

@@ -591,6 +591,17 @@ impl App {
             *act = Some(Act::ShowTags(column, !self.shows_tags(column)));
             return;
         }
+        // The picked row may be one its column no longer shows: then the
+        // keys leave it be.
+        let shown = match pick {
+            BranchPick::Local(_) => !view.branches.local_tags,
+            BranchPick::Tag(_) => view.branches.local_tags,
+            BranchPick::Remote(_) => !view.branches.remote_tags,
+            BranchPick::RemoteTag { .. } => view.branches.remote_tags,
+        };
+        if !shown {
+            return;
+        }
         if key == Some(BranchKey::Delete)
             && let Some(tag) = self.tag_delete(pick)
         {

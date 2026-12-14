@@ -4636,6 +4636,20 @@ fn d_deletes_the_picked_branch_in_the_window() {
 }
 
 #[test]
+fn the_keys_leave_a_picked_branch_be_while_its_column_shows_tags() {
+    let mut h = branches_tab();
+    h.get_by_label("topic \u{2b07}2").click();
+    h.run();
+    h.get_all_by_label("Tags").next().unwrap().click();
+    h.run();
+    let runs = h.state().log.len();
+    key(&mut h, Key::D);
+    key(&mut h, Key::F);
+    assert_eq!(h.state().log.len(), runs, "nothing ran");
+    assert!(h.state().confirm.is_none());
+}
+
+#[test]
 fn the_branches_tab_switches_its_columns_to_tags_in_the_window() {
     let mut h = branches_tab();
     // The left column's switch.

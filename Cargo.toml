@@ -1,6 +1,6 @@
 [package]
 name = "multigit"
-version = "1.1.0"
+version = "1.2.0"
 default-run = "multigit"
 edition = "2024"
 description = "Desktop dashboard for many git repositories"

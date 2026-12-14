@@ -4637,17 +4637,19 @@ fn the_branches_tab_switches_its_columns_to_tags_in_the_window() {
             .is_some_and(|v| v.branches.remote_tag_list.is_some())
     });
     h.run();
-    h.get_by_label("v2").click_secondary();
-    h.run();
-    h.get_by_label("Delete on origin\u{2026}");
     // `d` deletes the picked tag on the remote, after asking.
-    h.get_all_by_label("v2").next().unwrap().click();
+    h.get_by_label("v2").click();
     h.run();
     key(&mut h, Key::D);
     assert_eq!(
         h.state().confirm.clone().unwrap().command,
         "push origin --delete refs/tags/v2"
     );
+    h.state_mut().cancel_run();
+    h.run();
+    h.get_by_label("v2").click_secondary();
+    h.run();
+    h.get_by_label("Delete on origin\u{2026}");
 }
 
 #[test]

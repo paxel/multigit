@@ -2427,10 +2427,12 @@ fn settings_button_editor() {
         args(&h),
         vec!["push", "pull --rebase", "fetch --all --prune"]
     );
-    h.get_by_label("Add button").click();
+    // Below the fold of the test window: clicked the way a screen reader
+    // does.
+    h.get_by_label("Add button").click_accesskit();
     h.run();
     assert_eq!(args(&h).len(), 4);
-    h.get_by_value("Add preset").click();
+    h.get_by_value("Add preset").click_accesskit();
     h.run();
     h.get_by_label("stash pop  (git stash pop)")
         .click_accesskit();

@@ -495,7 +495,16 @@ pub fn key(app: &mut App, key: KeyEvent) -> bool {
         KeyCode::Char('o') => app.gui.mode = Mode::Menu(remote_menu(app)),
         // In this tab `f` fast-forwards instead of fetching.
         KeyCode::Char('f') => key_on(app, all.get(at), BranchKey::FastForward),
-        KeyCode::Char('d') => key_on(app, all.get(at), BranchKey::Delete),
+        KeyCode::Char('d') => {
+            let tag = all
+                .get(at)
+                .and_then(|row| branch_of(&row.target))
+                .and_then(|pick| app.tag_delete(&pick));
+            match tag {
+                Some(tag) => app.tag_act(tag),
+                None => key_on(app, all.get(at), BranchKey::Delete),
+            }
+        }
         // Tags instead of branches in the column, and back.
         KeyCode::Char('t') if column != COMMITS => {
             let side = if column == LOCAL {

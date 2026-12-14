@@ -5897,6 +5897,10 @@ fn t_switches_a_branches_column_to_tags_and_back() {
         other => panic!("{other:?}"),
     }
     press(&mut app, KeyCode::Esc);
+    // `d` deletes the tag here, after asking.
+    press(&mut app, KeyCode::Char('d'));
+    assert_eq!(app.confirm.clone().unwrap().command, "tag -d v1");
+    app.cancel_run();
     // The right column asks the remote.
     press(&mut app, KeyCode::Tab);
     press(&mut app, KeyCode::Tab);
@@ -5908,6 +5912,12 @@ fn t_switches_a_branches_column_to_tags_and_back() {
     });
     let lines = screen(&mut app, 140, 30);
     assert!(shown(&lines, "v2"));
+    press(&mut app, KeyCode::Char('d'));
+    assert_eq!(
+        app.confirm.clone().unwrap().command,
+        "push origin --delete refs/tags/v2"
+    );
+    app.cancel_run();
     press(&mut app, KeyCode::Char('t'));
     let lines = screen(&mut app, 140, 30);
     assert!(shown(&lines, "branches (t)"));

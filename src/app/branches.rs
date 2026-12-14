@@ -15,7 +15,7 @@ use crate::domain::details::RepoTab;
 use crate::domain::graph::GraphCommit;
 use crate::domain::graph::RefKind;
 use crate::domain::rewrite::can_rewrite;
-use crate::domain::tags::{RemoteTag, TagEntry, local_tag_entries, remote_tag_entries};
+use crate::domain::tags::{RemoteTag, TagAct, TagEntry, local_tag_entries, remote_tag_entries};
 use crate::domain::teach::Lesson;
 use std::path::Path;
 
@@ -144,6 +144,23 @@ impl<G: Default> App<G> {
             BranchPick::Tag(_) | BranchPick::RemoteTag { .. } => return None,
         };
         key_act(entries, key)
+    }
+
+    /// What `d` does to the tag `pick`: delete a tag here, or one of the
+    /// remote on that remote; both ask first.
+    pub fn tag_delete(&self, pick: &BranchPick) -> Option<TagAct> {
+        let entries = match pick {
+            BranchPick::Tag(name) => self.local_tag_menu(name),
+            BranchPick::RemoteTag { name, hash } => self.remote_tag_menu(&RemoteTag {
+                name: name.clone(),
+                hash: hash.clone(),
+            }),
+            BranchPick::Local(_) | BranchPick::Remote(_) => return None,
+        };
+        entries
+            .into_iter()
+            .map(|e| e.act)
+            .find(|act| matches!(act, TagAct::Delete(_) | TagAct::DeleteOn { .. }))
     }
 
     /// The tags here, the newest first.

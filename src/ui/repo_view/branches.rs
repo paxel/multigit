@@ -591,6 +591,12 @@ impl App {
             *act = Some(Act::ShowTags(column, !self.shows_tags(column)));
             return;
         }
+        if key == Some(BranchKey::Delete)
+            && let Some(tag) = self.tag_delete(pick)
+        {
+            *act = Some(Act::Tag(tag));
+            return;
+        }
         if let Some(entry) = key.and_then(|key| self.branch_key(pick, key)) {
             *act = Some(Act::Branch(entry));
         }

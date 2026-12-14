@@ -499,6 +499,8 @@ pub fn remote_entries(data: &BranchesData, name: &str, normal: bool) -> Vec<Bran
 pub enum BranchKey {
     FastForward,
     Rename,
+    /// Delete here a local branch, on its remote a remote one.
+    Delete,
 }
 
 /// The entry of a branch's menu that `key` stands for; `None` when the
@@ -507,6 +509,7 @@ pub fn key_act(entries: Vec<BranchEntry>, key: BranchKey) -> Option<BranchAct> {
     entries.into_iter().map(|e| e.act).find(|act| match key {
         BranchKey::FastForward => matches!(act, BranchAct::FastForward(_)),
         BranchKey::Rename => matches!(act, BranchAct::Rename(_)),
+        BranchKey::Delete => matches!(act, BranchAct::Delete(_) | BranchAct::DeleteRemote(_)),
     })
 }
 
@@ -762,6 +765,19 @@ refs/remotes/up/stream/topic\tggg\t400\t\t\t\n";
         );
         assert_eq!(
             key_act(local_entries(&d, "lone", true), BranchKey::FastForward),
+            None
+        );
+        assert_eq!(
+            key_act(local_entries(&d, "lone", true), BranchKey::Delete),
+            Some(BranchAct::Delete("lone".into()))
+        );
+        assert_eq!(
+            key_act(remote_entries(&d, "origin/done", true), BranchKey::Delete),
+            Some(BranchAct::DeleteRemote("origin/done".into()))
+        );
+        // The checked-out branch is not deleted.
+        assert_eq!(
+            key_act(local_entries(&d, "main", true), BranchKey::Delete),
             None
         );
         // Only a local branch is renamed.

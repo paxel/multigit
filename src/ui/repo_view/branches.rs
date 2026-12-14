@@ -462,6 +462,8 @@ impl App {
             let shift = i.modifiers.matches_exact(egui::Modifiers::SHIFT);
             if plain && i.key_pressed(egui::Key::F) {
                 Some(BranchKey::FastForward)
+            } else if plain && i.key_pressed(egui::Key::D) {
+                Some(BranchKey::Delete)
             } else if shift && i.key_pressed(egui::Key::R) {
                 Some(BranchKey::Rename)
             } else {

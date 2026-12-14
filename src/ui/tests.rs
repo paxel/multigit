@@ -4596,6 +4596,20 @@ fn shift_r_renames_the_picked_local_branch_in_the_window() {
 }
 
 #[test]
+fn d_deletes_the_picked_branch_in_the_window() {
+    let mut h = branches_tab();
+    h.get_by_label("topic \u{2b07}2").click();
+    h.run();
+    key(&mut h, Key::D);
+    assert_eq!(last_command(&h).as_deref(), Some("branch -d topic"));
+    h.get_by_label("\u{267b} done").click();
+    h.run();
+    key(&mut h, Key::D);
+    let (_, question) = h.state().confirm.clone().unwrap().ask.unwrap();
+    assert!(question.contains("done on origin"), "{question}");
+}
+
+#[test]
 fn a_commit_in_the_branches_tab_has_the_commit_menu_of_the_commits_tab() {
     use crate::domain::details::{RepoTab, parse_log};
     let mut h = repo_view_app();

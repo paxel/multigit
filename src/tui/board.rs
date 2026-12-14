@@ -133,6 +133,7 @@ pub const BRANCHES_HELP: HelpTable = &[
     ("x, right click", "the row's menu"),
     ("f", "fast-forward the local branch"),
     ("R", "rename the local branch"),
+    ("d", "delete the branch, here or on its remote"),
     (
         "c p A V W D F M R T",
         "on a commit in the middle: as in Commits",

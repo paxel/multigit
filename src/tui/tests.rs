@@ -5847,6 +5847,32 @@ fn shift_r_renames_the_local_branch_under_the_cursor() {
 }
 
 #[test]
+fn d_deletes_the_branch_under_the_cursor_here_or_on_the_remote() {
+    let (mut app, backend) = repo_app();
+    *backend.branches.lock().unwrap() = Some(crate::app::tests::branches_data());
+    open_view(&mut app);
+    crate::app::tests::settle(&mut app, |app| {
+        app.repo_view
+            .as_ref()
+            .is_some_and(|v| matches!(v.branches.log, Some(Ok(_))))
+    });
+    screen(&mut app, 140, 30);
+    // The checked-out branch stays.
+    press(&mut app, KeyCode::Char('d'));
+    assert!(backend.runs.lock().unwrap().is_empty());
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char('d'));
+    settle_runs(&mut app, &backend, 1);
+    assert_eq!(backend.runs.lock().unwrap()[0].1, ["branch", "-d", "topic"]);
+    // On the remote it asks first.
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('d'));
+    let (_, question) = app.confirm.clone().unwrap().ask.unwrap();
+    assert!(question.contains("on origin"), "{question}");
+}
+
+#[test]
 fn a_click_on_dirty_in_the_branches_tab_goes_to_the_files_tab() {
     use crate::domain::details::RepoTab;
     let (mut app, backend) = dirty_view();

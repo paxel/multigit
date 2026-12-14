@@ -4869,6 +4869,9 @@ fn f_u_and_shift_u_fetch_pull_and_push_in_the_repository_view() {
     // buttons, and each takes the click.
     state(&mut app, tracking(0, 2));
     open_view(&mut app);
+    // In the Branches tab `f` fast-forwards instead.
+    assert!(screen(&mut app, 100, 30)[0].contains("f fast-forward"));
+    press(&mut app, KeyCode::Char('3'));
     let lines = screen(&mut app, 100, 30);
     let head = &lines[0];
     let at = |label: &str| {

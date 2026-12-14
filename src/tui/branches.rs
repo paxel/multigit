@@ -444,6 +444,8 @@ pub fn key(app: &mut App, key: KeyEvent) -> bool {
         KeyCode::Char('o') => app.gui.mode = Mode::Menu(remote_menu(app)),
         // In this tab `f` fast-forwards instead of fetching.
         KeyCode::Char('f') => key_on(app, all.get(at), BranchKey::FastForward),
+        // On a commit `R` resets, as in the Commits tab.
+        KeyCode::Char('R') if column != COMMITS => key_on(app, all.get(at), BranchKey::Rename),
         _ => return false,
     }
     true

@@ -498,6 +498,7 @@ pub fn remote_entries(data: &BranchesData, name: &str, normal: bool) -> Vec<Bran
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BranchKey {
     FastForward,
+    Rename,
 }
 
 /// The entry of a branch's menu that `key` stands for; `None` when the
@@ -505,6 +506,7 @@ pub enum BranchKey {
 pub fn key_act(entries: Vec<BranchEntry>, key: BranchKey) -> Option<BranchAct> {
     entries.into_iter().map(|e| e.act).find(|act| match key {
         BranchKey::FastForward => matches!(act, BranchAct::FastForward(_)),
+        BranchKey::Rename => matches!(act, BranchAct::Rename(_)),
     })
 }
 
@@ -760,6 +762,15 @@ refs/remotes/up/stream/topic\tggg\t400\t\t\t\n";
         );
         assert_eq!(
             key_act(local_entries(&d, "lone", true), BranchKey::FastForward),
+            None
+        );
+        // Only a local branch is renamed.
+        assert_eq!(
+            key_act(local_entries(&d, "lone", true), BranchKey::Rename),
+            Some(BranchAct::Rename("lone".into()))
+        );
+        assert_eq!(
+            key_act(remote_entries(&d, "origin/done", true), BranchKey::Rename),
             None
         );
         let main_remote = labels(remote_entries(&d, "origin/main", true));

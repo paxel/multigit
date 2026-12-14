@@ -459,7 +459,14 @@ impl App {
         };
         let key = ui.input(|i| {
             let plain = i.modifiers.is_none();
-            (plain && i.key_pressed(egui::Key::F)).then_some(BranchKey::FastForward)
+            let shift = i.modifiers.matches_exact(egui::Modifiers::SHIFT);
+            if plain && i.key_pressed(egui::Key::F) {
+                Some(BranchKey::FastForward)
+            } else if shift && i.key_pressed(egui::Key::R) {
+                Some(BranchKey::Rename)
+            } else {
+                None
+            }
         });
         if let Some(entry) = key.and_then(|key| self.branch_key(pick, key)) {
             *act = Some(Act::Branch(entry));

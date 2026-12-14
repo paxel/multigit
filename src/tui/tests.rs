@@ -5827,6 +5827,26 @@ fn f_fast_forwards_the_local_branch_under_the_cursor() {
 }
 
 #[test]
+fn shift_r_renames_the_local_branch_under_the_cursor() {
+    use super::state::Mode;
+    let (mut app, backend) = repo_app();
+    *backend.branches.lock().unwrap() = Some(crate::app::tests::branches_data());
+    open_view(&mut app);
+    crate::app::tests::settle(&mut app, |app| {
+        app.repo_view
+            .as_ref()
+            .is_some_and(|v| matches!(v.branches.log, Some(Ok(_))))
+    });
+    screen(&mut app, 140, 30);
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char('R'));
+    assert!(
+        matches!(&app.gui.mode, Mode::Prompt(p) if p.title == "rename topic to"),
+        "R asks for the new name of topic"
+    );
+}
+
+#[test]
 fn a_click_on_dirty_in_the_branches_tab_goes_to_the_files_tab() {
     use crate::domain::details::RepoTab;
     let (mut app, backend) = dirty_view();

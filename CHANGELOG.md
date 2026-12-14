@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - In the Branches tab the checked-out branch can be fast-forwarded from its menu too, and `f` fast-forwards the local branch under the cursor, in the window and the terminal ([mgit-1100](https://github.com/paxel/multigit/issues/186)).
+- In the Branches tab `R` renames the local branch under the cursor, in the window and the terminal ([mgit-1102](https://github.com/paxel/multigit/issues/188)).
 
 ### Fixed
 

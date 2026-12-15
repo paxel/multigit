@@ -11,10 +11,11 @@ use super::graph::{gutter, lane_color};
 use super::repo::{MouseAt, Pick, ViewRow, draw_pane, full_commit_menu, pane_wheel, revealed_at};
 use super::state::Mode;
 use super::widgets::{Item, Menu};
-use crate::app::BranchPick;
-use crate::domain::branches::{BranchAct, BranchEntry, Tint, sign};
+use crate::app::{BranchColumn, BranchPick};
+use crate::domain::branches::{BranchAct, BranchEntry, BranchKey, Tint, sign};
 use crate::domain::details::{DiffTarget, RepoTab};
 use crate::domain::graph::{GraphRow, LabelKind, RowKind, labels, unfolded_rows};
+use crate::domain::tags::{RemoteTag, TagEntry};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -34,6 +35,8 @@ pub enum Target {
     Local(String),
     Commit(String),
     Remote(String),
+    LocalTag(String),
+    RemoteTag(RemoteTag),
 }
 
 /// One row of a column.
@@ -94,6 +97,33 @@ pub fn rows(app: &App, column: usize) -> Vec<Row> {
         Some(Ok(data)) => data,
     };
     match column {
+        LOCAL if view.branches.local_tags => {
+            let tags = app.local_tags();
+            if tags.is_empty() {
+                return vec![note("no tags")];
+            }
+            tags.into_iter()
+                .map(|tag| Row {
+                    line: Line::styled(tag.clone(), Style::new().fg(Color::Yellow)),
+                    target: Target::LocalTag(tag),
+                })
+                .collect()
+        }
+        REMOTE if view.branches.remote_tags => match &view.branches.remote_tag_list {
+            None => vec![note("asking the remote")],
+            Some(Err(error)) => vec![Row {
+                line: Line::styled(error.clone(), Style::new().fg(Color::Red)),
+                target: Target::Nothing,
+            }],
+            Some(Ok(tags)) if tags.is_empty() => vec![note("no tags")],
+            Some(Ok(tags)) => tags
+                .iter()
+                .map(|tag| Row {
+                    line: Line::styled(tag.name.clone(), Style::new().fg(Color::Yellow)),
+                    target: Target::RemoteTag(tag.clone()),
+                })
+                .collect(),
+        },
         LOCAL => {
             let mut out = Vec::new();
             if let Some(detached) = app.view_detached() {
@@ -226,6 +256,11 @@ fn pick(app: &mut App, target: &Target) {
         Target::Nothing => {}
         Target::Local(name) => app.pick_branch(BranchPick::Local(name.clone())),
         Target::Remote(name) => app.pick_branch(BranchPick::Remote(name.clone())),
+        Target::LocalTag(_) | Target::RemoteTag(_) => {
+            if let Some(pick) = branch_of(target) {
+                app.pick_branch(pick);
+            }
+        }
         Target::Commit(hash) => {
             app.select_in_repo_view(DiffTarget::Commit(hash.clone()));
             app.gui.pane_scroll = 0;
@@ -242,9 +277,20 @@ fn entries_menu(title: String, entries: Vec<BranchEntry>) -> Menu {
     Menu::new(title, items)
 }
 
+/// A menu of tag entries.
+fn tag_menu(title: String, entries: Vec<TagEntry>) -> Menu {
+    let items = entries
+        .into_iter()
+        .map(|e| Item::new(e.label, Action::Tag(e.act)))
+        .collect();
+    Menu::new(title, items)
+}
+
 /// The menu of a row, if it has one.
 fn menu_of(app: &App, target: &Target) -> Option<Menu> {
     match target {
+        Target::LocalTag(tag) => Some(tag_menu(tag.clone(), app.local_tag_menu(tag))),
+        Target::RemoteTag(tag) => Some(tag_menu(tag.name.clone(), app.remote_tag_menu(tag))),
         Target::Local(name) => {
             let mut menu = entries_menu(name.clone(), app.local_branch_entries(name));
             if let Some(branch) = app.branches_data().and_then(|d| d.local(name)) {
@@ -378,7 +424,31 @@ fn check_out(app: &mut App, target: &Target) {
             }
         }
         Target::Remote(name) => act(app, BranchAct::CheckoutRemote(name.clone())),
-        Target::Commit(_) | Target::Nothing => {}
+        Target::LocalTag(_) | Target::RemoteTag(_) | Target::Commit(_) | Target::Nothing => {}
+    }
+}
+
+/// The branch a row stands for.
+fn branch_of(target: &Target) -> Option<BranchPick> {
+    match target {
+        Target::Local(name) => Some(BranchPick::Local(name.clone())),
+        Target::Remote(name) => Some(BranchPick::Remote(name.clone())),
+        Target::LocalTag(name) => Some(BranchPick::Tag(name.clone())),
+        Target::RemoteTag(tag) => Some(BranchPick::RemoteTag {
+            name: tag.name.clone(),
+            hash: tag.hash.clone(),
+        }),
+        Target::Commit(_) | Target::Nothing => None,
+    }
+}
+
+/// A key that does a menu entry to the branch of the row: nothing when its
+/// menu lacks the entry.
+fn key_on(app: &mut App, row: Option<&Row>, key: BranchKey) {
+    if let Some(pick) = row.and_then(|row| branch_of(&row.target))
+        && let Some(entry) = app.branch_key(&pick, key)
+    {
+        act(app, entry);
     }
 }
 
@@ -423,6 +493,31 @@ pub fn key(app: &mut App, key: KeyEvent) -> bool {
             }
         }
         KeyCode::Char('o') => app.gui.mode = Mode::Menu(remote_menu(app)),
+        // In this tab `f` fast-forwards instead of fetching.
+        KeyCode::Char('f') => key_on(app, all.get(at), BranchKey::FastForward),
+        KeyCode::Char('d') => {
+            let tag = all
+                .get(at)
+                .and_then(|row| branch_of(&row.target))
+                .and_then(|pick| app.tag_delete(&pick));
+            match tag {
+                Some(tag) => app.tag_act(tag),
+                None => key_on(app, all.get(at), BranchKey::Delete),
+            }
+        }
+        // Tags instead of branches in the column, and back.
+        KeyCode::Char('t') if column != COMMITS => {
+            let side = if column == LOCAL {
+                BranchColumn::Local
+            } else {
+                BranchColumn::Remote
+            };
+            let tags = !app.shows_tags(side);
+            app.show_tags(side, tags);
+            set_cursor(app, column, 0);
+        }
+        // On a commit `R` resets, as in the Commits tab.
+        KeyCode::Char('R') if column != COMMITS => key_on(app, all.get(at), BranchKey::Rename),
         _ => return false,
     }
     true
@@ -544,10 +639,22 @@ pub fn draw(frame: &mut Frame, app: &mut App, body: Rect, live: bool) {
         .as_ref()
         .map(|p| p.name().to_owned())
         .unwrap_or_default();
+    let (local_what, remote_what) = (
+        if view.branches.local_tags {
+            "tags"
+        } else {
+            "branches"
+        },
+        if view.branches.remote_tags {
+            "tags"
+        } else {
+            "branches"
+        },
+    );
     let headings = [
-        " Local branches ".to_owned(),
+        format!(" Local {local_what} (t) "),
         format!(" Commits of {pick_name} "),
-        format!(" {remote} \u{25be} (o) "),
+        format!(" {remote} \u{25be} (o) {remote_what} (t) "),
     ];
     for (column, area) in [left, middle, remote_area].into_iter().enumerate() {
         let border = if Some(column) == focus {
@@ -574,8 +681,9 @@ pub fn draw(frame: &mut Frame, app: &mut App, body: Rect, live: bool) {
         let height = usize::from(inner.height.max(1));
         let top = at.saturating_sub(height.saturating_sub(1));
         let picked = |target: &Target| match target {
-            Target::Local(name) => view.branches.pick == Some(BranchPick::Local(name.clone())),
-            Target::Remote(name) => view.branches.pick == Some(BranchPick::Remote(name.clone())),
+            Target::Local(_) | Target::Remote(_) | Target::LocalTag(_) | Target::RemoteTag(_) => {
+                view.branches.pick == branch_of(target)
+            }
             Target::Commit(hash) => view.selected == Some(DiffTarget::Commit(hash.clone())),
             Target::Nothing => false,
         };

@@ -176,6 +176,26 @@ fn settings_page(app: &mut App, ui: &mut Ui) {
             )
             .on_hover_text("Edits a file of the repository view; {file} stands for it, else it goes at the end");
             ui.end_row();
+            ui.label("Commit ID in the branch");
+            ui.add(
+                TextEdit::singleline(&mut config.commit_id_pattern)
+                    .font(egui::TextStyle::Monospace)
+                    .hint_text(r"regular expression, e.g. [A-Z]+-\d+")
+                    .desired_width(240.0),
+            )
+            .on_hover_text("Finds the ID in the branch name; its first group, else the whole match");
+            ui.end_row();
+            ui.label("Commit message template");
+            ui.add(
+                TextEdit::singleline(&mut config.commit_template)
+                    .font(egui::TextStyle::Monospace)
+                    .hint_text("e.g. [{id}] ")
+                    .desired_width(240.0),
+            )
+            .on_hover_text(
+                "A new commit message starts with it; {id} stands for the ID. Both empty: the ticket key of the branch or the last commit",
+            );
+            ui.end_row();
             ui.label("PR and CI chips every");
             ui.horizontal(|ui| {
                 ui.add(

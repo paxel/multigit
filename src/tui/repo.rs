@@ -1296,10 +1296,13 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     // What each key does now: with the keys in the pane Tab gives them
     // back.
     // Keys added to this line go between refresh and the card buttons.
-    hints.extend([
-        ("r refresh", KeyCode::Char('r')),
-        ("f fetch", KeyCode::Char('f')),
-    ]);
+    // In the Branches tab `f` fast-forwards the branch under the cursor.
+    let f = if view.tab == RepoTab::Branches {
+        "f fast-forward"
+    } else {
+        "f fetch"
+    };
+    hints.extend([("r refresh", KeyCode::Char('r')), (f, KeyCode::Char('f'))]);
     // A stopped operation is ended first: no pull and no push meanwhile.
     if state == RepoState::Normal {
         let push = match app.view_push() {

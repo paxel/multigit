@@ -178,6 +178,38 @@ pub fn branches(runner: &GitRunner, dir: &Path) -> Result<BranchesData, String> 
     Ok(data)
 }
 
+/// The messages of the newest commits of the checked-out branch, newest
+/// first.
+pub fn commit_messages(runner: &GitRunner, dir: &Path) -> Result<Vec<String>, String> {
+    let limit = format!("-{}", crate::domain::commit_message::HISTORY_LIMIT);
+    let args = [
+        "log",
+        &limit,
+        "--no-show-signature",
+        "--format=%B%x00",
+        "HEAD",
+        "--",
+    ];
+    stdout(runner, dir, &args).map(|out| crate::domain::commit_message::parse_messages(&out))
+}
+
+/// The tags `remote` has, asked of it with `ls-remote`: a user command,
+/// with SSH in batch mode, that may take the network.
+pub fn remote_tags(
+    runner: &GitRunner,
+    dir: &Path,
+    remote: &str,
+) -> Result<Vec<crate::domain::tags::RemoteTag>, String> {
+    let out = runner
+        .run(dir, &["ls-remote", "--tags", "--", remote])
+        .map_err(|e| e.to_string())?;
+    if out.success() {
+        Ok(crate::domain::tags::parse_remote_tags(&out.stdout))
+    } else {
+        Err(error_of(&out))
+    }
+}
+
 /// The history of the branch `name` (a local or a remote one), newest
 /// first, as the graph reads it.
 pub fn branch_log(runner: &GitRunner, dir: &Path, name: &str) -> Result<Vec<GraphCommit>, String> {
@@ -548,6 +580,64 @@ mod tests {
         let commit = ways.last().unwrap();
         assert!(run(&commit.args).success());
         assert_eq!(repo.git(&["branch", "--show-current"]).trim(), "");
+    }
+
+    #[test]
+    fn after_a_delete_git_says_gone_here_and_untracked_on_the_remote() {
+        use crate::domain::branches::{Tint, delete_args, delete_remote_args};
+        let remote = TestRepo::bare();
+        let pusher = TestRepo::clone_of(&remote);
+        pusher.commit("a.txt", "one\n");
+        for branch in ["main", "a", "b"] {
+            pusher.git(&["push", "-q", "origin", &format!("HEAD:{branch}")]);
+        }
+        let repo = TestRepo::clone_of(&remote);
+        repo.git(&["branch", "-q", "--track", "a", "origin/a"]);
+        repo.git(&["branch", "-q", "--track", "b", "origin/b"]);
+        let runner = isolated_runner();
+        let before = branches(&runner, repo.path()).unwrap();
+        assert_eq!(before.local("a").unwrap().tint(), Tint::Green);
+        assert_eq!(
+            before.remote_branch("origin/b").unwrap().tint(),
+            Tint::Green
+        );
+        // The menus' commands: `a` on the remote, `b` here.
+        assert!(
+            runner
+                .run(repo.path(), &delete_remote_args("origin", "a"))
+                .unwrap()
+                .success()
+        );
+        assert!(
+            runner
+                .run(repo.path(), &delete_args("b", false))
+                .unwrap()
+                .success()
+        );
+        let after = branches(&runner, repo.path()).unwrap();
+        let a = after.local("a").unwrap();
+        assert!(a.gone);
+        assert_eq!(a.tint(), Tint::Red);
+        let b = after.remote_branch("origin/b").unwrap();
+        assert_eq!(b.tracked_by, None);
+        assert_eq!(b.tint(), Tint::Red);
+    }
+
+    #[test]
+    fn the_tags_of_a_remote_are_asked_of_it() {
+        let remote = TestRepo::bare();
+        let pusher = TestRepo::clone_of(&remote);
+        pusher.commit("a.txt", "one\n");
+        pusher.git(&["tag", "-a", "v1", "-m", "one"]);
+        pusher.git(&["push", "-q", "origin", "HEAD:main", "v1"]);
+        let head = pusher.git(&["rev-parse", "HEAD"]);
+        let repo = TestRepo::clone_of(&remote);
+        let runner = isolated_runner();
+        let tags = remote_tags(&runner, repo.path(), "origin").unwrap();
+        assert_eq!(tags.len(), 1);
+        assert_eq!(tags[0].name, "v1");
+        assert_eq!(tags[0].hash, head.trim(), "the commit, not the tag object");
+        assert!(remote_tags(&runner, repo.path(), "nowhere").is_err());
     }
 
     #[test]

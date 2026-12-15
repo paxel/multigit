@@ -114,6 +114,8 @@ enum Act {
     Branch(BranchAct),
     /// Show the commits of this branch in the Branches tab.
     PickBranch(BranchPick),
+    /// Tags (`true`) or branches in a column of the Branches tab.
+    ShowTags(crate::app::BranchColumn, bool),
     /// Show the branches of this remote.
     PickRemote(String),
     /// Ask for the name and URL of a new remote.
@@ -363,6 +365,7 @@ impl App {
             Some(Act::Copy(text, at)) => self.copy(ui, text, at),
             Some(Act::Branch(branch_act)) => self.branch_act(branch_act),
             Some(Act::PickBranch(pick)) => self.pick_branch(pick),
+            Some(Act::ShowTags(column, tags)) => self.show_tags(column, tags),
             Some(Act::PickRemote(remote)) => self.pick_remote(&remote),
             Some(Act::AddRemote) => self.start_add_remote(),
             Some(Act::RemoveRemote(remote)) => self.remove_remote(&remote),

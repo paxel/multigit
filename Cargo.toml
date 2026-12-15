@@ -1,6 +1,6 @@
 [package]
 name = "multigit"
-version = "1.1.0"
+version = "1.2.0"
 default-run = "multigit"
 edition = "2024"
 description = "Desktop dashboard for many git repositories"
@@ -15,6 +15,7 @@ eframe = "0.37"
 egui = { version = "0.37", features = ["monochrome_emoji_fonts"] }
 # The terminal front end (--tui), with crossterm as its backend.
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+regex = "1.13.2"
 rfd = "0.18"
 serde = { version = "1", features = ["derive"] }
 # Reads the JSON that gh and glab print for the chips of a card.

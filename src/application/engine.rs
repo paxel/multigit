@@ -18,6 +18,7 @@ use crate::domain::output::{ProcessOutput, SectionState};
 use crate::domain::repo::{FetchError, ProbeError, Snapshot};
 use crate::domain::rewrite::MeldFacts;
 use crate::domain::services::{ChipQuery, Chips};
+use crate::domain::tags::RemoteTag;
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -60,6 +61,18 @@ pub trait Backend: Send + Sync + 'static {
     fn branches(&self, dir: &Path) -> Result<BranchesData, String> {
         let _ = dir;
         Err("branches are not read here".to_owned())
+    }
+    /// The messages of the newest commits of the checked-out branch, for
+    /// the commit box's history. Read-only, same rule as `details`.
+    fn commit_messages(&self, dir: &Path) -> Result<Vec<String>, String> {
+        let _ = dir;
+        Err("messages are not read here".to_owned())
+    }
+    /// The tags of `remote`, asked of the remote itself: the user asked
+    /// for them, so it may take the network.
+    fn remote_tags(&self, dir: &Path, remote: &str) -> Result<Vec<RemoteTag>, String> {
+        let _ = (dir, remote);
+        Err("remote tags are not read here".to_owned())
     }
     /// The history of the branch `name` for the Branches tab; same rule.
     fn branch_log(&self, dir: &Path, name: &str) -> Result<Vec<GraphCommit>, String> {
@@ -170,6 +183,17 @@ pub enum Event {
     Branches {
         repo: PathBuf,
         result: Result<BranchesData, String>,
+    },
+    /// The earlier commit messages of the repository were read.
+    CommitMessages {
+        repo: PathBuf,
+        result: Result<Vec<String>, String>,
+    },
+    /// The tags of `remote` were read.
+    RemoteTags {
+        repo: PathBuf,
+        remote: String,
+        result: Result<Vec<RemoteTag>, String>,
     },
     /// The history of the branch `name` of the Branches tab was read.
     BranchLog {
@@ -469,6 +493,28 @@ impl Engine {
         thread::spawn(move || {
             let result = shared.backend.branches(&repo);
             shared.send(Event::Branches { repo, result });
+        });
+    }
+
+    /// Read the earlier commit messages (sends [`Event::CommitMessages`]).
+    pub fn load_commit_messages(&self, repo: PathBuf) {
+        let shared = self.shared.clone();
+        thread::spawn(move || {
+            let result = shared.backend.commit_messages(&repo);
+            shared.send(Event::CommitMessages { repo, result });
+        });
+    }
+
+    /// Read the tags of `remote` (sends [`Event::RemoteTags`]).
+    pub fn load_remote_tags(&self, repo: PathBuf, remote: String) {
+        let shared = self.shared.clone();
+        thread::spawn(move || {
+            let result = shared.backend.remote_tags(&repo, &remote);
+            shared.send(Event::RemoteTags {
+                repo,
+                remote,
+                result,
+            });
         });
     }
 

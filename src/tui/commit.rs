@@ -54,6 +54,14 @@ pub fn key(app: &mut App, key: KeyEvent) {
         app.cancel_commit();
         return;
     }
+    // Shift+Up and Shift+Down step through the earlier messages.
+    let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+    if shift && matches!(key.code, KeyCode::Up | KeyCode::Down) {
+        if app.commit_history(key.code == KeyCode::Up) {
+            app.gui.commit_cursor = usize::MAX;
+        }
+        return;
+    }
     let Some(dialog) = &mut app.commit_dialog else {
         return;
     };

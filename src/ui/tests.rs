@@ -1269,6 +1269,7 @@ fn repo_view_app() -> Harness<'static, App> {
     });
     // Frames close enough together for two clicks to be a double click.
     *backend.branches.lock().unwrap() = Some(crate::app::tests::branches_data());
+    *backend.remote_tags.lock().unwrap() = Some(crate::app::tests::remote_tags());
     let mut h = harness_stepping(marked_app(backend, &[]), 0.05);
     h.run();
     h
@@ -2426,10 +2427,12 @@ fn settings_button_editor() {
         args(&h),
         vec!["push", "pull --rebase", "fetch --all --prune"]
     );
-    h.get_by_label("Add button").click();
+    // Below the fold of the test window: clicked the way a screen reader
+    // does.
+    h.get_by_label("Add button").click_accesskit();
     h.run();
     assert_eq!(args(&h).len(), 4);
-    h.get_by_value("Add preset").click();
+    h.get_by_value("Add preset").click_accesskit();
     h.run();
     h.get_by_label("stash pop  (git stash pop)")
         .click_accesskit();
@@ -2576,6 +2579,27 @@ fn commits_open(h: &mut Harness<'static, App>) {
 
 fn button<'a>(h: &'a Harness<'static, App>, label: &'a str) -> egui_kittest::Node<'a> {
     h.get_by_role_and_label(egui::accesskit::Role::Button, label)
+}
+
+#[test]
+fn shift_up_and_down_step_through_earlier_commit_messages_in_the_window() {
+    let mut h = repo_view_app();
+    view_open(&mut h);
+    let mut history = crate::domain::commit_message::MessageHistory::default();
+    history.messages = vec!["Earlier".into(), "First".into()];
+    h.state_mut().commit_dialog = Some(crate::app::CommitDialog {
+        text: "typed".into(),
+        history,
+        ..Default::default()
+    });
+    h.run();
+    let text = |h: &Harness<'static, App>| h.state().commit_dialog.as_ref().unwrap().text.clone();
+    h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowUp);
+    h.run();
+    assert_eq!(text(&h), "Earlier");
+    h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowDown);
+    h.run();
+    assert_eq!(text(&h), "typed");
 }
 
 #[test]
@@ -4497,7 +4521,8 @@ fn the_branches_tab_shows_local_branches_commits_and_remote_branches() {
     h.state_mut().open_repo_view(std::path::Path::new("/repo"));
     settle(&mut h, |a| a.repo_view.as_ref().unwrap().details.is_some());
     h.run();
-    h.get_by_label("Branches").click();
+    h.state_mut()
+        .switch_repo_tab(crate::domain::details::RepoTab::Branches);
     h.run();
     settle(&mut h, |a| {
         matches!(a.repo_view.as_ref().unwrap().branches.log, Some(Ok(_)))
@@ -4548,6 +4573,120 @@ fn the_branches_tab_shows_local_branches_commits_and_remote_branches() {
     h.run();
     h.get_by_label("Rename topic");
     h.get_by_label("The remote branch origin/topic keeps its old name.");
+}
+
+/// The repository view on its Branches tab, its lists read.
+fn branches_tab() -> Harness<'static, App> {
+    let mut h = repo_view_app();
+    h.state_mut().config.teach = false;
+    h.state_mut().open_repo_view(std::path::Path::new("/repo"));
+    settle(&mut h, |a| a.repo_view.as_ref().unwrap().details.is_some());
+    h.run();
+    h.state_mut()
+        .switch_repo_tab(crate::domain::details::RepoTab::Branches);
+    h.run();
+    settle(&mut h, |a| {
+        matches!(a.repo_view.as_ref().unwrap().branches.log, Some(Ok(_)))
+    });
+    h.run();
+    h
+}
+
+fn last_command(h: &Harness<'static, App>) -> Option<String> {
+    h.state().log.last().map(|run| run.command.clone())
+}
+
+#[test]
+fn f_fast_forwards_the_picked_local_branch_in_the_window() {
+    let mut h = branches_tab();
+    // The checked-out branch pulls.
+    key(&mut h, Key::F);
+    assert_eq!(last_command(&h).as_deref(), Some("pull --ff-only"));
+    h.get_by_label("topic \u{2b07}2").click();
+    h.run();
+    key(&mut h, Key::F);
+    assert_eq!(
+        last_command(&h).as_deref(),
+        Some("fetch origin topic:topic")
+    );
+}
+
+#[test]
+fn shift_r_renames_the_picked_local_branch_in_the_window() {
+    let mut h = branches_tab();
+    h.get_by_label("topic \u{2b07}2").click();
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::SHIFT, Key::R);
+    h.run();
+    h.get_by_label("Rename topic");
+}
+
+#[test]
+fn d_deletes_the_picked_branch_in_the_window() {
+    let mut h = branches_tab();
+    h.get_by_label("topic \u{2b07}2").click();
+    h.run();
+    key(&mut h, Key::D);
+    assert_eq!(last_command(&h).as_deref(), Some("branch -d topic"));
+    h.get_by_label("\u{267b} done").click();
+    h.run();
+    key(&mut h, Key::D);
+    let (_, question) = h.state().confirm.clone().unwrap().ask.unwrap();
+    assert!(question.contains("done on origin"), "{question}");
+}
+
+#[test]
+fn the_keys_leave_a_picked_branch_be_while_its_column_shows_tags() {
+    let mut h = branches_tab();
+    h.get_by_label("topic \u{2b07}2").click();
+    h.run();
+    h.get_all_by_label("Tags").next().unwrap().click();
+    h.run();
+    let runs = h.state().log.len();
+    key(&mut h, Key::D);
+    key(&mut h, Key::F);
+    assert_eq!(h.state().log.len(), runs, "nothing ran");
+    assert!(h.state().confirm.is_none());
+}
+
+#[test]
+fn the_branches_tab_switches_its_columns_to_tags_in_the_window() {
+    let mut h = branches_tab();
+    // The left column's switch.
+    h.get_all_by_label("Tags").next().unwrap().click();
+    h.run();
+    h.get_by_label("Local tags");
+    h.get_by_label("v1").click_secondary();
+    h.run();
+    h.get_by_label("Checkout (detached)");
+    h.get_by_label("Copy name");
+    // `t` flips the column of the picked tag back.
+    h.get_all_by_label("v1").next().unwrap().click();
+    h.run();
+    key(&mut h, Key::T);
+    h.get_by_label("Local branches");
+    // The right column asks its remote.
+    h.get_all_by_label("Tags").nth(1).unwrap().click();
+    h.run();
+    settle(&mut h, |a| {
+        a.repo_view
+            .as_ref()
+            .is_some_and(|v| v.branches.remote_tag_list.is_some())
+    });
+    h.run();
+    // `d` deletes the picked tag on the remote, after asking.
+    h.get_by_label("v2").click();
+    h.run();
+    key(&mut h, Key::D);
+    assert_eq!(
+        h.state().confirm.clone().unwrap().command,
+        "push origin --delete refs/tags/v2"
+    );
+    h.state_mut().cancel_run();
+    h.run();
+    h.get_by_label("v2").click_secondary();
+    h.run();
+    h.get_by_label("Delete on origin\u{2026}");
 }
 
 #[test]
@@ -4641,7 +4780,8 @@ fn a_drag_over_the_branches_commit_pane_copies_on_release() {
     h.state_mut().open_repo_view(std::path::Path::new("/repo"));
     settle(&mut h, |a| a.repo_view.as_ref().unwrap().details.is_some());
     h.run();
-    h.get_by_label("Branches").click();
+    h.state_mut()
+        .switch_repo_tab(crate::domain::details::RepoTab::Branches);
     h.run();
     settle(&mut h, |a| {
         matches!(a.repo_view.as_ref().unwrap().branches.log, Some(Ok(_)))

@@ -85,9 +85,120 @@ pub fn prefill(branch: Option<&str>, previous: Option<&str>) -> String {
     format!("{prefix}{key}{suffix}")
 }
 
+/// What the commit dialog starts with by the user's template: the ID the
+/// expression `pattern` finds in the branch name (its first group, else
+/// the whole match) put where the template says `{id}`. Empty when the
+/// branch name has none or the expression is not one. `None` while the
+/// expression or the template is empty: then [`prefill`] fills in.
+pub fn from_template(pattern: &str, template: &str, branch: Option<&str>) -> Option<String> {
+    if pattern.trim().is_empty() || template.is_empty() {
+        return None;
+    }
+    let Ok(expression) = regex::Regex::new(pattern) else {
+        return Some(String::new());
+    };
+    let id = branch
+        .and_then(|b| expression.captures(b))
+        .and_then(|c| c.get(1).or_else(|| c.get(0)))
+        .map(|m| m.as_str());
+    Some(id.map_or_else(String::new, |id| template.replace("{id}", id)))
+}
+
+/// How many earlier messages Shift+Up reaches.
+pub const HISTORY_LIMIT: usize = 100;
+
+/// The messages of `git log --format=%B%x00`: one a commit, newest first,
+/// without the empty lines at their ends.
+pub fn parse_messages(out: &str) -> Vec<String> {
+    out.split('\0')
+        .map(|m| m.trim_matches('\n').to_owned())
+        .filter(|m| !m.trim().is_empty())
+        .collect()
+}
+
+/// The earlier commit messages the commit box steps through, and what was
+/// typed before the first step.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MessageHistory {
+    /// Newest first.
+    pub messages: Vec<String>,
+    /// The message shown; `None` while the typed text is.
+    at: Option<usize>,
+    draft: String,
+}
+
+impl MessageHistory {
+    /// One message further back, in place of `text`; `None` at the oldest.
+    pub fn back(&mut self, text: &str) -> Option<String> {
+        let next = self.at.map_or(0, |at| at.saturating_add(1));
+        let message = self.messages.get(next)?.clone();
+        if self.at.is_none() {
+            self.draft = text.to_owned();
+        }
+        self.at = Some(next);
+        Some(message)
+    }
+
+    /// One message forward; past the newest the typed text comes back.
+    /// `None` while the typed text is shown.
+    pub fn forward(&mut self) -> Option<String> {
+        match self.at? {
+            0 => {
+                self.at = None;
+                Some(std::mem::take(&mut self.draft))
+            }
+            at => {
+                let back = at.saturating_sub(1);
+                self.at = Some(back);
+                self.messages.get(back).cloned()
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shift_up_and_down_step_through_the_messages_and_back_to_the_draft() {
+        let mut history = MessageHistory {
+            messages: parse_messages("Second\n\nWith a body.\n\0First\n\0"),
+            ..MessageHistory::default()
+        };
+        assert_eq!(history.messages, ["Second\n\nWith a body.", "First"]);
+        assert_eq!(history.forward(), None);
+        assert_eq!(history.back("typed"), Some("Second\n\nWith a body.".into()));
+        assert_eq!(history.back("ignored"), Some("First".into()));
+        assert_eq!(history.back("ignored"), None, "the oldest stays");
+        assert_eq!(history.forward(), Some("Second\n\nWith a body.".into()));
+        assert_eq!(history.forward(), Some("typed".into()));
+        assert_eq!(history.forward(), None);
+    }
+
+    #[test]
+    fn the_template_takes_the_id_the_expression_finds_in_the_branch() {
+        let jira = r"[A-Z][A-Z0-9]+-\d+";
+        assert_eq!(
+            from_template(jira, "{id} ", Some("feature/PROJ-123-login")),
+            Some("PROJ-123 ".to_owned())
+        );
+        // A group picks a part of the match.
+        assert_eq!(
+            from_template(r"issue-(\d+)", "#{id}: ", Some("issue-42-fix")),
+            Some("#42: ".to_owned())
+        );
+        // No ID, no branch, or no expression: an empty box.
+        assert_eq!(
+            from_template(jira, "{id} ", Some("main")),
+            Some(String::new())
+        );
+        assert_eq!(from_template(jira, "{id} ", None), Some(String::new()));
+        assert_eq!(from_template("(", "{id} ", Some("x")), Some(String::new()));
+        // Not set up: the built-in prefill fills in.
+        assert_eq!(from_template("", "{id} ", Some("PROJ-1")), None);
+        assert_eq!(from_template(jira, "", Some("PROJ-1")), None);
+    }
 
     #[test]
     fn the_message_gets_its_empty_line_once_and_loses_the_ones_at_its_end() {

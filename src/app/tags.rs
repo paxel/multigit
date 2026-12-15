@@ -2,6 +2,7 @@
 //! ([mgit-1070](https://github.com/paxel/multigit/issues/154)).
 
 use super::{AfterRun, App, PendingRun, steps_line};
+use crate::domain::checkout::Checkout;
 use crate::domain::command::Job;
 use crate::domain::graph::RefKind;
 use crate::domain::tags::{
@@ -127,6 +128,25 @@ impl<G: Default> App<G> {
                     self.tag_ask(steps, question, Lesson::DeleteTagBoth);
                 }
             }
+            TagAct::DeleteOn { remote, tag } => {
+                let question =
+                    format!("Delete the tag {tag} on {remote}? Everybody loses it there.");
+                let steps = vec![delete_remote_tag_args(&remote, &tag)];
+                self.tag_ask(steps, question, Lesson::DeleteRemoteTag);
+            }
+            TagAct::Checkout(rev) => {
+                let what = rev
+                    .strip_prefix("refs/tags/")
+                    .map_or_else(|| rev.chars().take(7).collect(), str::to_owned);
+                self.check_out(Checkout {
+                    label: format!("Check out {what}"),
+                    what,
+                    args: vec!["switch".to_owned(), "--detach".to_owned(), rev],
+                    branch: false,
+                });
+            }
+            // Copying belongs to the frontend.
+            TagAct::CopyName(_) => {}
         }
     }
 

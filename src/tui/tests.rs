@@ -1973,6 +1973,33 @@ fn backtick_flips_the_file_list_between_tree_and_flat() {
 }
 
 #[test]
+fn shift_up_and_down_step_through_earlier_commit_messages() {
+    let (mut app, _backend) = repo_app();
+    open_view(&mut app);
+    let mut history = crate::domain::commit_message::MessageHistory::default();
+    history.messages = vec!["Earlier\n\nWith a body.".into(), "First".into()];
+    app.commit_dialog = Some(crate::app::CommitDialog {
+        text: "typed".into(),
+        history,
+        ..Default::default()
+    });
+    let shift = |app: &mut App, code: KeyCode| {
+        on_event(app, Event::Key(KeyEvent::new(code, KeyModifiers::SHIFT)));
+    };
+    let text = |app: &App| app.commit_dialog.as_ref().unwrap().text.clone();
+    shift(&mut app, KeyCode::Up);
+    assert_eq!(text(&app), "Earlier\n\nWith a body.");
+    shift(&mut app, KeyCode::Up);
+    assert_eq!(text(&app), "First");
+    shift(&mut app, KeyCode::Down);
+    shift(&mut app, KeyCode::Down);
+    assert_eq!(text(&app), "typed");
+    // The cursor is at the end: typing goes on there.
+    type_line(&mut app, "!");
+    assert_eq!(text(&app), "typed!");
+}
+
+#[test]
 fn c_opens_the_commit_box_where_ctrl_s_or_three_enters_send() {
     use crate::domain::staging::FileState;
     let (mut app, backend) = repo_app();
@@ -4869,6 +4896,9 @@ fn f_u_and_shift_u_fetch_pull_and_push_in_the_repository_view() {
     // buttons, and each takes the click.
     state(&mut app, tracking(0, 2));
     open_view(&mut app);
+    // In the Branches tab `f` fast-forwards instead.
+    assert!(screen(&mut app, 100, 30)[0].contains("f fast-forward"));
+    press(&mut app, KeyCode::Char('3'));
     let lines = screen(&mut app, 100, 30);
     let head = &lines[0];
     let at = |label: &str| {
@@ -5794,6 +5824,130 @@ fn space_checks_out_the_branch_under_the_cursor_in_the_branches_tab() {
     press(&mut app, KeyCode::Tab);
     press(&mut app, KeyCode::Char(' '));
     settle_runs(&mut app, &backend, 2);
+}
+
+#[test]
+fn f_fast_forwards_the_local_branch_under_the_cursor() {
+    let (mut app, backend) = repo_app();
+    *backend.branches.lock().unwrap() = Some(crate::app::tests::branches_data());
+    open_view(&mut app);
+    crate::app::tests::settle(&mut app, |app| {
+        app.repo_view
+            .as_ref()
+            .is_some_and(|v| matches!(v.branches.log, Some(Ok(_))))
+    });
+    screen(&mut app, 140, 30);
+    // The checked-out branch pulls; another one is fetched into.
+    press(&mut app, KeyCode::Char('f'));
+    settle_runs(&mut app, &backend, 1);
+    assert_eq!(backend.runs.lock().unwrap()[0].1, ["pull", "--ff-only"]);
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char('f'));
+    settle_runs(&mut app, &backend, 2);
+    assert_eq!(
+        backend.runs.lock().unwrap()[1].1,
+        ["fetch", "origin", "topic:topic"]
+    );
+    // A remote branch has nothing to fast-forward, and `f` fetches nothing.
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('f'));
+    crate::app::tests::settle(&mut app, |_| true);
+    assert_eq!(backend.runs.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn shift_r_renames_the_local_branch_under_the_cursor() {
+    use super::state::Mode;
+    let (mut app, backend) = repo_app();
+    *backend.branches.lock().unwrap() = Some(crate::app::tests::branches_data());
+    open_view(&mut app);
+    crate::app::tests::settle(&mut app, |app| {
+        app.repo_view
+            .as_ref()
+            .is_some_and(|v| matches!(v.branches.log, Some(Ok(_))))
+    });
+    screen(&mut app, 140, 30);
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char('R'));
+    assert!(
+        matches!(&app.gui.mode, Mode::Prompt(p) if p.title == "rename topic to"),
+        "R asks for the new name of topic"
+    );
+}
+
+#[test]
+fn d_deletes_the_branch_under_the_cursor_here_or_on_the_remote() {
+    let (mut app, backend) = repo_app();
+    *backend.branches.lock().unwrap() = Some(crate::app::tests::branches_data());
+    open_view(&mut app);
+    crate::app::tests::settle(&mut app, |app| {
+        app.repo_view
+            .as_ref()
+            .is_some_and(|v| matches!(v.branches.log, Some(Ok(_))))
+    });
+    screen(&mut app, 140, 30);
+    // The checked-out branch stays.
+    press(&mut app, KeyCode::Char('d'));
+    assert!(backend.runs.lock().unwrap().is_empty());
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char('d'));
+    settle_runs(&mut app, &backend, 1);
+    assert_eq!(backend.runs.lock().unwrap()[0].1, ["branch", "-d", "topic"]);
+    // On the remote it asks first.
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('d'));
+    let (_, question) = app.confirm.clone().unwrap().ask.unwrap();
+    assert!(question.contains("on origin"), "{question}");
+}
+
+#[test]
+fn t_switches_a_branches_column_to_tags_and_back() {
+    use super::state::Mode;
+    let (mut app, backend) = repo_app();
+    *backend.branches.lock().unwrap() = Some(crate::app::tests::branches_data());
+    *backend.remote_tags.lock().unwrap() = Some(crate::app::tests::remote_tags());
+    open_view(&mut app);
+    crate::app::tests::settle(&mut app, |app| {
+        app.repo_view
+            .as_ref()
+            .is_some_and(|v| matches!(v.branches.log, Some(Ok(_))))
+    });
+    press(&mut app, KeyCode::Char('t'));
+    let lines = screen(&mut app, 140, 30);
+    assert!(shown(&lines, " Local tags (t) "));
+    assert!(shown(&lines, "v1"));
+    press(&mut app, KeyCode::Char('x'));
+    match &app.gui.mode {
+        Mode::Menu(menu) => assert!(menu.items.iter().any(|i| i.label == "Checkout (detached)")),
+        other => panic!("{other:?}"),
+    }
+    press(&mut app, KeyCode::Esc);
+    // `d` deletes the tag here, after asking.
+    press(&mut app, KeyCode::Char('d'));
+    assert_eq!(app.confirm.clone().unwrap().command, "tag -d v1");
+    app.cancel_run();
+    // The right column asks the remote.
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('t'));
+    crate::app::tests::settle(&mut app, |app| {
+        app.repo_view
+            .as_ref()
+            .is_some_and(|v| v.branches.remote_tag_list.is_some())
+    });
+    let lines = screen(&mut app, 140, 30);
+    assert!(shown(&lines, "v2"));
+    press(&mut app, KeyCode::Char('d'));
+    assert_eq!(
+        app.confirm.clone().unwrap().command,
+        "push origin --delete refs/tags/v2"
+    );
+    app.cancel_run();
+    press(&mut app, KeyCode::Char('t'));
+    let lines = screen(&mut app, 140, 30);
+    assert!(shown(&lines, "branches (t)"));
 }
 
 #[test]

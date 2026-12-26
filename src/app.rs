@@ -7745,8 +7745,8 @@ pub(crate) mod tests {
         app.load_more_commits();
         assert!(!view(&app).loading_commits);
         // A reload reads as many as the list held.
-        app.refresh_repo_view();
         let read = *backend.details_read.lock().unwrap();
+        app.refresh_repo_view();
         settle(&mut app, |_| *backend.details_read.lock().unwrap() > read);
         app.handle_events();
         assert_eq!(commits(&app), 230);

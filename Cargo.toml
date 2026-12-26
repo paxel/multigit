@@ -9,10 +9,10 @@ repository = "https://github.com/paxel/multigit"
 publish = false
 
 [dependencies]
-eframe = "0.37"
+eframe = "0.38"
 # egui 0.37 bundles its emoji fonts only behind this feature; the app draws
 # emojis (favorites, critters) with them.
-egui = { version = "0.37", features = ["monochrome_emoji_fonts"] }
+egui = { version = "0.38", features = ["monochrome_emoji_fonts"] }
 # The terminal front end (--tui), with crossterm as its backend.
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 regex = "1.13.2"
@@ -29,10 +29,10 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
-egui_kittest = "0.37"
+egui_kittest = "0.38"
 # The fonts egui draws with and a reader for them: a test looks up the
 # glyphs the app relies on.
-epaint_default_fonts = { version = "0.37", features = ["monochrome_emoji_fonts"] }
+epaint_default_fonts = { version = "0.38", features = ["monochrome_emoji_fonts"] }
 tempfile = "3"
 ttf-parser = "0.25"
 
